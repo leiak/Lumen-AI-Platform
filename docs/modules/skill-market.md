@@ -70,7 +70,7 @@ class SkillInstallation(Base):
 ### 3.3 文件
 - ORM: `backend/lumen_models/skill.py`
 - Schema: `backend/lumen_schemas/skill.py`
-- 服务: `backend/lumen_services/skill_market_service.py`
+- 服务: 无独立 skill_market_service;路由直连 ORM(`backend/lumen_models/skill_marketplace.py`)
 - 路由: `backend/lumen_api/v1/skill_market.py`
 
 ---
@@ -172,7 +172,7 @@ class SkillInstallation(Base):
 | 知识库检索通用 | knowledge_retrieval | 通用 KB 检索 |
 | ... | ... | ... |
 
-详见 `backend/lumen_scripts/seed_skills.py`。
+详见 `backend/lumen_scripts/publish_builtin_skills.py`。
 
 ---
 
@@ -180,21 +180,16 @@ class SkillInstallation(Base):
 
 ### 8.1 注册中心
 ```python
-# backend/lumen_services/skill_registry.py
-class SkillRegistry:
-    _invokers = {
-        "prompt": invoke_prompt,
-        "script": invoke_script,
-        "http": invoke_http,
-        "tool": invoke_tool,
-        "knowledge_retrieval": invoke_kb,
-        "workflow": invoke_workflow,
-        "composite": invoke_composite,
-    }
-
-    async def invoke(self, skill: Skill, inputs: dict) -> str:
-        fn = self._invokers[skill.type]
-        return await fn(skill, inputs)
+# backend/lumen_services/skill_executors/registry.py
+EXECUTOR_REGISTRY = {
+    "prompt": PromptExecutor,
+    "script": ScriptExecutor,
+    "http": HttpExecutor,
+    "tool": ToolExecutor,
+    "knowledge_retrieval": KnowledgeRetrievalExecutor,
+    "text2sql": Text2SqlExecutor,
+}
+# 各 Executor 实现 run() 方法(见 skill_executors/base.py)
 ```
 
 ### 8.2 装技能到 Agent

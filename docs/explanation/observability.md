@@ -47,13 +47,13 @@ Lumen 作为 AI 应用平台,需要回答 3 个问题:
 - 记录:`module="agent"`, `agent_id`, `conversation_id`
 
 ### 3.2 2. Chat 流式
-- 路径: `lumen_services/chat_service.py::stream`
+- 路径: `lumen_services/chat_service.py::ChatService.stream_chat_messages`
 - 包装点: `ChatOpenAI(...).astream(messages)`
 - 记录:`module="chat"`, `conversation_id`, `is_streaming=True`
 
 ### 3.3 3. 工作流 LLM 节点
-- 路径: `lumen_services/workflow_executor.py::build_llm_node`
-- 包装点: 节点函数内 LLM 调用
+- 路径: `backend/lumen_core/workflow/nodes/llm.py::LLMNode`(在 `node_mapping.py` 的 `NODE_TYPE_CLASSES_MAPPING` 中注册为 `"llm"`)
+- 包装点: 节点类 `_run()` 内的 LLM 调用
 - 记录:`module="workflow"`, `run_id`, `node_key`
 
 ### 3.4 4. 工作流 Agent 节点
@@ -62,7 +62,7 @@ Lumen 作为 AI 应用平台,需要回答 3 个问题:
 - 记录:`module="workflow"`, `run_id`, `node_key`, `agent_id`
 
 ### 3.5 5. 评测 Runner
-- 路径: `lumen_services/eval_runner.py::run_item`
+- 路径: `backend/lumen_services/eval/runner.py::run_eval`
 - 包装点: 评测 LLM 调用
 - 记录:`module="eval"`, `eval_run_id`, `dataset_item_id`
 
@@ -72,7 +72,7 @@ Lumen 作为 AI 应用平台,需要回答 3 个问题:
 
 ### 4.1 包装模式
 ```python
-# lumen_core/observability.py
+# backend/lumen_services/model_loader.py(LoggingChatModel,示意代码如下)
 class LoggingChatModel(BaseChatModel):
     inner: BaseChatModel
     module: str
@@ -140,7 +140,7 @@ async def chat(agent: Agent, messages, current_user):
 
 ### 5.1 HTTP 中间件
 ```python
-# lumen_core/middleware/trace_id.py
+# backend/lumen_api/middleware/trace_id.py(TraceIdMiddleware)
 @app.middleware("http")
 async def trace_id_middleware(request, call_next):
     trace_id = request.headers.get("X-Trace-Id") or generate_short_uuid()
@@ -152,7 +152,7 @@ async def trace_id_middleware(request, call_next):
 
 ### 5.2 ContextVar
 ```python
-# lumen_core/trace_id.py
+# backend/lumen_core/tracing.py
 _trace_id: ContextVar[str] = ContextVar("trace_id", default="")
 
 def set_trace_id(trace_id: str):

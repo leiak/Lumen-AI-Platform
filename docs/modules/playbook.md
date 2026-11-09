@@ -96,9 +96,9 @@ class Playbook(Base):
 - ORM: `backend/lumen_models/playbook.py`
 - Schema: `backend/lumen_schemas/playbook.py`
 - 服务: `backend/lumen_services/playbook_service.py`
-- 渲染器: `backend/lumen_tools/playbook_renderer.py`
-- 路由: `backend/lumen_api/v1/playbook.py`
-- 种子: `backend/lumen_scripts/seed_playbooks.py`
+- 渲染器: `backend/lumen_services/playbook_service.py`
+- 路由: `backend/lumen_api/v1/playbooks.py`
+- 种子: `backend/lumen_scripts/seed_m35_default_models.py`
 
 ---
 
@@ -128,8 +128,8 @@ class Playbook(Base):
 
 ### 6.1 注入到图片 prompt
 ```python
-# backend/lumen_tools/playbook_renderer.py
-def render_for_image(prompt: str, playbook: Playbook) -> str:
+# backend/lumen_services/playbook_service.py
+def inject_into_prompt(playbook: Playbook, prompt: str, target: str = "image_prompt") -> str:
     parts = [prompt]
     if playbook.keywords:
         parts.append(", ".join(playbook.keywords))
@@ -175,11 +175,10 @@ def render_for_text(content: str, playbook: Playbook) -> str:
 ## 7. 关键代码
 
 ### 7.1 渲染器
-- `backend/lumen_tools/playbook_renderer.py`
-- 3 个函数:
-  - `render_for_image(prompt, playbook) -> str`
-  - `render_for_tts(playbook) -> dict`
-  - `render_for_text(content, playbook) -> str`
+- `backend/lumen_services/playbook_service.py`
+- 1 个注入函数 `inject_into_prompt(playbook, base_text, target)`:
+  - `target="image_prompt"` → 图片 prompt(关键词 + 色卡 + avoid)
+  - `target="tts_prompt"` → 语音参数(voice_direction / voice_tone / speed)
 
 ### 7.2 在 Agent 中用
 - Agent 不直接用 Playbook

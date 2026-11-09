@@ -46,7 +46,7 @@ MySQL
 - 前端 SSE parser: `frontend/lib/chat-sse-utils.ts`
 - 后端路由: `backend/lumen_api/v1/chat.py`
 - 后端服务: `backend/lumen_services/chat_service.py`
-- LLM 包装: `backend/lumen_core/observability.py` (`LoggingChatModel`)
+- LLM 包装: `backend/lumen_services/model_loader.py` (`LoggingChatModel`)
 - 工具循环: `backend/lumen_services/agent_service.py` (5 轮 tool loop)
 
 ### 1.3 失败兜底
@@ -71,10 +71,10 @@ Frontend Knowledge 页
    │ 2. POST /api/v1/knowledge/<kb_id>/documents (multipart/form-data)
    ▼
 Backend FastAPI
-   │ 3. 路由 knowledge.py → knowledge_service.create_document
+   │ 3. 路由 knowledge.py → upload_document(负责 4-6)
    │ 4. 保存文件到 storage/knowledge_bases/<kb_id>/<doc_id>.pdf
    │ 5. 创建 documents 行(status=pending)
-   │ 6. 派发 Celery 任务 document_tasks.parse_document(doc_id)
+   │ 6. 派发 Celery 任务 document_tasks.process_document_task(...)
    ▼
 Celery worker
    │ 7. Docling 解析 PDF → 文本块
@@ -110,10 +110,10 @@ Backend Chat
 
 ### 2.3 关键代码位置
 - 上传: `backend/lumen_api/v1/knowledge.py` (POST /documents)
-- Celery: `backend/lumen_tasks/document_tasks.py` (parse_document)
-- 解析: `backend/lumen_tools/docling_parser.py`
-- 切块: `backend/lumen_tools/chunker.py`
-- Embedding 工厂: `backend/lumen_tools/embedding_factory.py`
+- Celery: `backend/lumen_tasks/document_tasks.py` (process_document_task)
+- 解析: `backend/lumen_services/document_parser.py` (`DocumentParser`)
+- 切块: `backend/lumen_services/chunking_service.py` (`ChunkingService`)
+- Embedding 工厂: `backend/lumen_services/embedding_factory.py`
 - 向量库: `backend/lumen_tools/vector_store_factory.py`
 - Rerank: `backend/lumen_tools/rerank.py`
 - 检索: `backend/lumen_services/knowledge_service.py` (retrieve)
@@ -139,28 +139,27 @@ Backend Chat
    ▼
 Frontend
    │ 4. POST /api/v1/workflows (create_workflow)
-   │    Body: { name, nodes, edges, config }
+   │    Body: { name, description, definition: { nodes, edges } }
    ▼
 Backend
    │ 5. workflow_service.create_workflow
    │    - 校验节点配置
-   │    - 写 workflows + workflow_nodes + workflow_edges
+   │    - 把 definition(nodes + edges)整体写入 workflows.definition
    │ 6. 返回 workflow_id
    ▼
 用户继续编辑或"运行"
-   │ 7. POST /api/v1/workflows/{id}/runs
-   │    Body: { inputs }
+   │ 7. POST /api/v1/workflows/{id}/run
+   │    Body: { input_data }
    ▼
 Backend
    │ 8. workflow_service.run_workflow
-   │    a. 构造 LangGraph StateGraph
-   │    b. 编译 graph
-   │    c. 创建 workflow_runs 行(status=running)
-   │    d. 后台跑 graph
-   │    e. 每个节点执行前/后:
-   │       - 写 workflow_node_runs BFS 落库
+   │    a. 初始化 VariablePool + BFS 队列(起点=无入边节点)
+   │    b. 创建 workflow_runs 行(status=running)
+   │    c. BFS 逐节点执行:_instantiate → run_node_with_handling
+   │    d. 每个节点执行前/后:
+   │       - 写 workflow_node_runs 行
    │       - 错误时按 error_strategy 处理
-   │    f. 全部完成 → workflow_runs.status=success
+   │    e. 全部完成 → workflow_runs.status=completed
    │ 9. 返回 run_id + 节点级 BFS 日志链接
    ▼
 Frontend
@@ -173,8 +172,8 @@ Frontend
 详见 [modules/workflow-nodes.md](../modules/workflow-nodes.md)。
 
 ### 3.3 错误处理基础设施
-- `error_strategy`: `abort` / `ignore` / `fallback_value`(取自 `explanation/error-retry-timeout.md`)
-- `retry_config`: max_attempts + backoff
+- `error_strategy`: `fail_branch` / `default_value` / `ignore`(取自 `explanation/error-retry-timeout.md`)
+- `retry_config`: `max_retries` + `retry_interval`
 - `timeout`: per-node seconds
 
 详见 [explanation/error-retry-timeout.md](../explanation/error-retry-timeout.md)。
@@ -183,7 +182,7 @@ Frontend
 - 前端设计器: `frontend/app/dashboard/workflows/[id]/designer/page.tsx`
 - 后端路由: `backend/lumen_api/v1/workflow.py`
 - 工作流执行器: `backend/lumen_services/workflow_executor.py`
-- LangGraph 集成: `backend/lumen_tools/langgraph_*.py`
+- 节点注册表: `backend/lumen_core/workflow/node_mapping.py`
 
 ---
 
@@ -205,10 +204,10 @@ Frontend
 Backend
    │ 7. image_generation_service.create
    │    - 写 image_generations 行(status=pending)
-   │    - 派发 Celery 任务 image_gen_tasks.generate_image_task(img_id)
+   │    - 交给 FastAPI BackgroundTasks 执行 _run_generation(img_id)
    │ 8. 返回 img_id
    ▼
-Celery worker
+后台任务(FastAPI BackgroundTasks)
    │ 9. 注入 Playbook 视觉 token → 最终 prompt
    │ 10. 调 provider(OpenAI / Stability / Ollama / Stub)
    │ 11. 下载生成图 → 存 storage/generated_images/<tenant>/<date>/<id>.png
@@ -224,10 +223,10 @@ Frontend
 ### 4.2 关键代码位置
 - 前端: `frontend/app/dashboard/image-generation/page.tsx`
 - 后端路由: `backend/lumen_api/v1/image_generation.py`
-- Celery: `backend/lumen_tasks/image_gen_tasks.py`
+- 后台任务: `backend/lumen_services/image_generation_service.py` (`_run_generation`,走 FastAPI BackgroundTasks)
 - Provider: `backend/lumen_tools/image_providers/{openai,stability,ollama,stub}.py`
-- Playbook 注入: `backend/lumen_tools/playbook_renderer.py`
-- WS 通知: `backend/lumen_api/v1/notification.py` + 前端 `services/realtime.ts`
+- Playbook 注入: `backend/lumen_services/playbook_service.py` (`inject_into_prompt`)
+- WS 通知: `backend/lumen_services/notification_service.py`(`publish_event` → `electron_service.broadcast_event_sync`)+ 前端 `services/realtime.ts`
 
 ### 4.3 失败兜底
 - Provider 401 / 403 → 自动切换到 Stub

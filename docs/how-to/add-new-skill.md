@@ -124,7 +124,8 @@ async def test_my_stock_missing_symbol():
 通过 admin 后台,或 seed 脚本:
 
 ```python
-# lumen_scripts/seed_skills.py
+# backend/scripts/init_dev_db.py::seed_marketplace_skills()
+# 实际 seed 逻辑落在 lumen_api/v1/skill_market.py::seed_marketplace_data()
 
 SKILLS_TO_SEED = [
     {
@@ -310,7 +311,7 @@ def test_my_stock_executor():
 ### 7.2 集成测试
 
 ```python
-# backend/tests/integration/test_skill_install.py
+# backend/tests/integration/test_chat_with_skill_tool.py
 def test_install_my_skill(client, headers):
     # 测试 install → run → 卸载
     skill = client.get("/api/v1/skill-market", headers=headers).json()
@@ -352,7 +353,7 @@ test("my_stock_skill_card", () => {
 
 | 症状 | 原因 | 修法 |
 |------|------|------|
-| 技能不出现 | 没 seed | 跑 `lumen_scripts/seed_skills.py` |
+| 技能不出现 | 没 seed | 跑 `cd backend && python scripts/init_dev_db.py`(或 `python -m lumen_scripts.publish_builtin_skills`) |
 | Agent 不调用技能 | skill_recommender 没选到 | 改 description / 加更多用例 |
 | 脚本技能报错 | 沙箱限制 | 改 allowed_builtins |
 | HTTP 技能 403 | 域名不在白名单 | 加到 `system_configs.skill_http_allowed_domains` |

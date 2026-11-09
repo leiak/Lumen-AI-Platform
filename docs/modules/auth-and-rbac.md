@@ -45,10 +45,10 @@ POST /api/v1/auth/login
 后端: 查 users(校验密码)
    │
    ▼
-签 JWT(tenant_id, is_superuser, exp=24h)
+签 JWT(sub, user_id, tenant_id, exp=30min)
    │
    ▼
-返回 { access_token, user: {...} }
+返回 { access_token, token_type }
    │
    ▼
 前端: localStorage.setItem("access_token", token)
@@ -69,27 +69,19 @@ POST /api/v1/auth/login
   ```json
   {
     "code": 200,
-    "message": "登录成功 / Login successful",
+    "message": "Success",
     "data": {
       "access_token": "eyJhbGc...",
-      "token_type": "bearer",
-      "user": {
-        "id": 1,
-        "username": "admin",
-        "email": "admin@example.com",
-        "full_name": "管理员",
-        "is_active": true,
-        "is_superuser": true,
-        "tenant_id": 1
-      }
+      "token_type": "bearer"
     }
   }
   ```
+  用户信息另走 `GET /api/v1/auth/me`。
 
 ### 3.5 关键代码
 - 路由: `backend/lumen_api/v1/auth.py`
 - 服务: `backend/lumen_services/auth_service.py::authenticate_user`
-- JWT 签发: `backend/lumen_core/auth.py::create_access_token`
+- JWT 签发: `backend/lumen_core/security.py::create_access_token`
 - 密码哈希: `PassLib + bcrypt`
 
 ---
@@ -172,7 +164,7 @@ POST /api/v1/auth/login
 - 资源列表: agent / knowledge / workflow / chat / customer / user / role / system / ...
 
 ### 6.6 关键代码
-- 服务: `backend/lumen_services/role_service.py`
+- 服务: 无独立 role_service;权限校验由 `backend/lumen_services/permission_service.py` 承担,角色 CRUD 在 `backend/lumen_api/v1/roles.py` 直连 ORM
 - Schema: `backend/lumen_schemas/role.py`
 - ORM: `backend/lumen_models/role.py`(roles + permissions + role_permissions + user_roles)
 
@@ -205,7 +197,7 @@ def create_agent(
 
 ### 8.1 当前
 - ✅ OAuth2 Password Grant
-- ✅ JWT 24h
+- ✅ JWT 30min(可配)
 - ✅ RBAC 装饰器
 - ✅ 多租户隔离
 - ❌ Refresh Token(待加)

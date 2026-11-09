@@ -101,7 +101,7 @@ def get_agent(agent_id: int, db: Session = Depends(get_db), current_user: User =
 
 ### 4.2 错误的统一处理
 ```python
-# lumen_core/middleware/error_handler.py
+# 说明:仓库未注册全局 exception_handler(全仓未定位到);以下为设计示意
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request, exc):
     return JSONResponse(
@@ -112,7 +112,7 @@ async def http_exception_handler(request, exc):
 
 ### 4.3 全局错误
 ```python
-# lumen_core/middleware/error_handler.py
+# 说明:仓库未注册全局 exception_handler(全仓未定位到);以下为设计示意
 @app.exception_handler(Exception)
 async def general_exception_handler(request, exc):
     log.exception("Unhandled exception")
@@ -201,7 +201,7 @@ if (body.code === 200) {
 
 ### 6.2 后端
 - `backend/lumen_schemas/common.py` — `SingleResponse[T]` / `PaginatedResponse[T]`
-- `backend/lumen_core/middleware/error_handler.py` — 统一异常处理
+- 全局异常处理器:仓库未实现(未定位到 `exception_handler`),信封由各 endpoint 的 `response_model` 统一返回
 
 ---
 
@@ -281,7 +281,7 @@ export interface PaginatedApiResponse<T> extends ApiResponse<T[]> {
 
 ### 10.2 计划
 - 后期按 `Accept-Language` 返回单语
-- 后端 i18n 文件 `backend/lumen_core/i18n.py`
+- 后端尚无 i18n 模块(未定位到);当前双语 message 在各调用处硬编码
 
 ---
 

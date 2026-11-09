@@ -66,7 +66,7 @@ docs/
 ├── explanation/               ← 概念解释维度(为什么这样设计)
 │   ├── response-envelope.md      响应信封的来由
 │   ├── embedding-pipeline.md     Docling → 切块 → 向量化 → 检索 流水线
-│   ├── workflow-execution.md     LangGraph DAG 执行原理
+│   ├── workflow-execution.md     自研 BFS DAG 执行原理
 │   ├── observability.md          LoggingChatModel 插桩 + trace_id 串联
 │   ├── tool-calling.md           Agent 工具调用 5 轮循环机制
 │   ├── error-retry-timeout.md    工作流节点错误处理 / 重试 / 超时共享基础设施

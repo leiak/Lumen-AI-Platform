@@ -335,7 +335,7 @@ mcp__ai_platform_docker_mysql__mysql_query
 
 `ValidationError: created_at — Input should be a valid datetime`
 
-**修法**:跑 `python backend/scripts/backfill_null_timestamps.py`(详见 [data-recovery.md §3.1](../troubleshooting/data-recovery.md))。
+**修法**:旧的一次性回填脚本已废弃;时间列默认值由 ORM `server_default`(见 `lumen_models/base.py`)与启动时 `lumen_core/database.py` 的 `ensure_*` 迁移承担,存量 NULL 行按表执行 `UPDATE t SET created_at = COALESCE(created_at, NOW())`(详见 [data-recovery.md §3.1](../troubleshooting/data-recovery.md))。
 
 ---
 
@@ -441,10 +441,9 @@ NEXT_PUBLIC_WS_URL=ws://localhost:11335/ws/web
 # 1. 后端健康
 curl http://localhost:11335/
 
-# 2. 登录
-curl -X POST http://localhost:11335/api/v1/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"email":"admin@example.com","password":"admin"}'
+# 2. 登录(默认账号 admin / admin123,来自 backend/scripts/init_dev_db.py)
+#    OAuth2 表单:字段是 username / password,不是 JSON 的 email
+curl.exe -X POST http://localhost:11335/api/v1/auth/login -H "Content-Type: application/x-www-form-urlencoded" --data "username=admin&password=admin123"
 
 # 3. 列出 agent
 curl http://localhost:11335/api/v1/agents \

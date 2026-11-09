@@ -215,15 +215,9 @@ created_at
 
 **根因**:早期 fixture / 迁移脚本**直插 SQL 绕过了 ORM 默认值**,导致 `created_at` / `updated_at` 是 NULL。Pydantic 的 `datetime` 是严格类型,不接受 None。
 
-**修法**:跑一次性回填脚本。
+**修法**:旧的一次性回填脚本已废弃;存量 NULL 行按表执行 `UPDATE t SET created_at = COALESCE(created_at, NOW())`,不动业务数据。
 
-```bash
-cd backend && python scripts/backfill_null_timestamps.py
-```
-
-脚本逻辑:扫全部表,`UPDATE t SET created_at = COALESCE(created_at, NOW())`,不动业务数据。
-
-**根治**(2026-08-06 已做):`scripts/ensure_timestamp_defaults.py` 给 86 张旧表 `ALTER` 补上列默认值。
+**根治**(2026-08-06 已做):时间列默认值由 ORM `server_default`(见 `lumen_models/base.py`)定义,启动时 `lumen_core/database.py` 的 `ensure_*` 迁移负责建表 / 补列。
 
 **预防铁律**:
 > **新加时间列必须带 `server_default=func.now()` + `nullable=False`。**

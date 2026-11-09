@@ -62,11 +62,11 @@ class MCPTool(Base):
 
 ### 3.3 文件
 - ORM: `backend/lumen_models/mcp.py`
-- Schema: `backend/lumen_schemas/mcp.py`
+- Schema: Pydantic 模型内联在 `backend/lumen_api/v1/mcp.py`
 - 服务: `backend/lumen_services/mcp_service.py`
-- 客户端: `backend/lumen_tools/mcp_client.py`
+- 客户端: `backend/lumen_services/mcp_service.py`(MCPService)
 - 路由: `backend/lumen_api/v1/mcp.py`
-- 本地 demo: `backend/lumen_mcp_servers/local_demo_server.py`
+- 本地 demo: `backend/lumen_mcp_servers/local_demo.py`
 
 ---
 
@@ -133,7 +133,7 @@ python run_mcp_server.py
 6. `get_weather` — mock 天气
 
 ### 6.4 文件
-- `backend/lumen_mcp_servers/local_demo_server.py`
+- `backend/lumen_mcp_servers/local_demo.py`
 - 端口: 8765(硬编码,见 [port-alloc](../architecture/06-port-alloc.md))
 
 ---
@@ -183,8 +183,8 @@ python run_mcp_server.py
 
 ### 9.1 客户端
 ```python
-# backend/lumen_tools/mcp_client.py
-class MCPClient:
+# backend/lumen_services/mcp_service.py
+class MCPService:
     def __init__(self, server: MCPServer):
         self.server = server
         self.transport = build_transport(server)  # stdio/http/ws
@@ -193,7 +193,7 @@ class MCPClient:
         response = await self.transport.request("tools/list", {})
         return [parse_tool(t) for t in response["tools"]]
 
-    async def call_tool(self, name: str, args: dict) -> list[dict]:
+    async def execute_tool(self, name: str, args: dict) -> list[dict]:
         response = await self.transport.request("tools/call", {
             "name": name,
             "arguments": args,

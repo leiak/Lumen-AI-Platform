@@ -130,19 +130,15 @@ SELECT COUNT(*) FROM agents      WHERE created_at IS NULL OR updated_at IS NULL;
 SELECT COUNT(*) FROM conversations WHERE created_at IS NULL OR updated_at IS NULL;
 ```
 
-**批量修**:
+**批量修**(旧的一次性回填脚本已废弃,按表执行 SQL):
 
-```bash
-cd backend && python scripts/backfill_null_timestamps.py
+```sql
+UPDATE agents SET created_at = COALESCE(created_at, NOW()), updated_at = COALESCE(updated_at, NOW());
 ```
 
-脚本行为:扫全部表,`UPDATE t SET created_at = COALESCE(created_at, NOW())`,**不动业务数据**。
+**不动业务数据**。
 
-**根治**(补列默认值,避免复发):
-
-```bash
-cd backend && python scripts/ensure_timestamp_defaults.py
-```
+**根治**(补列默认值,避免复发):时间列默认值由 ORM `server_default`(见 `lumen_models/base.py`)定义,启动时 `lumen_core/database.py` 的 `ensure_*` 迁移负责建表 / 补列,无需单独脚本。
 
 **预防**:新加时间列必须写
 
@@ -336,9 +332,9 @@ grep -n "DELETE FROM \`agents\`" binlog.sql | head
 
 ```bash
 cd backend
-python lumen_scripts/seed_playbooks.py
+python lumen_scripts/seed_m35_default_models.py
 python lumen_scripts/seed_stock_assets.py
-python lumen_scripts/seed_mcp_demo.py
+python scripts/seed_mcp_demo.py
 # 其他 seed 脚本见 lumen_scripts/
 ```
 

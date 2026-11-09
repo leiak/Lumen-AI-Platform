@@ -77,7 +77,7 @@
 
 - [响应信封](explanation/response-envelope.md) —— SingleResponse[T] / PaginatedResponse[T] 契约的来由
 - [Embedding 流水线](explanation/embedding-pipeline.md) —— Docling → 切块 → 向量化 → 检索
-- [工作流执行原理](explanation/workflow-execution.md) —— LangGraph DAG 怎么跑
+- [工作流执行原理](explanation/workflow-execution.md) —— 自研 BFS DAG 怎么跑
 - [可观测性](explanation/observability.md) —— LoggingChatModel 插桩 + trace_id 串联
 - [工具调用](explanation/tool-calling.md) —— Agent 5 轮 tool loop 机制
 - [错误处理基础设施](explanation/error-retry-timeout.md) —— 节点的 error_strategy / retry_config / timeout

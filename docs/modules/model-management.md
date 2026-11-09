@@ -57,8 +57,8 @@ class ModelConfig(Base):
 
 ### 3.2 文件
 - ORM: `backend/lumen_models/model_config.py`
-- Schema: `backend/lumen_schemas/model.py`
-- 服务: `backend/lumen_services/model_service.py`
+- Schema: `backend/lumen_schemas/model_config.py`
+- 服务: 无独立 model_service;路由直连 ORM,运行时构建在 `backend/lumen_services/model_loader.py`
 - 路由: `backend/lumen_api/v1/models.py`
 
 ---
@@ -199,8 +199,8 @@ MODEL_PROVIDERS = {
 
 ### 8.2 工厂
 ```python
-# backend/lumen_core/chat_model_factory.py
-def build_chat_model(model_config: ModelConfig) -> BaseChatModel:
+# backend/lumen_services/model_loader.py
+def create_chat_model(model_config: ModelConfig) -> BaseChatModel:
     if model_config.provider == "openai":
         return ChatOpenAI(
             model=model_config.model_name,

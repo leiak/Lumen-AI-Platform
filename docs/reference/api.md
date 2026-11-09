@@ -133,22 +133,19 @@ if (body.code === 200) {
 
 Header: `Authorization: Bearer <access_token>`
 
-Token 来自 `POST /auth/login`:
-```json
-{
-  "email": "user@example.com",
-  "password": "..."
-}
+Token 来自 `POST /auth/login`(请求体为 `application/x-www-form-urlencoded`,字段 `username` / `password`):
+```text
+username=admin&password=admin123
 ```
 
 **返回**:
 ```json
 {
   "code": 200,
+  "message": "Success",
   "data": {
     "access_token": "eyJhbGciOi...",
-    "token_type": "bearer",
-    "user": { ... }
+    "token_type": "bearer"
   }
 }
 ```
@@ -697,9 +694,13 @@ data: {"event": "done"}
 
 | 端点 | 限制 |
 |------|------|
-| `/auth/login` | 5 次 / 分钟 / IP |
+| `/auth/login` | IP 10 次 / 分钟;用户 30 次 / 分钟 |
 | `/external/auth/token` | 来源 app `rate_limit_per_min` |
-| 其他 | 200 次 / 分钟 / 用户(全局) |
+| 其他 | IP 120 次 / 分钟;用户 600 次 / 分钟 |
+
+- **按 IP**: 以请求来源 IP 为计数键,用于未携带 token 的调用。
+- **按用户**: 以 JWT 中的身份(tenant_id/user_id)为计数键,用于已认证调用。
+两条维度独立计数,任一维度超限即返回 429。
 
 **429 响应**:
 ```json

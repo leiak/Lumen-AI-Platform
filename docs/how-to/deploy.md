@@ -191,12 +191,23 @@ docker compose -f docker-compose.prod.yml logs -f backend
 
 **注意**:首次启动会跑迁移,等 30 秒。
 
+> **全新环境(空 PostgreSQL)首次启动前**,需先预建 LangGraph checkpoint 表,
+> 否则 backend 会因 `CREATE INDEX CONCURRENTLY` 不能在事务块内执行而退出:
+>
+> ```bash
+> docker compose run --rm --no-deps -T backend python scripts/init_checkpoint.py
+> ```
+>
+> 脚本幂等,重复执行无副作用;生产环境把 `docker compose` 换成
+> `docker compose -f docker-compose.prod.yml`。
+
 ### 3.5 验证
 
 ```bash
 curl https://yourdomain.com/api/v1/auth/login -X POST \
-  -H "Content-Type: application/json" \
-  -d '{"email":"admin@example.com","password":"admin"}'
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d "username=admin&password=admin123"
+# 账号密码以部署时的 INIT_ADMIN_USERNAME / INIT_ADMIN_PASSWORD 为准
 ```
 
 ---
@@ -462,8 +473,8 @@ docker compose up -d --no-deps backend
 # 1. 备份
 ./backup.sh
 
-# 2. 跑迁移
-docker compose exec backend python scripts/ensure_timestamp_defaults.py
+# 2. 触发迁移(重启 backend,启动时跑 lumen_core/database.py 的 ensure_* 幂等迁移)
+docker compose restart backend
 
 # 3. 验证
 docker compose exec mysql mysql -uroot -p ai_platform -e "SHOW TABLES"

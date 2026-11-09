@@ -60,7 +60,7 @@
 |---|------|------|--------|---------|
 | 4.1 | 可视化设计器(React Flow) | ✅ | P0 | [workflow](../modules/workflow.md) |
 | 4.2 | 22 节点 | ✅ | P0 | [workflow-nodes](../modules/workflow-nodes.md) |
-| 4.3 | DAG 执行器(LangGraph) | ✅ | P0 | [workflow-execution](../explanation/workflow-execution.md) |
+| 4.3 | DAG 执行器(自研 BFS) | ✅ | P0 | [workflow-execution](../explanation/workflow-execution.md) |
 | 4.4 | 错误处理(error_strategy) | ✅ | P0 | [error-retry-timeout](../explanation/error-retry-timeout.md) |
 | 4.5 | 重试(retry_config) | ✅ | P0 | [error-retry-timeout](../explanation/error-retry-timeout.md) |
 | 4.6 | 节点级超时 | ✅ | P0 | [error-retry-timeout](../explanation/error-retry-timeout.md) |

@@ -137,8 +137,8 @@ class Subtitle(Base):
 - ORM: `backend/lumen_models/subtitle.py`
 - Schema: `backend/lumen_schemas/subtitle.py`
 - 服务: `backend/lumen_services/subtitle_service.py`
-- 算法: `backend/lumen_tools/srt.py`
-- 路由: `backend/lumen_api/v1/subtitle.py`
+- 算法: `backend/lumen_services/subtitle_service.py`(`build_srt`)
+- 路由: `backend/lumen_api/v1/subtitles.py`
 
 ---
 
@@ -160,8 +160,8 @@ class Subtitle(Base):
 
 ### 8.1 SRT 生成
 ```python
-# backend/lumen_tools/srt.py
-def generate_srt(text: str, total_duration: float) -> str:
+# backend/lumen_services/subtitle_service.py
+def build_srt(script: str, total_duration_ms: int) -> str:
     # 1. 切分(按句)
     sentences = split_sentences(text)
     # 2. 字符数

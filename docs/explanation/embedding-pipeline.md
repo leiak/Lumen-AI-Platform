@@ -22,31 +22,35 @@
 └────────┬─────────┘
          │ 派发 Celery
          ▼
-┌──────────────────┐
-│ parse_document   │
-│ (Docling)        │
-└────────┬─────────┘
-         │ 文本块
+┌──────────────────────┐
+│ process_document_task│
+│ (Docling)            │
+└────────┬─────────────┘
+         │ 文本
          ▼
-┌──────────────────┐
-│ chunker          │
-│ (按段落 500字)    │
-└────────┬─────────┘
+┌──────────────────────┐
+│ ChunkingService      │
+│ (split_with_metadata)│
+└────────┬─────────────┘
          │ chunks[]
          ▼
-┌──────────────────┐
-│ embedding_factory│
-│ (per-KB model)   │
-└────────┬─────────┘
-         │ vectors[]
-         ▼
-┌──────────────────┐
-│ FAISS + ES 索引  │
-│ (混合检索)        │
-└────────┬─────────┘
+┌──────────────────────┐
+│ 写 document_chunks 行 │
+│ (db.flush)           │
+└────────┬─────────────┘
          │
          ▼
-    写入 document_chunks 表 + 索引
+┌──────────────────────┐
+│ VectorStoreFactory   │
+│ .add_texts(chunks)   │
+│ (per-KB embedding)   │
+└────────┬─────────────┘
+         │ vectors 写入
+         ▼
+┌──────────────────────┐
+│ FAISS + ES 索引      │
+│ (混合检索)            │
+└──────────────────────┘
 
 --- 用户提问时 ---
 
@@ -88,27 +92,26 @@
 
 ### 2.1 上传
 - 前端: `frontend/app/dashboard/knowledge/page.tsx` POST `/knowledge/<kb_id>/documents`
-- 后端: `backend/lumen_api/v1/knowledge.py` (`create_document`)
+- 后端: `backend/lumen_api/v1/knowledge.py` (`upload_document`)
 - 保存: `storage/knowledge_bases/<kb_id>/<doc_id>.<ext>`
 - 写 `documents` 行(`status=pending`)
-- 派发 Celery 任务 `parse_document(doc_id)`
+- 派发 Celery 任务 `process_document(doc_id)`
 
 ### 2.2 Celery 任务
 - 文件: `backend/lumen_tasks/document_tasks.py`
-- 任务: `parse_document(doc_id)`
+- 任务: `process_document(doc_id)`
 - 流程:
   1. 读 documents 行
-  2. 调用 `docling_parser.parse(path)`
-  3. 调 `chunker.chunk(text)`
-  4. 调 `embedding_factory.embed_batch(texts, model_config_id)`
-  5. 写 `document_chunks` 行
-  6. 写 FAISS 索引
-  7. 写 ES 索引
-  8. 更新 `documents.status=ready`
-  9. WS 推送通知
+  2. 调用 `DocumentParser.parse(file_path, chunking_strategy=chunking_strategy)` 解析文本;解析器内部 `_create_chunks` 生成 chunks
+  3. 切块由 `ChunkingService.split_with_metadata(text, strategy_name=strategy)` 完成(按 doc_type 选 `fixed` / `semantic` / `document_structure`)
+  4. 写 `document_chunks` 行并 `db.flush()`
+  5. 调 `VectorStoreFactory.get_store(kb_id).add_texts(texts, metadatas)`(内部按 per-KB config 取 embedding)
+  6. 写 BM25 索引
+  7. 更新 `documents.status=ready`
+  8. WS 推送通知
 
 ### 2.3 Docling 解析
-- 文件: `backend/lumen_tools/docling_parser.py`
+- 文件: `backend/lumen_services/document_parser.py`(`DocumentParser.parse`)
 - 库: `docling` (IBM 出品)
 - 支持: PDF / DOCX / PPTX / XLSX / MD / HTML / 图片(OCR)
 - 三级 fallback:
@@ -117,7 +120,7 @@
   3. pypdf(基础)
 
 ### 2.4 切块
-- 文件: `backend/lumen_tools/chunker.py`
+- 文件: `backend/lumen_services/chunking_service.py`(`ChunkingService.split_text`)
 - 策略:
   - `paragraph` (按段落,M 默认)
   - `sentence` (按句子)
@@ -130,7 +133,7 @@
 ## 3. 向量化
 
 ### 3.1 Embedding 工厂
-- 文件: `backend/lumen_tools/embedding_factory.py`
+- 文件: `backend/lumen_services/embedding_factory.py`(`get_embeddings_for_config`)
 - 工厂模式:per-KB 不同 model
 - 入参: `kb_id` → 查 KB 的 `embedding_model_config_id` → 选对应 model
 
@@ -179,7 +182,7 @@ query
 - per-(kb_id, model_config_id) 索引
 
 ### 4.3 关键词检索(ES)
-- 文件: `backend/lumen_tools/es_search.py`
+- 文件: `backend/lumen_tools/es_vector_store.py`(`ElasticsearchVectorStore.hybrid_search`)
 - 算法: BM25
 - 索引:`kb_chunks_<kb_id>`
 - 字段:`content`(text,分词)+ `metadata`(keyword)

@@ -25,7 +25,7 @@
    cd backend && python -m uvicorn lumen_main:app --reload --port 11335
    cd frontend && npm install && npm run dev
    ```
-5. 访问 `http://localhost:11334`,用 `admin@example.com` / `admin` 登录
+5. 访问 `http://localhost:11334`,用 `admin` / `admin123` 登录
 6. 跑通一个最小闭环:创建一个 Agent → 进 Chat → 发条消息 → 收到回复
 
 ### 验证清单

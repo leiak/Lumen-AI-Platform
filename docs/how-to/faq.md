@@ -89,9 +89,9 @@ conn.commit()
 
 **A**: 早期 fixture 直插 SQL 跳过了 ORM 默认值,导致空 `created_at`。
 
-**修法**:
-```bash
-cd backend && python scripts/backfill_null_timestamps.py
+**修法**:旧的 `backfill_null_timestamps.py` 已废弃;时间列默认值由 ORM `server_default`(见 `lumen_models/base.py`)与启动时 `lumen_core/database.py` 的 `ensure_*` 迁移承担,存量 NULL 行按表执行:
+```sql
+UPDATE agents SET created_at = COALESCE(created_at, NOW()), updated_at = COALESCE(updated_at, NOW());
 ```
 
 详见 [data-recovery.md §3.1](../troubleshooting/data-recovery.md#31-null-时间戳导致-list-api-500)。
@@ -259,9 +259,9 @@ cd backend && pytest tests/unit/test_agent.py::test_create_agent -v
 
 **A**: `/dashboard/system/models` → Ollama 导入 或 手动添加。
 
-切换后**所有 KB 的 FAISS 索引要重建**:
+切换后**所有 KB 的索引要重建**(无全库一键脚本,逐文档调用 retry/rechunk 接口):
 ```bash
-python backend/scripts/reindex_all_kbs.py
+POST /api/v1/knowledge/documents/{document_id}/retry    # 或 /rechunk
 ```
 
 ### Q: LLM 调用慢
@@ -314,8 +314,8 @@ GET /api/v1/logs/llm-calls/trace/{trace_id}
 
 **A**: 单个节点可以测:
 ```python
-node = MyNode(config={...})
-result = await node.invoke(state, config)
+node = MyNode(node_id="my_1", config={...}, pool=VariablePool(), db=None)
+result = await run_node_with_handling(node)
 ```
 
 或在前端 `/dashboard/workflows/{id}/runs/{rid}` 看每节点 outputs。
@@ -457,9 +457,9 @@ docker exec lumen-platform-mysql mysqldump -uroot -prootpassword --single-transa
 **A**:
 ```bash
 cd backend
-python lumen_scripts/seed_playbooks.py
+python lumen_scripts/seed_m35_default_models.py
 python lumen_scripts/seed_stock_assets.py
-python lumen_scripts/seed_mcp_demo.py
+python scripts/seed_mcp_demo.py
 ```
 
 有问题的自己写覆盖 — insert ignore 就好。

@@ -142,10 +142,10 @@ ws:1 (研发)
 - `folder:*` → `onSelectFolder(ws, kbId, folderId)`
 
 ### 3.10 文件
-- ORM: `backend/lumen_models/workspace.py` + `backend/lumen_models/document_folder.py`
-- Schema: `backend/lumen_schemas/workspace.py` + `backend/lumen_schemas/folder.py`
+- ORM: `backend/lumen_models/workspace.py`(Workspace + DocumentFolder)
+- Schema: `backend/lumen_schemas/workspace.py` + `backend/lumen_schemas/document_folder.py`
 - 服务: `backend/lumen_services/workspace_service.py` + `backend/lumen_services/folder_service.py`
-- 路由: `backend/lumen_api/v1/workspace.py` + `backend/lumen_api/v1/folder.py`
+- 路由: `backend/lumen_api/v1/workspace.py` + `backend/lumen_api/v1/folders.py`
 - 前端: `frontend/components/knowledge/WorkspaceTree.tsx` + `CreateWorkspaceModal` + `CreateFolderModal` + `MoveDocumentModal`
 - 页面: `frontend/app/dashboard/knowledge/page.tsx` 集成 sidebar + breadcrumb
 
@@ -264,28 +264,27 @@ POST /knowledge/<kb_id>/documents
 写 documents 行(status=pending)
    │
    ▼
-派发 Celery 任务 parse_document(doc_id)
+派发 Celery 任务 process_document_task(doc_id)
    │
    ▼
 Celery worker:
-  1. Docling 解析(失败 → pdfplumber → pypdf 三级 fallback)
-  2. chunker.chunk(text) 切块
-  3. embedding_factory.embed_batch(texts) 向量化
-  4. 写 document_chunks 行
-  5. 写 FAISS 索引
-  6. 写 ES 索引
-  7. 更新 documents.status=ready
-  8. WS 推通知
+  1. DocumentParser.parse 解析(失败 → pdfplumber → pypdf 三级 fallback)
+  2. ChunkingService.split_with_metadata(text) 切块
+  3. 写 document_chunks 行(db.flush)
+  4. VectorStoreFactory.get_store(...).add_texts(texts, metadatas) 向量化 + 写索引
+  5. 写 BM25 索引
+  6. 更新 documents.status=ready
+  7. WS 推通知
 ```
 
 ### 5.2 关键代码
-- 上传: `backend/lumen_api/v1/knowledge.py::create_document`
-- Celery: `backend/lumen_tasks/document_tasks.py::parse_document`
-- 解析: `backend/lumen_tools/docling_parser.py`
-- 切块: `backend/lumen_tools/chunker.py`
-- Embedding: `backend/lumen_tools/embedding_factory.py`
+- 上传: `backend/lumen_api/v1/knowledge.py::upload_document`
+- Celery: `backend/lumen_tasks/document_tasks.py::process_document_task`
+- 解析: `backend/lumen_services/document_parser.py`
+- 切块: `backend/lumen_services/chunking_service.py`
+- Embedding: `backend/lumen_services/embedding_factory.py`
 - 向量库: `backend/lumen_tools/vector_store_factory.py`
-- 写 ES: `backend/lumen_tools/es_search.py`
+- 写 ES: `backend/lumen_tools/es_vector_store.py`
 
 详见 [explanation/embedding-pipeline.md](../explanation/embedding-pipeline.md)。
 

@@ -104,9 +104,9 @@ def list_agents(db: Session, current_user: User) -> list[Agent]:
 - 前端不直接过滤,后端强保证
 
 ### 4.3 中间件
-- `lumen_core/middleware/tenant.py` — `TenantContext` ContextVar
-- 每次请求设 `TenantContext.set(tenant_id)`
-- 服务层可读 `TenantContext.get()`
+- `lumen_core/tenant.py` — `TenantContext` ContextVar
+- 每次请求设 `TenantContext.set_tenant_id(tenant_id)`
+- 服务层可读 `TenantContext.get_tenant_id()`
 
 ---
 
@@ -173,7 +173,7 @@ def list_agents(db: Session, current_user: User) -> list[Agent]:
 
 ### 8.3 限流
 - 关键 API 限流(per IP + per tenant)
-- 当前:`lumen_core/rate_limiter.py`
+- 当前:`lumen_api/middleware/rate_limit.py` + `lumen_services/rate_limit.py`
 
 ---
 

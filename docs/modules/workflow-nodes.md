@@ -10,22 +10,25 @@
 ### 1.1 分类
 | 类别 | 节点 |
 |------|------|
-| **基础结构** | Input / Output |
+| **基础结构** | Input / Output / StartNode / EndNode |
 | **控制流** | Condition / Parallel / Fan Out / Fan In |
 | **AI 类** | LLM / Agent |
-| **数据处理** | Knowledge Retrieval / Variable Assigner / Variable Aggregator |
+| **数据处理** | Knowledge Retrieval / Variable Assigner / Variable Aggregator / PlaybookInjectNode |
 | **执行类** | Code / HTTP / Tool |
 | **辅助类** | Template Transform / Parameter Extractor / Question Classifier |
+| **集成类** | TTSNode / VideoComposeNode |
 
 ### 1.2 共用字段
-所有节点都有:
-- `node_key`(UUID)
-- `node_type`
-- `position_x`, `position_y`
+工作流定义里的每个节点都有:
+- `id`(字符串,节点唯一 ID)
+- `type`(节点类型,对应 `NODE_TYPE_CLASSES_MAPPING` 的键)
 - `config`(JSON,每个 type 字段不同)
-- `error_strategy` (`fail_fast` / `ignore` / `fallback`)
-- `retry_config` (`{max_attempts, backoff, initial_delay_seconds, max_delay_seconds}`)
-- `timeout_seconds`(默认 30)
+- `position`(画布坐标,可选)
+
+`config` 里可选:
+- `error_strategy` (`fail_branch` / `default_value` / `ignore`)
+- `retry_config` (`{max_retries, retry_interval}`)
+- `timeout`(默认 60)
 
 详见 [explanation/error-retry-timeout.md](../explanation/error-retry-timeout.md)。
 
@@ -40,19 +43,20 @@
 ### 2.2 配置
 ```json
 {
-  "inputs": [
-    {"name": "user_query", "type": "string", "required": true, "description": "用户问题"},
-    {"name": "user_id", "type": "int", "required": true, "description": "用户ID"}
+  "variables": [
+    {"name": "user_query", "type": "string", "required": true},
+    {"name": "user_id", "type": "number", "required": true}
   ]
 }
 ```
 
 ### 2.3 运行时
-- Run 时把 inputs 注入到 state
-- 下游节点用 `{{inputs.user_query}}` 引用
+- Run 时把 `input_data` 写进 `VariablePool` 的 `["input", name]` 选择器
+- 下游节点用 `{{ input.user_query }}` 引用(`input` 是顶层命名空间,没有 `inputs`)
+- 写错命名空间不会渲染成空:VariableTemplateParser 节点会得到空串,Jinja 节点(Template Transform / Variable Assigner)会因 `StrictUndefined` 直接抛错
 
 ### 2.4 关键代码
-- `backend/lumen_services/workflow_nodes/input.py`
+- `backend/lumen_core/workflow/nodes/input.py`
 - 前端: `frontend/components/workflow/nodes/input/`
 
 ---
@@ -106,7 +110,7 @@
 ```
 
 ### 4.3 关键代码
-- `backend/lumen_services/workflow_nodes/condition.py`
+- `backend/lumen_core/workflow/nodes/condition.py`
 - 前端: `frontend/components/workflow/_base/condition/`
 - 编辑器: `ConditionCaseEditor`
 
@@ -163,7 +167,7 @@
 ```json
 {
   "model_config_id": 1,
-  "prompt": "你是翻译专家,把下面翻成英文:\n{{inputs.text}}",
+  "prompt": "你是翻译专家,把下面翻成英文:\n{{ input.text }}",
   "temperature": 50,
   "max_tokens": 500,
   "system": "You are a translator"
@@ -171,7 +175,7 @@
 ```
 
 ### 7.3 关键代码
-- `backend/lumen_services/workflow_nodes/llm.py`
+- `backend/lumen_core/workflow/nodes/llm.py`
 - 前端: `frontend/components/workflow/nodes/llm/`
 - 包装: `LoggingChatModel` 自动写日志
 
@@ -188,13 +192,13 @@
 ```json
 {
   "agent_id": 5,
-  "user_message": "{{inputs.user_query}}",
-  "conversation_id": null  // 可选,继续某会话
+  "tenant_id": 1          // 可选;不填则用工作流的 tenant_id
 }
 ```
+Agent 节点固定从 `input.user_query` 取消息(`agent.py`),config 里没有 `user_message` 字段。
 
 ### 8.3 关键代码
-- `backend/lumen_services/workflow_nodes/agent.py`
+- `backend/lumen_core/workflow/nodes/agent.py`
 - 复用 `agent_service.chat`
 
 ---
@@ -231,13 +235,15 @@
   "method": "POST",
   "url": "https://erp.example.com/api/orders",
   "headers": {"Authorization": "Bearer {{secrets.erp_token}}"},
-  "body": {"order_id": "{{inputs.order_id}}"},
+  "body_type": "raw",
+  "body": "{\"order_id\": \"{{ input.order_id }}\"}",
   "timeout": 10
 }
 ```
+`body` 只有字符串(`body_type` 为 `form` / `raw`)才会做模板渲染;dict body 会原样序列化。
 
 ### 10.3 关键代码
-- `backend/lumen_services/workflow_nodes/http.py`
+- `backend/lumen_core/workflow/nodes/http.py`
 - 用 `httpx.AsyncClient`
 
 ---
@@ -254,7 +260,7 @@
   "tool_name": "knowledge_retrieval",
   "tool_input": {
     "kb_ids": [1, 2],
-    "query": "{{inputs.user_query}}"
+    "query": "{{ input.user_query }}"
   }
 }
 ```
@@ -275,7 +281,7 @@
 ```json
 {
   "kb_ids": [1, 2],
-  "query": "{{inputs.user_query}}",
+  "query": "{{ input.user_query }}",
   "top_k": 20,
   "top_n": 5,
   "score_threshold": 0.5,
@@ -295,7 +301,7 @@
 ```
 
 ### 12.4 关键代码
-- `backend/lumen_services/workflow_nodes/knowledge_retrieval.py`
+- `backend/lumen_core/workflow/nodes/knowledge_retrieval.py`
 - 复用 `knowledge_service.retrieve`
 
 ---
@@ -350,7 +356,7 @@
 ### 15.2 配置
 ```json
 {
-  "template": "你好 {{ variables.user_name }},你的订单 {{ inputs.order_id }} 已发货。",
+  "template": "你好 {{ variables.user_name }},你的订单 {{ input.order_id }} 已发货。",
   "output_key": "message"
 }
 ```
@@ -367,7 +373,7 @@
 ```json
 {
   "model_config_id": 1,
-  "input_text": "{{inputs.user_query}}",
+  "input_text": "{{ input.user_query }}",
   "schema": {
     "type": "object",
     "properties": {
@@ -404,7 +410,7 @@
 ```json
 {
   "model_config_id": 1,
-  "input": "{{inputs.user_query}}",
+  "input_text": "{{ input.user_query }}",
   "categories": [
     {"name": "billing", "description": "关于账单/付款"},
     {"name": "tech", "description": "关于技术支持"},
@@ -430,14 +436,12 @@
 
 ```json
 {
-  "error_strategy": "fail_fast",   // fail_fast / ignore / fallback
+  "error_strategy": "fail_branch",   // fail_branch / default_value / ignore
   "retry_config": {
-    "max_attempts": 3,
-    "backoff": "exponential",
-    "initial_delay_seconds": 1,
-    "max_delay_seconds": 60
+    "max_retries": 3,
+    "retry_interval": 1
   },
-  "timeout_seconds": 30
+  "timeout": 60
 }
 ```
 
@@ -448,18 +452,20 @@
 ## 19. 节点输入输出规范
 
 ### 19.1 输入
-- 节点函数签名: `def invoke(state: WorkflowState, config: dict) -> dict`
-- state 包含 inputs / variables / node_outputs
-- config 是节点配置 JSON
+- 节点契约: `class MyNode(BaseNode)`
+- `init_node_data(config)`: 校验配置并产出 `BaseNodeData` 子类(`self._data`)
+- `outputs() -> list[OutputVar]`: 声明本节点可输出的变量
+- `async _run() -> NodeRunResult`: 执行逻辑
+- `self.pool`(`VariablePool`)与 `self._data` 由执行器注入
 
 ### 19.2 输出
-- 返回 dict,自动 merge 到 `state.node_outputs[node_key]`
-- 例: `return {"answer": "...", "sources": [...]}`
-- 下游节点用 `{{node_<key>.answer}}` 引用
+- 返回 `NodeRunResult(output_values={...})`,由执行器按 `[node_id, name]` 写回 `VariablePool`
+- 例: `NodeRunResult(node_id=self.node_id, output_values={"answer": "...", "sources": [...]})`
+- 下游节点用 `{{ <node_id>.<var> }}` 引用(如 `{{ llm_1.answer }}`)
 
 ### 19.3 变量引用解析
-- `parse_references(template)` → 提取 `{{...}}`
-- 解析 → `state.inputs` / `state.variables` / `state.node_outputs[key]`
+- `VariableTemplateParser(template).format(pool)` → 从 `VariablePool` 渲染 `{{...}}`
+- 解析 → `["input", name]` / `[node_id, var_name, ...sub_path]`
 - 未定义 → 抛错
 
 ---
@@ -468,11 +474,13 @@
 
 ### 20.1 文件结构
 ```
-backend/lumen_services/workflow_nodes/
+backend/lumen_core/workflow/nodes/
 ├── __init__.py
 ├── base.py                    # 基类
 ├── input.py
 ├── output.py
+├── start.py
+├── end.py
 ├── condition.py
 ├── parallel.py
 ├── fan_out.py
@@ -487,13 +495,16 @@ backend/lumen_services/workflow_nodes/
 ├── variable_aggregator.py
 ├── template_transform.py
 ├── parameter_extractor.py
-└── question_classifier.py
+├── question_classifier.py
+├── tts.py
+├── playbook_inject.py
+└── video_compose.py
 ```
 
 ### 20.2 新增节点
 1. 继承 `BaseNode`
-2. 实现 `async def invoke(self, state, config) -> dict`
-3. 注册到 `NODE_REGISTRY`
+2. 实现 `init_node_data()` / `outputs()` / `async _run()`
+3. 注册到 `NODE_TYPE_CLASSES_MAPPING`(`backend/lumen_core/workflow/node_mapping.py`)
 4. 加前端 Panel + Node
 5. 写测试
 
@@ -507,8 +518,8 @@ backend/lumen_services/workflow_nodes/
 |------|------|------|
 | 节点 timeout | LLM 慢 | 调 timeout + 选小模型 |
 | 变量没渲染 | `{{...}}` 拼写错 | 看 Run 详情 |
-| 节点 fail_fast | 错误 | 看 error message |
-| retry 不重试 | max_attempts=1 | 改大 |
+| 节点 fail_branch | 错误 | 看 error message |
+| retry 不重试 | max_retries=0 | 改大 |
 | 引用 chunks 空 | KB 检索 0 | 上传文档 |
 | 并行不并行 | 没用 Parallel | 改 Parallel |
 

@@ -142,7 +142,7 @@ cd backend && python scripts/init_dev_db.py
 
 ### 6.2 接口 500 datetime 校验失败
 
-dev DB 旧表 `created_at` / `updated_at` 列无 `DEFAULT` 触发 Pydantic 严格 schema 拦 500。修复脚本 `backend/scripts/ensure_timestamp_defaults.py` 一次性 backfill + ALTER DEFAULT。
+dev DB 旧表 `created_at` / `updated_at` 列无 `DEFAULT` 触发 Pydantic 严格 schema 拦 500。旧的一次性修复脚本已废弃;默认值由 ORM `server_default`(见 `lumen_models/base.py`)+ 启动时 `lumen_core/database.py` 的 `ensure_*` 迁移承担,存量 NULL 行按表 SQL 回填。
 
 ---
 
@@ -374,18 +374,18 @@ cd backend && docker compose up -d lumen-platform-otel-collector lumen-platform-
 # 应该看到 otelcol_exporter_sent_spans{exporter="jaeger"} 计数含最后几个 span
 ```
 
-### 12.2 `lumen_services.httpx_trace` deprecated (用 W3C traceparent)
+### 12.2 `lumen_services.httpx_trace` 已废弃并删除 (用 W3C traceparent)
 
 **问题**:Day 1 ship 的 `traced_event_hooks()` / `traced_async_event_hooks()` 给 httpx client 注入自研 `X-Trace-Id` header。Day 1 同时 ship 了 `HTTPXClientInstrumentor` 自动注 W3C `traceparent` header。两套机制并存,新代码不知道用哪套。
 
-**修法**:`lumen_services/httpx_trace.py` 全模块标 deprecated:
+**修法**(历史):`lumen_services/httpx_trace` 模块曾整体标 deprecated,**2.0 已删除**;httpx 出站链路改由 `lumen_core/otel.py` 中的 `HTTPXClientInstrumentor` 承担:
 - 模块 docstring 顶部写 `.. deprecated::` + 指向 HTTPXClientInstrumentor
 - `traced_event_hooks()` / `traced_async_event_hooks()` 各自 docstring 加 `.. deprecated::`
 - 调用方 import 时 `_warned_deprecation` 模块级守门,只发一次 `DeprecationWarning`,避免 pytest -W error 炸所有调用点
 
 **迁移**:
 ```python
-# 旧(已 deprecated):
+# 旧(模块 2.0 已删除,仅历史参考):
 from lumen_services.httpx_trace import traced_event_hooks
 client = httpx.Client(event_hooks=traced_event_hooks())
 

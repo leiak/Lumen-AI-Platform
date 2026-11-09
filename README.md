@@ -26,7 +26,7 @@
 - **KB Workspace + Folder** — 三层侧边栏(`workspace → KB → folder → document`)+ 文档文件夹组织
 - **Workspace RBAC** — 19 项 ACL permission + owner / superuser / workspace_id IS NULL 三层 bypass
 - **AI Agent** — Agent CRUD、流式对话 (SSE)、工具绑定(5 轮 tool loop)、记忆策略、多 Agent 团队协作(LangGraph `StateGraph`)
-- **工作流编排** — LangGraph DAG 执行器、22 个节点、可视化设计器(@xyflow/react)、节点级可观测性 + 真分页
+- **工作流编排** — 自研 BFS DAG 执行器、22 个节点、可视化设计器(@xyflow/react)、节点级可观测性 + 真分页
 - **MCP 集成** — MCP Server 注册、Tool 发现与执行、Marketplace、HTTP / JSON-RPC 协议、本地 demo server
 
 **内容生成**

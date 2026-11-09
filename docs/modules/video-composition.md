@@ -60,9 +60,9 @@ class Video(Base):
 - ORM: `backend/lumen_models/video.py`
 - Schema: `backend/lumen_schemas/video.py`
 - 服务: `backend/lumen_services/video_compose_service.py`
-- ffmpeg: `backend/lumen_tools/video_compose.py`
-- Celery: `backend/lumen_tasks/video_tasks.py`
-- 路由: `backend/lumen_api/v1/video.py`
+- ffmpeg: `backend/lumen_services/video_service.py`
+- 后台任务: `backend/lumen_services/video_compose_service.py::_run_composition`(FastAPI BackgroundTasks,非 Celery)
+- 路由: `backend/lumen_api/v1/videos.py`
 
 ---
 
@@ -124,7 +124,7 @@ class Video(Base):
 
 ### 6.1 图片拼装
 ```python
-# backend/lumen_tools/video_compose.py
+# backend/lumen_services/video_service.py
 def compose_from_images(image_paths: list[str], output_path: str, duration_per_image: int = 5):
     # 用 ffmpeg concat
     list_file = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False)
@@ -161,11 +161,10 @@ def add_audio_and_subtitle(video_path: str, audio_path: str, srt_path: str, outp
     subprocess.run(cmd, check=True)
 ```
 
-### 6.3 Celery 任务
+### 6.3 后台任务
 ```python
-# backend/lumen_tasks/video_tasks.py
-@celery_app.task(bind=True)
-def compose_video(self, video_id: int):
+# backend/lumen_services/video_compose_service.py::_run_composition
+def _run_composition(video_id: int) -> None:
     video = load_video(video_id)
     try:
         # 1. 解析图片

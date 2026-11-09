@@ -47,18 +47,19 @@ cd frontend && npm run dev
 
 ### 3.1 全平台截图
 
+仓库未提供通用 `--all` 入口,截图脚本位于 `backend/scripts/` 下的 `e2e_screenshot_*.py`,按场景覆盖固定页面:
+
 ```bash
-python backend/scripts/e2e_screenshot.py --all
+python backend/scripts/e2e_screenshot_today.py
 ```
 
-输出:`backend/storage/e2e_screenshots/<page>.png`
+输出:`backend/scripts/imgs/<日期>-e2e/<page>.png`
 
 ### 3.2 单页面
 
 ```bash
-python backend/scripts/e2e_screenshot.py \
-  --page /dashboard/chat \
-  --output storage/screenshots/chat.png
+# 现有脚本按场景固定页面,无通用 --page 入口;单页示例:
+python backend/scripts/screenshot_text2sql.py
 ```
 
 ### 3.3 自定义脚本
@@ -197,7 +198,7 @@ page.wait_for_selector(".ant-table-row", timeout=10000)
 # 1. login
 import requests
 r = requests.post("http://localhost:11335/api/v1/auth/login",
-                  json={"email": "admin@example.com", "password": "admin"})
+                  data={"username": "admin", "password": "admin123"})
 token = r.json()["data"]["access_token"]
 
 # 2. add init script
@@ -220,17 +221,13 @@ context.add_init_script(f"localStorage.setItem('access_token', '{token}')")
 
 ```bash
 # 第一次截 → baseline
-git add storage/e2e_screenshots/
+git add backend/scripts/imgs/
 git commit -m "chore: e2e screenshots baseline"
 
 # 改 UI 后
-python backend/scripts/e2e_screenshot.py --all
+python backend/scripts/e2e_screenshot_today.py
 
-# 对比
-python backend/scripts/diff_screenshots.py \
-  --baseline HEAD~1 \
-  --current HEAD \
-  --output diff/
+# 对比(视觉 diff 脚本尚未实现,见 §7.2,目前人工对比截图)
 ```
 
 ### 7.2 自动化
@@ -240,8 +237,8 @@ python backend/scripts/diff_screenshots.py \
 - name: E2E screenshots
   run: |
     docker compose up -d
-    python backend/scripts/e2e_screenshot.py --all
-    python backend/scripts/diff_screenshots.py --baseline main
+    python backend/scripts/e2e_screenshot_today.py
+    # 视觉 diff 脚本尚未实现,目前人工对比截图(见 §7.2)
 ```
 
 **对比算法**:
@@ -281,10 +278,10 @@ PAGES = [
 ]
 
 
-def login(email: str = "admin@example.com", password: str = "admin") -> str:
+def login(username: str = "admin", password: str = "admin123") -> str:
     import requests
     r = requests.post(f"{API_URL}/api/v1/auth/login",
-                      json={"email": email, "password": password})
+                      data={"username": username, "password": password})
     r.raise_for_status()
     return r.json()["data"]["access_token"]
 

@@ -72,7 +72,7 @@ class AgentTeamRoute(Base):
 ### 3.4 文件
 - ORM: `backend/lumen_models/agent_team.py`
 - Schema: `backend/lumen_schemas/agent_team.py`
-- 服务: `backend/lumen_services/agent_team_service.py`
+- 服务: `backend/lumen_services/agents/team.py`(TeamService)
 - 路由: `backend/lumen_api/v1/agent_team.py`
 
 ---
@@ -160,7 +160,7 @@ class AgentTeamRoute(Base):
 
 ### 8.1 LangGraph 团队编排
 ```python
-# backend/lumen_services/agent_team_service.py
+# backend/lumen_services/agents/state_graph.py
 from langgraph.graph import StateGraph
 
 def build_team_graph(team: AgentTeam, members: list[AgentTeamMember]) -> StateGraph:

@@ -26,7 +26,7 @@
 |------|------|
 | 可视化设计器 | React Flow 拖拽 + 连线 |
 | 22 节点类型 | LLM / Code / HTTP / Tool / KB / ... |
-| DAG 执行 | LangGraph 编排 |
+| DAG 执行 | 自研 BFS 执行器 + `VariablePool` 编排 |
 | 真并行 | Parallel 节点 |
 | 错误处理 | error_strategy + retry + timeout |
 | undo/redo | M30 ship |
@@ -46,47 +46,50 @@ class Workflow(Base):
     id: int
     name: str
     description: str
-    config: dict                    # 工作流级配置
-    is_active: bool
+    definition: dict                # 整张画布: {nodes, edges}
     tenant_id: int
+    is_active: bool
+    version: int                    # 每次保存 +1
 ```
 
-### 3.2 workflow_nodes(节点)
-```python
-class WorkflowNode(Base):
-    id: int
-    workflow_id: int
-    node_key: str                   # 节点 ID (UUID)
-    node_type: str                  # llm / code / http / ...
-    position_x: float
-    position_y: float
-    config: dict                    # 节点配置
-    error_strategy: str
-    retry_config: dict
-    timeout_seconds: int
+### 3.2 definition.nodes(节点)
+没有 `workflow_nodes` 表;节点内嵌在 `workflows.definition` 的 `nodes` 数组里:
+```json
+{
+  "id": "llm_1",
+  "type": "llm",
+  "config": {
+    "error_strategy": "fail_branch",
+    "retry_config": {"max_retries": 0, "retry_interval": 1.0},
+    "timeout": 60
+  },
+  "position": {"x": 120, "y": 80}
+}
 ```
+`position` 可选(画布坐标);节点参数与错误处理配置都在 `config` 里。
 
-### 3.3 workflow_edges(边)
-```python
-class WorkflowEdge(Base):
-    id: int
-    workflow_id: int
-    source_node_key: str
-    target_node_key: str
-    source_handle: str              # 区分 case 边
-    condition: str
+### 3.3 definition.edges(边)
+没有 `workflow_edges` 表;边内嵌在 `workflows.definition` 的 `edges` 数组里:
+```json
+{
+  "id": "e1",
+  "source": "llm_1",
+  "target": "code_1",
+  "sourceHandle": "default"
+}
 ```
+`sourceHandle` 用于 condition 分支路由(`"default"` / `"true"` / `"false"` / `case_id`)。
 
 ### 3.4 workflow_runs(运行)
 ```python
 class WorkflowRun(Base):
     id: int
     workflow_id: int
-    status: str                     # running / success / failed / cancelled
-    inputs: dict
-    outputs: dict
-    error: str
-    trace_id: str
+    status: str                     # pending / running / completed / failed / cancelled
+    trigger_source: str              # manual / scheduled
+    input_data: dict
+    output_data: dict
+    error_message: str
     started_at, finished_at
 ```
 
@@ -95,13 +98,14 @@ class WorkflowRun(Base):
 class WorkflowNodeRun(Base):
     id: int
     run_id: int
-    node_key: str
-    status: str                     # pending / running / success / failed / skipped
-    attempt: int
-    inputs: dict
-    outputs: dict
-    error: str
-    duration_ms: int
+    node_id: str                    # 对应 definition.nodes[].id
+    node_type: str
+    status: str                     # running / completed / failed
+    input_data: dict
+    output_data: dict
+    error_message: str
+    execution_order: int            # BFS 执行顺序
+    started_at, finished_at
 ```
 
 ### 3.6 文件
@@ -212,19 +216,18 @@ class WorkflowNodeRun(Base):
 POST /workflows/{id}/run
    │
    ▼
-1. 加载 workflow + nodes + edges
-2. 构造 LangGraph StateGraph
-3. 编译 graph
+1. 加载 workflow 定义(nodes + edges)
+2. 初始化 `WorkflowExecutor`
+3. 初始化 `VariablePool`,把 `input_data` 写进 `["input", ...]`
 4. 创建 workflow_runs 行
-5. 异步执行:
+5. BFS 执行:
    for node in BFS:
      start_node_run
-     try:
-       output = await asyncio.wait_for(invoke_node(state), timeout)
-       finish_node_run(success, output)
-       state.node_outputs[key] = output
-     except:
-       按 error_strategy + retry_config 处理
+     instance = _instantiate(node)
+     output = await run_node_with_handling(instance)
+     finish_node_run(success, output)
+     pool.add([node_id, name], value)
+     失败时按 error_strategy + retry_config 处理
 6. 更新 workflow_runs.status
 7. WS 推通知
 8. 返回 run_id
@@ -232,24 +235,30 @@ POST /workflows/{id}/run
 
 ### 7.1 关键代码
 ```python
-# backend/lumen_services/workflow_executor.py
-async def run_workflow(workflow_id: int, inputs: dict, current_user: User) -> WorkflowRun:
-    workflow = load_workflow(workflow_id)
-    graph = build_graph(workflow)
-    app = graph.compile()
+# backend/lumen_services/workflow_service.py
+async def run_workflow(db, workflow_id: int, tenant_id: int, input_data: dict, ...) -> WorkflowRun:
+    workflow = get_workflow(db, workflow_id, tenant_id)
 
-    run = create_run(workflow_id, inputs, current_user)
+    executor = WorkflowExecutor()
+    run = create_run(db, workflow_id, input_data, tenant_id)
 
     try:
-        final_state = await app.ainvoke({"inputs": inputs, "variables": {}, "node_outputs": {}})
-        run.status = "success"
-        run.outputs = final_state.get("final_outputs", {})
+        result = await executor.execute(
+            definition=workflow.definition,
+            input_data=input_data,
+            tenant_id=tenant_id,
+            run_id=run.id,
+            db=db,
+            persist_node_runs=True,
+        )
+        run.status = "failed" if result["status"] == "failed" else "completed"
+        run.output_data = result
     except Exception as e:
         run.status = "failed"
-        run.error = str(e)
+        run.error_message = str(e)
     finally:
         run.finished_at = now()
-        save_run(run)
+        db.commit()
 
     return run
 ```
@@ -315,10 +324,10 @@ async def run_workflow(workflow_id: int, inputs: dict, current_user: User) -> Wo
 | 症状 | 原因 | 修法 |
 |------|------|------|
 | 工作流跑不起来 | 节点配置缺失 | 看 error message |
-| 节点一直 pending | LangGraph 编译失败 | 查后端日志 |
+| 节点一直 pending | 节点执行异常 / 配置校验失败 | 查后端日志 |
 | 节点 timeout | LLM 慢 / HTTP 慢 | 调 timeout |
 | 变量没渲染 | `{{...}}` 拼写错 | 看 Run 详情 |
-| 边没走 | 条件 fn 返回错 | 调试 condition |
+| 边没走 | `condition` 节点的 `sourceHandle` 与边不匹配 | 调试 condition |
 | 并行不并行 | 没用 Parallel 节点 | 改 Parallel |
 | 续跑不续 | run 状态已 finished | 新建 run |
 

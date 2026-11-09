@@ -75,8 +75,8 @@ class TTSJob(Base):
 - ORM: `backend/lumen_models/tts.py`
 - Schema: `backend/lumen_schemas/tts.py`
 - 服务: `backend/lumen_services/tts_service.py`
-- Celery: `backend/lumen_tasks/tts_tasks.py`
-- Provider: `backend/lumen_tools/tts_providers/{edge,piper,openai,stub}.py`
+- 后台任务: `backend/lumen_services/tts_service.py::_run_synthesis`(FastAPI BackgroundTasks,非 Celery)
+- Provider: `backend/lumen_services/tts_providers/{edge,piper,openai,stub}_provider.py`
 - 路由: `backend/lumen_api/v1/tts.py`
 
 ---
@@ -135,13 +135,13 @@ class TTSJob(Base):
 
 ### 8.1 Provider 抽象
 ```python
-# backend/lumen_tools/tts_providers/base.py
+# backend/lumen_services/tts_providers/__init__.py
 class TTSProvider(ABC):
     @abstractmethod
     async def synthesize(self, text: str, voice: str, **kwargs) -> bytes:
         pass
 
-# edge.py
+# edge_provider.py
 class EdgeTTSProvider(TTSProvider):
     async def synthesize(self, text, voice="zh-CN-XiaoxiaoNeural", **kwargs):
         communicate = edge_tts.Communicate(text, voice)

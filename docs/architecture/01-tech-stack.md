@@ -16,7 +16,7 @@
 | **数据库驱动** | PyMySQL | 1.1+ | 纯 Python,无 C 扩展 |
 | **迁移** | 手动 SQL + ensure_* | - | 不引入 Alembic,业务简单可控 |
 | **AI 框架** | LangChain | 1.0 | 行业标准 / 生态全 |
-| **Agent 框架** | LangGraph | 1.0 | 工作流编排 / StateGraph 状态管理 |
+| **Agent 框架** | LangGraph | 1.0 | 多 Agent 团队编排 / StateGraph 状态管理 |
 | **向量库** | FAISS | - | 嵌入式 / 速度快 / 不需要外部服务 |
 | **搜索引擎** | Elasticsearch | 8.x | BM25 全文检索 / 混合检索 |
 | **LLM 服务** | Ollama | - | 本地私有化 / embedding + chat |
@@ -126,7 +126,7 @@
 ### 6.3 为什么 LangChain 1.0 而不是自研?
 - 行业标准,招聘容易
 - 工具调用 / ReAct / RAG 全套
-- LangGraph 1.0 配套工作流
+- LangGraph 1.0 配套多 Agent 团队编排
 
 ### 6.4 为什么 FAISS 而不是 ChromaDB / Milvus?
 - 嵌入式,无外部依赖

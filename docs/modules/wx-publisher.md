@@ -441,7 +441,7 @@ def publish_to_wechat_task(record_id: int):
 ### 8.5 故意不发通知的 4 个 AI 端点
 
 ```python
-# lumen_services/wx_publisher/ai_writer.py
+# backend/lumen_services/wx_publisher/ai_creator.py
 # 4 个同步 LLM 调(ai-outline / expand / polish / summary)不调
 # NotificationService — 同步操作,前端 loading 即可
 # 详: 通知中心 § 4.1

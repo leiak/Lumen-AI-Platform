@@ -52,10 +52,10 @@ class StockAsset(Base):
 ```
 
 ### 3.2 文件
-- ORM: `backend/lumen_models/stock.py`
-- Schema: `backend/lumen_schemas/stock.py`
+- ORM: `backend/lumen_models/stock_asset.py`
+- Schema: `backend/lumen_schemas/stock_asset.py`
 - 服务: `backend/lumen_services/stock_service.py`
-- 路由: `backend/lumen_api/v1/stock.py`
+- 路由: `backend/lumen_api/v1/stock_assets.py`
 - 种子: `backend/lumen_scripts/seed_stock_assets.py`
 
 ---
@@ -120,7 +120,7 @@ class StockAsset(Base):
 
 ### 7.1 列表 API
 ```python
-# backend/lumen_api/v1/stock.py
+# backend/lumen_api/v1/stock_assets.py
 @router.get("/", response_model=PaginatedResponse[StockAssetRead])
 def list_stock_assets(
     page: int = 1,

@@ -11,28 +11,27 @@
 
 | 字段 | 类型 | 默认值 | 含义 |
 |------|------|--------|------|
-| `error_strategy` | enum | `fail_fast` | 失败时怎么办 |
-| `retry_config` | object | `{max_attempts: 1, backoff: "none"}` | 重试策略 |
-| `timeout_seconds` | int | 30 | 单次执行超时 |
+| `error_strategy` | enum | `fail_branch` | 失败时怎么办 |
+| `retry_config` | object | `{max_retries: 0, retry_interval: 1.0}` | 重试策略 |
+| `timeout` | int | 60 | 单次执行超时 |
 
 ### 1.1 `error_strategy` 取值
-- **`fail_fast`** (默认):失败立即抛错,工作流终止
-- **`ignore`**:失败忽略,节点标记 `skipped`,继续后续
-- **`fallback`**:失败用 `fallback_output` 替代输出,继续后续
+- **`fail_branch`** (默认):失败抛 `NodeRunError`,当前分支终止
+- **`default_value`**:失败用 `config.default_value` 回填输出,继续后续
+- **`ignore`**:失败返回空输出,继续后续
 
 ### 1.2 `retry_config`
 ```json
 {
-  "max_attempts": 3,             // 总尝试次数(含首次)
-  "backoff": "exponential",      // none / fixed / exponential
-  "initial_delay_seconds": 1,    // 首次重试延迟
-  "max_delay_seconds": 60        // 最大延迟
+  "max_retries": 3,              // 额外重试次数(不含首次;上限 10)
+  "retry_interval": 1.0          // 基础间隔(秒),第 n 次重试等待 retry_interval * 2^n
 }
 ```
 
-### 1.3 `timeout_seconds`
-- 单次执行(包括重试的每次)超时
-- 超时抛 `asyncio.TimeoutError`,触发重试
+### 1.3 `timeout`
+- 单次执行(包括重试的每次)超时,默认 60 秒(`DEFAULT_TIMEOUT_SECONDS`)
+- 节点 `config.timeout` 可覆盖
+- 超时抛 `asyncio.TimeoutError`,计入失败并触发重试
 
 ---
 
@@ -40,15 +39,14 @@
 
 ### 2.1 节点级
 - 在节点的 `config` JSON 里设
-- 例:LLM 节点 `error_strategy="ignore"` + `retry_config={max_attempts: 3}`
+- 例:LLM 节点 `error_strategy="ignore"` + `retry_config={max_retries: 3}`
 
 ### 2.2 工作流级(默认值)
-- `workflows.default_error_strategy` = "fail_fast"
-- `workflows.default_retry_config` = {max_attempts: 1}
-- `workflows.default_timeout_seconds` = 30
+- `workflows` 表没有错误处理默认字段(只有 `definition`)
+- 所有错误参数都在节点 `config` 里
 
 ### 2.3 优先级
-- 节点配置 > 工作流默认
+- 无工作流级默认,因此不存在"节点配置 > 工作流默认"的合并
 
 ---
 
@@ -58,72 +56,57 @@
 节点 start
   │
   ▼
-for attempt in 1..max_attempts:
-  │
+run_node_with_handling(instance, attempt=0)
+  │   timeout = cfg.timeout or 60
   ▼
-  try:
-    start_node_run(node_key, attempt)
-    output = await asyncio.wait_for(
-        invoke_node(state, config),
-        timeout=timeout_seconds
-    )
-    finish_node_run(status="success", outputs=output)
-    return output
+try:
+  output = await asyncio.wait_for(instance._run(), timeout)
+  return output
   │
-  ├─ TimeoutError:
-  │   if attempt < max_attempts:
-  │     sleep(backoff(attempt))
-  │     continue
+  ├─ TimeoutError / Exception:
+  │   if attempt < max_retries:
+  │     sleep(retry_interval * 2^attempt)
+  │     recurse(attempt + 1)
   │   else:
-  │     handle_final_error(TimeoutError)
-  │
-  └─ Exception as e:
-      if attempt < max_attempts:
-        sleep(backoff(attempt))
-        continue
-      else:
-        handle_final_error(e)
+  │     handle_final_error(err)
 ```
 
 ### 3.1 `handle_final_error`
 ```python
-def handle_final_error(error):
-    if error_strategy == "ignore":
-        finish_node_run(status="skipped", error=str(error))
-        return None  # 后续节点用 None
-    elif error_strategy == "fallback":
-        finish_node_run(status="failed_fallback", outputs=fallback_output, error=str(error))
-        return fallback_output
-    else:  # fail_fast
-        finish_node_run(status="failed", error=str(error))
-        raise
+def handle_final_error(instance, err):
+    strategy = instance._data.error_strategy
+    if strategy is None or strategy == "fail_branch":
+        raise NodeRunError(err)
+    if strategy == "default_value":
+        return NodeRunResult(node_id=instance.node_id,
+                             output_values=instance._data.default_value or {},
+                             error=err)
+    if strategy == "ignore":
+        return NodeRunResult(node_id=instance.node_id,
+                             output_values={}, error=err)
 ```
 
 ---
 
-## 4. Backoff 算法
+## 4. 退避算法
 
-### 4.1 `none`
-- 不等待,立即重试
+### 4.1 公式
+- `delay = retry_interval * 2^attempt`(attempt 从 0 开始)
+- 只支持这一种退避方式,没有 `none` / `fixed` 模式
 
-### 4.2 `fixed`
-- 每次重试前等固定时间
-- 例: `initial_delay_seconds=2` → 等 2 秒 → 重试 → 等 2 秒 → 重试
-
-### 4.3 `exponential`
-- 指数退避
-- 公式: `delay = min(initial * 2^(attempt-1), max_delay)`
-- 例:initial=1, max=60
+### 4.2 示例
+- `retry_interval=1`:
   - 第 1 次重试: 1 秒
   - 第 2 次重试: 2 秒
   - 第 3 次重试: 4 秒
   - 第 4 次重试: 8 秒
-  - ...
-  - 第 7 次重试: 60 秒(封顶)
+
+### 4.3 封顶
+- 实现里没有 `max_delay` 字段
+- 要限制总时长,调小 `max_retries`(上限 10)或调小 `timeout`
 
 ### 4.4 抖动
-- 加 ± 20% 随机抖动,避免雪崩
-- 例:第 1 次重试等 0.8~1.2 秒
+- 实现里没有随机抖动
 
 ---
 
@@ -136,15 +119,12 @@ def handle_final_error(error):
 ### 5.2 截图(伪 UI)
 ```
 ┌─ 错误处理 ─────────────────────┐
-│ 错误策略:  [失败停止 ▼]        │
+│ 错误策略:  [失败终止 ▼]        │
 │                                │
-│ ☑ 失败时重试                   │
-│   最大尝试次数: [3]             │
-│   退避策略:    [指数退避 ▼]     │
-│   初始延迟:    [1] 秒           │
-│   最大延迟:    [60] 秒          │
+│ 最大重试次数: [3]               │
+│ 重试间隔:    [1] 秒             │
 │                                │
-│ 超时:        [30] 秒           │
+│ 超时:        [60] 秒           │
 └────────────────────────────────┘
 ```
 
@@ -161,22 +141,21 @@ def handle_final_error(error):
 {
   "error_strategy": "ignore",
   "retry_config": {
-    "max_attempts": 3,
-    "backoff": "exponential",
-    "initial_delay_seconds": 1
+    "max_retries": 3,
+    "retry_interval": 1
   },
-  "timeout_seconds": 60
+  "timeout": 60
 }
 ```
 理由:LLM 偶发超时,重试能恢复;失败不致命,继续后续
 
-### 6.2 HTTP 节点(可 fallback)
+### 6.2 HTTP 节点(可 default_value)
 ```json
 {
-  "error_strategy": "fallback",
-  "fallback_output": {"status": "down", "data": null},
-  "retry_config": {"max_attempts": 2, "backoff": "fixed", "initial_delay_seconds": 2},
-  "timeout_seconds": 10
+  "error_strategy": "default_value",
+  "default_value": {"status": "down", "data": null},
+  "retry_config": {"max_retries": 2, "retry_interval": 2},
+  "timeout": 10
 }
 ```
 理由:HTTP 外部服务可能挂,失败用默认数据兜底
@@ -184,9 +163,9 @@ def handle_final_error(error):
 ### 6.3 Code 节点(快速失败)
 ```json
 {
-  "error_strategy": "fail_fast",
-  "retry_config": {"max_attempts": 1, "backoff": "none"},
-  "timeout_seconds": 5
+  "error_strategy": "fail_branch",
+  "retry_config": {"max_retries": 0},
+  "timeout": 5
 }
 ```
 理由:代码错就错,不应重试浪费资源
@@ -195,8 +174,8 @@ def handle_final_error(error):
 ```json
 {
   "error_strategy": "ignore",
-  "retry_config": {"max_attempts": 2, "backoff": "fixed", "initial_delay_seconds": 1},
-  "timeout_seconds": 15
+  "retry_config": {"max_retries": 2, "retry_interval": 1},
+  "timeout": 15
 }
 ```
 理由:KB 失败不致命(只是没引用),重试 1 次
@@ -206,14 +185,14 @@ def handle_final_error(error):
 ## 7. 错误传播
 
 ### 7.1 节点失败 vs 工作流失败
-- 节点失败但 `error_strategy=ignore` → 工作流继续
-- 节点失败且 `error_strategy=fail_fast` → 工作流终止,标 `failed`
+- 节点失败但 `error_strategy=default_value` / `ignore` → 工作流继续
+- 节点失败且 `error_strategy=fail_branch` → 该分支终止,Run 标 `failed`
 
 ### 7.2 工作流 Run 状态
+- `pending` → 已创建未跑
 - `running` → 跑中
-- `success` → 全部节点成功
-- `partial_success` → 部分节点 skipped/fallback(全部"完成")
-- `failed` → 至少一个 fail_fast 失败
+- `completed` → 全部节点完成(含 `default_value` / `ignore` 兜底)
+- `failed` → 至少一个 `fail_branch` 失败
 - `cancelled` → 用户取消
 
 ### 7.3 通知
@@ -226,7 +205,7 @@ def handle_final_error(error):
 
 ### 8.1 Celery 重试
 - 任务级重试
-- 用于异步任务(parse_document / image_generate / 等)
+- 用于异步任务(process_document_task / image_generate / 等)
 - 配置: `task.apply_async(retry=True, retry_policy={...})`
 
 ### 8.2 工作流节点重试
@@ -262,7 +241,7 @@ def handle_final_error(error):
 ## 10. 测试
 
 ### 10.1 单元测试
-- 文件: `backend/tests/unit/test_workflow_error_handling.py`
+- 文件: `backend/tests/unit/test_workflow_node_p2.py`(超时 / `error_strategy`);重试与退避覆盖见 `backend/tests/unit/test_retry.py`
 - 覆盖:
   - 重试正确性
   - 退避算法
@@ -270,8 +249,8 @@ def handle_final_error(error):
   - 超时
 
 ### 10.2 集成测试
-- 文件: `backend/tests/integration/test_workflow_error_e2e.py`
-- 跑实际 LangGraph,模拟各种错误
+- 该集成测试不存在(无法定位);错误场景的集成覆盖缺失,现有 `backend/tests/integration/test_workflow_run_e2e.py` 仅覆盖正常 Run 流程
+- 因此"跑实际工作流执行器,模拟各种错误"目前无对应实现
 
 ### 10.3 前端测试
 - 文件: `frontend/__tests__/workflow/_base/error/*.test.tsx`
@@ -283,11 +262,11 @@ def handle_final_error(error):
 
 | 症状 | 原因 | 修法 |
 |------|------|------|
-| 节点一直重试不退出 | max_attempts 设太大 | 改小 |
-| 节点不重试 | retry_config.max_attempts=1 | 改大 |
-| 工作流挂死 | 节点 timeout 太大 + max_attempts 大 | 调小 |
-| 节点失败但工作流继续 | error_strategy=ignore | 按业务改 fail_fast / fallback |
-| 节点 fallback 输出不对 | fallback_output 没设 | 配 JSON |
+| 节点一直重试不退出 | max_retries 设太大 | 改小 |
+| 节点不重试 | retry_config.max_retries=0 | 改大 |
+| 工作流挂死 | 节点 timeout 太大 + max_retries 大 | 调小 |
+| 节点失败但工作流继续 | error_strategy=ignore / default_value | 按业务改 fail_branch |
+| 节点 default_value 输出不对 | default_value 没设 | 配 JSON |
 | 通知太多 | 所有节点都"通知失败" | 关键节点才通知 |
 
 ---

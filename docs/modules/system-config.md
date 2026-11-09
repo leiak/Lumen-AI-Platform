@@ -67,18 +67,18 @@ class SystemConfig(BaseModel):
 | key | value 类型 | 默认 | 用法 |
 |-----|-----------|------|------|
 | `skill_http_allowed_domains` | `list[str]` | `[]` | HTTP 技能允许的域名白名单 |
-| (其他由 `lumen_scripts/seed_system_configs.py` 填) | | | |
+| (其他由 `backend/lumen_core/database.py::ensure_system_configs_table` 启动时 seed) | | | |
 
-**seed 入口**:`backend/lumen_scripts/seed_system_configs.py`
+**seed 入口**:`backend/lumen_core/database.py::ensure_system_configs_table`
 
 ### 3.3 文件清单
 
 | 层 | 路径 |
 |----|------|
 | ORM | `backend/lumen_models/system_config.py` |
-| 启动 seed | `lumen_core/database.py::ensure_system_configs_table` |
+| 启动 seed | `backend/lumen_core/database.py::ensure_system_configs_table` |
 | 操作服务 | `backend/lumen_services/settings_service.py` |
-| Seed 脚本 | `backend/lumen_scripts/seed_system_configs.py` |
+| Seed 位置 | `backend/lumen_core/database.py::ensure_system_configs_table`(无独立 seed 脚本) |
 | 路由 | 暂无专属,直接 SQL 改 |
 
 ---
@@ -131,7 +131,7 @@ def get_system_config(key: str, default=None):
 
 **典型用法**(HTTP 技能):
 ```python
-# backend/lumen_services/skill_executors/http_executor.py (M16)
+# backend/lumen_services/skill_executors/http.py (M16)
 
 def _resolve_allowed_domains() -> list[str]:
     """Dynamic read — operator may update the SQL row at runtime."""
@@ -181,7 +181,7 @@ INSERT INTO ... ON DUPLICATE KEY UPDATE value = '["a"]';
 ### 5.3 频繁读 DB 而非缓存
 
 ```python
-# http_executor.py 每次调用都 SELECT
+# http.py 每次调用都 SELECT
 # WHY:
 - 缓存要 invalidate,新增 key 时容易踩坑
 - 单次主键查询 < 1ms
@@ -274,7 +274,7 @@ INSERT INTO ... ON DUPLICATE KEY UPDATE value = '["a"]';
 ### 10.1 加新 key 的标准流程
 
 ```python
-# 1. lumen_scripts/seed_system_configs.py
+# 1. backend/lumen_core/database.py::ensure_system_configs_table(启动 seed)
 DEFAULT_SYSTEM_CONFIGS = [
     ("skill_http_allowed_domains", [
         "api.openai.com", "api.anthropic.com", "httpbin.org", "localhost",
@@ -283,7 +283,7 @@ DEFAULT_SYSTEM_CONFIGS = [
     ("experiment_new_chat_template", False),  # ← 新加
 ]
 
-# 2. lumen_core/database.py ensure_system_configs_table() 同样数组
+# 2. backend/lumen_core/database.py ensure_system_configs_table() 同样数组
 
 # 3. 业务模块读取
 def get_max_concurrent() -> int:

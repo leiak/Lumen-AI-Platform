@@ -71,7 +71,7 @@
 | `agent_team_service` | 多 Agent 路由 |
 | `knowledge_service` | KB CRUD + 检索 + per-KB embedding 工厂 |
 | `document_service` | 文档上传 + 解析 + 切块 + 向量化 |
-| `workflow_executor` | LangGraph StateGraph 编排 |
+| `workflow_executor` | 自研 BFS 执行器 + `VariablePool` 编排 |
 | `workflow_service` | Workflow CRUD + 模板 + 调度 |
 | `mcp_service` | MCP 注册 + 工具发现 + 调用 |
 | `memory_service` | 记忆 CRUD + 策略执行 |
@@ -114,7 +114,7 @@ Pydantic schema,按模块拆:
 - `middleware/` — `DynamicCORSMiddleware` 等
 - `observability.py` — `LoggingChatModel` 包装
 - `model_providers.py` — LLM / Embedding / Image / TTS provider 注册中心
-- `trace_id.py` — `trace_id` 生成 + 透传
+- `tracing.py` — `new_trace_id` / `set_trace_id` / `get_trace_id` 生成 + 透传(ContextVar)
 - `rate_limiter.py` — 限流
 
 ### 1.7 `lumen_tools/`(工具)
@@ -251,13 +251,13 @@ frontend/app/
 ## 3. 跨切面关注点
 
 ### 3.1 认证 & 授权
-- `lumen_api/deps.py` — `get_current_user`, `require_admin`
-- `lumen_core/auth.py` — `create_access_token`, `verify_token`
-- 装饰器 `@require_role("admin")` 挂在 endpoint
+- `lumen_api/v1/auth.py` — `get_current_user`, `require_admin`
+- `lumen_core/security.py` — `create_access_token`, `decode_access_token`
+- 依赖 `require_admin` 挂在 endpoint
 - 前端 `services/auth.ts` 拦截器统一处理 401
 
 ### 3.2 多租户隔离
-- `lumen_core/middleware/tenant.py` — `TenantContext` ContextVar
+- `lumen_core/tenant.py` — `TenantContext` ContextVar
 - 强制 `tenant_id` 过滤(后端服务层 + ORM 查询)
 - 前端 axios 实例 header `X-Tenant-Id` (多租户切换时设)
 
@@ -266,21 +266,21 @@ frontend/app/
 - 动态 Origin 白名单,根据 `request.url` 判断
 
 ### 3.4 限流
-- `lumen_core/rate_limiter.py` — 路由级 rate limit
+- `lumen_api/middleware/rate_limit.py` + `lumen_services/rate_limit.py` — 路由级 rate limit
 - 关键端点:登录、外部应用、JWT 刷新
 
 ### 3.5 错误处理
-- `lumen_core/middleware/error_handler.py` — 统一 5xx + 业务 4xx
-- 响应 message 双语: `"已保存 / Saved"`
+- 未单独实现 error_handler 中间件；5xx + 业务 4xx 由 FastAPI 默认异常处理与各 endpoint 的 `HTTPException` 承担
+- 响应 message 由各 endpoint 直接返回（无独立 i18n 模块）
 
 ### 3.6 可观测性
-- `lumen_core/observability.py` — `LoggingChatModel` 包装
-- `lumen_core/trace_id.py` — trace_id 透传
-- `lumen_services/llm_call_log_service.py` — 写 `llm_call_logs`
+- `lumen_services/model_loader.py` — `LoggingChatModel` 包装
+- `lumen_api/middleware/trace_id.py` — trace_id 透传
+- `lumen_services/llm_call_logging.py` — 写 `llm_call_logs`
 - 前端 `services/realtime.ts` — WS 心跳 + 重连
 
 ### 3.7 WebSocket
-- 后端 `lumen_api/v1/websocket.py` — `/ws/web?token=...`
+- 后端 `lumen_api/v1/electron_ws.py` — `/ws/web?token=...`
 - 前端 `services/realtime.ts` + `store/notifications.ts` — 通知 + 实时数据
 
 ### 3.8 SSE 流式

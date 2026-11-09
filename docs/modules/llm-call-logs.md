@@ -493,7 +493,7 @@ self._messages_summary = "..."  # 摘要
 
 | 症状 | 原因 | 修法 |
 |------|------|------|
-| 列表 500 | 早期 fixture 直插 SQL 跳过 `created_at` 默认值 | 跑 `scripts/backfill_null_timestamps.py` |
+| 列表 500 | 早期 fixture 直插 SQL 跳过 `created_at` 默认值 | 按 [data-recovery](../troubleshooting/data-recovery.md) 的 SQL 手工回填(原 backfill 脚本已不存在) |
 | 性能监控统计很慢 | 千万行未归档 | 修 retention |
 | trace 看不到子调用 | parent_call_id 没传 | 工具调用处补 |
 | retention 失败 | scheduler 没跑 | 看 Celery beat 日志 |

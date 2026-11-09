@@ -64,9 +64,9 @@ Lumen 中"工具"有 3 种来源:
 ```
 
 ### 2.3 关键代码
-- 工具基类: `backend/lumen_tools/base.py::BaseTool`
-- LangChain 适配: `lumen_tools/langchain_adapters.py`
-- 工具注册表: `lumen_services/tool_registry.py`
+- 工具基类: `backend/lumen_services/skill_executors/base.py::BaseSkillExecutor`(`BaseTool` 来自 `langchain_core.tools`)
+- LangChain 适配: `backend/lumen_services/skill_executors/`(各 Executor 的 `to_langchain_tool`)
+- 工具注册表: `backend/lumen_services/skill_executors/registry.py`(`EXECUTOR_REGISTRY`);MCP 工具注册见 `backend/lumen_services/mcp_service.py::register_tool`
 
 ---
 
@@ -280,7 +280,7 @@ for tc, result in zip(response.tool_calls, results):
 
 ### 9.1 步骤
 1. 在 `lumen_tools/<your_tool>.py` 实现 `BaseTool`
-2. 在 `lumen_services/tool_registry.py` 注册
+2. 在 `backend/lumen_services/skill_executors/registry.py` 注册到 `EXECUTOR_REGISTRY`
 3. (可选) 加权限检查(谁能用)
 4. 写测试
 

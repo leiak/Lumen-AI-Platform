@@ -11,8 +11,8 @@
 
 | 部分 | 位置 | 职责 |
 |------|------|------|
-| **后端节点** | `backend/lumen_services/workflow_nodes/<node_type>.py` | 执行逻辑 |
-| **节点规范** | `backend/lumen_services/workflow_nodes/__init__.py::NODE_REGISTRY` | 注册 |
+| **后端节点** | `backend/lumen_core/workflow/nodes/<node_type>.py` | 执行逻辑 |
+| **节点规范** | `backend/lumen_core/workflow/node_mapping.py::NODE_TYPE_CLASSES_MAPPING` | 注册 |
 | **前端 Panel** | `frontend/components/workflow/nodes/<NodeType>Panel.tsx` | 配置 UI |
 | **前端节点** | `frontend/components/workflow/nodes/NodeTypeNode.tsx` | 画布节点 |
 
@@ -26,74 +26,61 @@
 
 ### 2.1 创建后端节点
 
-**文件**:`backend/lumen_services/workflow_nodes/my_node.py`
+**文件**:`backend/lumen_core/workflow/nodes/my_node.py`
 
 ```python
 """My custom node — does something."""
-from typing import Any, Dict
-from lumen_services.workflow_nodes.base import BaseNode
-from lumen_models.workflow import WorkflowNodeRun
+from pydantic import ConfigDict
+
+from lumen_core.workflow.entities import BaseNodeData, NodeRunResult, OutputVar
+from lumen_core.workflow.nodes.base import BaseNode
+from lumen_core.workflow.template_parser import VariableTemplateParser
+from lumen_core.workflow.types import SegmentType
+
+
+class MyNodeData(BaseNodeData):
+    model_config = ConfigDict(extra="ignore")
+    input_field: str
 
 
 class MyNode(BaseNode):
     """Brief description on one line. (英文 1 行摘要,中文详细)"""
 
-    node_type = "my_node"
+    metadata_type = "my_node"
+    metadata_label = "我的节点"
+    metadata_description = "把输入字符串转成大写"
+    metadata_category = "process"
 
-    # 配置 schema(Pydantic)
-    config_schema = {
-        "type": "object",
-        "properties": {
-            "input_field": {"type": "string"},
-            "max_retries": {"type": "integer", "default": 3},
-        },
-        "required": ["input_field"],
-    }
+    def init_node_data(self, config: dict) -> BaseNodeData:
+        return MyNodeData.model_validate(config)
 
-    # 输出 schema
-    output_schema = {
-        "type": "object",
-        "properties": {
-            "result": {"type": "string"},
-            "metadata": {"type": "object"},
-        },
-    }
+    def outputs(self) -> list[OutputVar]:
+        return [
+            OutputVar(name="result", type=SegmentType.STRING, description="大写后的结果"),
+        ]
 
-    async def invoke(self, state: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
-        """执行节点逻辑。
-
-        Args:
-            state: 当前工作流状态(包含前置节点的输出)
-            config: 节点配置
-
-        Returns:
-            dict: 写入 state 的键值对
-        """
-        input_value = self.render_template(self.config["input_field"], state)
+    async def _run(self) -> NodeRunResult:
+        input_value = VariableTemplateParser(self._data.input_field).format(self.pool)
 
         # 业务逻辑
-        result = await self.do_something(input_value)
+        result = input_value.upper()
 
-        return {
-            "result": result,
-            "metadata": {"input_value": input_value},
-        }
-
-    async def do_something(self, value: str) -> str:
-        # 实际工作
-        return value.upper()
+        return NodeRunResult(
+            node_id=self.node_id,
+            output_values={"result": result},
+        )
 ```
 
 ### 2.2 注册节点
 
-**文件**:`backend/lumen_services/workflow_nodes/__init__.py`
+**文件**:`backend/lumen_core/workflow/node_mapping.py`
 
 ```python
-from lumen_services.workflow_nodes.my_node import MyNode
+from lumen_core.workflow.nodes.my_node import MyNode
 
-NODE_REGISTRY = {
+NODE_TYPE_CLASSES_MAPPING = {
     # ... 其他节点
-    "my_node": MyNode,
+    "my_node": {"1": MyNode},
 }
 ```
 
@@ -103,37 +90,47 @@ NODE_REGISTRY = {
 
 ```python
 import pytest
-from lumen_services.workflow_nodes.my_node import MyNode
+from lumen_core.workflow.executor_helpers import NodeRunError, run_node_with_handling
+from lumen_core.workflow.nodes.my_node import MyNode
+from lumen_core.workflow.variable_pool import VariablePool
+
+
+def _make_node(config: dict, pool: VariablePool | None = None) -> MyNode:
+    return MyNode(node_id="my_1", config=config, pool=pool or VariablePool(), db=None)
 
 
 @pytest.mark.asyncio
 async def test_my_node_basic():
-    node = MyNode(config={"input_field": "hello"})
-    state = {}
-    result = await node.invoke(state, node.config)
-    assert result["result"] == "HELLO"
+    node = _make_node({"input_field": "hello"})
+    result = await run_node_with_handling(node)
+    assert result.output_values["result"] == "HELLO"
 
 
 @pytest.mark.asyncio
 async def test_my_node_template():
     """test that {{ ... }} 模板渲染"""
-    node = MyNode(config={"input_field": "{{ user_input }}"})
-    state = {"user_input": "world"}
-    result = await node.invoke(state, node.config)
-    assert result["result"] == "WORLD"
+    pool = VariablePool()
+    pool.add(["input", "user_input"], "world")
+    node = _make_node({"input_field": "{{ user_input }}"}, pool)
+    result = await run_node_with_handling(node)
+    assert result.output_values["result"] == "WORLD"
 
 
 @pytest.mark.asyncio
-async def test_my_node_retry_on_error():
+async def test_my_node_retry_on_error(monkeypatch):
     """test error_strategy + retry_config"""
-    node = MyNode(
-        config={"input_field": "boom"},
-        error_strategy="retry",
-        retry_config={"max_attempts": 3},
-    )
-    # mock 让它失败
-    with pytest.raises(Exception):
-        await node.invoke({}, node.config)
+    node = _make_node({
+        "input_field": "boom",
+        "error_strategy": "fail_branch",
+        "retry_config": {"max_retries": 1, "retry_interval": 0},
+    })
+
+    async def boom():
+        raise ValueError("boom")
+
+    monkeypatch.setattr(node, "_run", boom)
+    with pytest.raises(NodeRunError):
+        await run_node_with_handling(node)
 ```
 
 ### 2.4 前端 Panel
@@ -242,8 +239,8 @@ docker compose up -d
 cd backend && uvicorn lumen_main:app --reload --port 11335
 cd frontend && npm run dev
 
-# 用 Playwright 截图
-python backend/scripts/e2e_screenshot.py my_node
+# 用 Playwright 截图(脚本位于 backend/scripts/ 下的 e2e_screenshot_*.py,按场景定制)
+python backend/scripts/e2e_screenshot_today.py
 ```
 
 详见 [e2e-screenshots.md](e2e-screenshots.md)。
@@ -254,17 +251,17 @@ python backend/scripts/e2e_screenshot.py my_node
 
 ### 3.1 必须
 
-- **`async def invoke(self, state, config) -> dict`**
-- **config_schema / output_schema**
-- **错误处理**:try/except → 设置 `error_strategy` 行为
-- **写入 WorkflowNodeRun**:`self.record_run(...)`
+- **三个契约方法**:`init_node_data(config)` / `outputs()` / `async _run() -> NodeRunResult`
+- **元数据**:`metadata_type` / `metadata_label` / `metadata_description` / `metadata_category`
+- **错误处理**:不要自己吞错,交给 `run_node_with_handling()` 按 `error_strategy` + `retry_config` 处理
+- **写入 WorkflowNodeRun**:由执行器统一落库,节点里不手写
 
 ### 3.2 最佳实践
 
 - **别同步阻塞**:用 `async` 包装同步操作
 - **限流**:外部 API 调用要限速
-- **超时**:默认 30 秒,每个调用都设
-- **单元测试**:`invoke` 必须有至少 1 个测试
+- **超时**:默认 60 秒(`config.timeout` 可覆盖)
+- **单元测试**:`_run()` / `run_node_with_handling()` 至少 1 个测试
 
 ### 3.3 严禁
 
@@ -281,63 +278,98 @@ python backend/scripts/e2e_screenshot.py my_node
 ### 4.1 简单转换节点
 
 ```python
-class StringUpperNode(BaseNode):
-    node_type = "string_upper"
+class StringUpperNodeData(BaseNodeData):
+    text: str
 
-    async def invoke(self, state, config):
-        return {"output": self.config["text"].upper()}
+
+class StringUpperNode(BaseNode):
+    metadata_type = "string_upper"
+
+    def init_node_data(self, config):
+        return StringUpperNodeData.model_validate(config)
+
+    async def _run(self) -> NodeRunResult:
+        text = VariableTemplateParser(self._data.text).format(self.pool)
+        return NodeRunResult(
+            node_id=self.node_id,
+            output_values={"output": text.upper()},
+        )
 ```
 
 ### 4.2 异步 HTTP 节点
 
 ```python
+class HttpRequestNodeData(BaseNodeData):
+    url: str
+    method: str = "GET"
+    headers: dict = {}
+    body: dict | None = None
+
+
 class HttpRequestNode(BaseNode):
-    node_type = "http_request"
+    metadata_type = "http_request"
 
-    async def invoke(self, state, config):
-        url = self.render_template(config["url"], state)
-        method = config.get("method", "GET").upper()
-        headers = config.get("headers", {})
-        body = config.get("body")
+    def init_node_data(self, config):
+        return HttpRequestNodeData.model_validate(config)
 
-        timeout = config.get("timeout", 30)
+    async def _run(self) -> NodeRunResult:
+        url = VariableTemplateParser(self._data.url).format(self.pool)
+        method = self._data.method.upper()
 
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
-            async with session.request(method, url, headers=headers, json=body) as resp:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=self._data.timeout)
+        ) as session:
+            async with session.request(
+                method, url, headers=self._data.headers, json=self._data.body
+            ) as resp:
                 if resp.status >= 400:
-                    raise NodeError(f"HTTP {resp.status}: {await resp.text()}")
-                return {
-                    "status": resp.status,
-                    "body": await resp.json(),
-                }
+                    raise RuntimeError(f"HTTP {resp.status}: {await resp.text()}")
+                return NodeRunResult(
+                    node_id=self.node_id,
+                    output_values={"status": resp.status, "body": await resp.json()},
+                )
 ```
 
 ### 4.3 条件分支节点
 
 ```python
 class ConditionNode(BaseNode):
-    node_type = "condition"
+    metadata_type = "condition"
 
-    async def invoke(self, state, config):
-        """Returns { branch: "true"|"false" } for downstream routing."""
-        expr = self.config["expression"]
-        result = self.eval_expression(expr, state)
-        return {
-            "branch": "true" if result else "false",
-            "evaluated": result,
-        }
+    def init_node_data(self, config):
+        return ConditionNodeData.model_validate(config)
+
+    async def _run(self) -> NodeRunResult:
+        matched, case_id = ConditionProcessor.process_cases(
+            self._data.cases, self.pool
+        )
+        return NodeRunResult(
+            node_id=self.node_id,
+            output_values={"result": matched, "selected_case_id": case_id},
+            edge_source_handle=case_id,
+        )
 ```
 
 ### 4.4 长跑任务节点
 
 ```python
-class LongRunningNode(BaseNode):
-    node_type = "long_running"
+class LongRunningNodeData(BaseNodeData):
+    task_type: str
 
-    async def invoke(self, state, config):
-        task_id = await self.submit_task(config)
+
+class LongRunningNode(BaseNode):
+    metadata_type = "long_running"
+
+    def init_node_data(self, config):
+        return LongRunningNodeData.model_validate(config)
+
+    async def _run(self) -> NodeRunResult:
+        task_id = await self.submit_task(self._data.task_type)
         result = await self.poll_task(task_id, timeout=300)
-        return {"result": result}
+        return NodeRunResult(
+            node_id=self.node_id,
+            output_values={"result": result},
+        )
 ```
 
 ---
@@ -348,11 +380,12 @@ class LongRunningNode(BaseNode):
 
 ```python
 @pytest.mark.asyncio
-async def test_my_node_with_state():
-    node = MyNode(config={"input_field": "{{ foo }}"})
-    state = {"foo": "bar"}
-    result = await node.invoke(state, {})
-    assert result["result"] == "BAR"
+async def test_my_node_with_pool():
+    pool = VariablePool()
+    pool.add(["input", "foo"], "bar")
+    node = MyNode(node_id="my_1", config={"input_field": "{{ foo }}"}, pool=pool, db=None)
+    result = await run_node_with_handling(node)
+    assert result.output_values["result"] == "BAR"
 ```
 
 ### 5.2 跑真实工作流
@@ -361,12 +394,12 @@ async def test_my_node_with_state():
 # 创建工作流
 curl -X POST http://localhost:11335/api/v1/workflows \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"name":"test","nodes":[...]}'
+  -d '{"name":"test","definition":{"nodes":[...],"edges":[...]}}'
 
 # 跑
 curl -X POST http://localhost:11335/api/v1/workflows/$ID/run \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"input": "hello"}'
+  -d '{"input_data": {"x": "hello"}}'
 ```
 
 ### 5.3 看 trace
@@ -388,20 +421,26 @@ def test_my_node_in_workflow(client, headers):
     # 1. 创建工作流
     workflow = client.post("/api/v1/workflows", json={
         "name": "test_my_node",
-        "nodes": [
-            {"node_type": "input", "config": {"inputs": [{"name": "x", "type": "string"}]}},
-            {"node_type": "my_node", "config": {"input_field": "{{ x }}"}},
-            {"node_type": "output", "config": {"output_key": "result"}},
-        ],
+        "definition": {
+            "nodes": [
+                {"id": "input_1", "type": "input", "config": {"inputs": [{"name": "x", "type": "string"}]}},
+                {"id": "my_1", "type": "my_node", "config": {"input_field": "{{ x }}"}},
+                {"id": "output_1", "type": "output", "config": {"output_key": "result"}},
+            ],
+            "edges": [
+                {"id": "e1", "source": "input_1", "target": "my_1"},
+                {"id": "e2", "source": "my_1", "target": "output_1"},
+            ],
+        },
     }, headers=headers).json()["data"]
 
     # 2. 跑
     run = client.post(f"/api/v1/workflows/{workflow['id']}/run",
-                      json={"x": "hello"}, headers=headers).json()["data"]
+                      json={"input_data": {"x": "hello"}}, headers=headers).json()["data"]
 
     # 3. 验证
-    assert run["status"] == "success"
-    assert run["outputs"]["result"] == "HELLO"
+    assert run["status"] == "completed"
+    assert run["output_data"]["final_output"]["result"] == "HELLO"
 ```
 
 ---
@@ -424,7 +463,7 @@ def test_my_node_in_workflow(client, headers):
 业务需要 [具体场景]
 
 ### 实现
-- 后端:`backend/lumen_services/workflow_nodes/my_node.py`
+- 后端:`backend/lumen_core/workflow/nodes/my_node.py`
 - 前端:`frontend/components/workflow/nodes/MyNode*.tsx`
 - 测试:8 个后端 + 4 个前端
 
@@ -450,7 +489,7 @@ def test_my_node_in_workflow(client, headers):
 | 症状 | 原因 | 修法 |
 |------|------|------|
 | 节点不显示在前端 | 没在 registry | 检查 `frontend/components/workflow/registry.ts` |
-| 节点跑不起来 | 后端没注册 | 检查 `NODE_REGISTRY` |
+| 节点跑不起来 | 后端没注册 | 检查 `node_mapping.NODE_TYPE_CLASSES_MAPPING` |
 | 模板 `{{ x }}` 不渲染 | `state` 没传 | 链前面的节点输出 |
 | 节点 500 | 没 try/except | 改用 `error_strategy` |
 | 异步任务卡住 | 没加 timeout | 加 `timeout_seconds` |

@@ -12,21 +12,20 @@
 - 形式: 用户名 + 密码 → 拿 access_token (JWT)
 - 库: `python-jose` 签发 / 验证
 - 密码哈希: PassLib + bcrypt
-- 有效期: access_token 24 小时(默认,可配置)
+- 有效期: access_token 30 分钟(默认,`ACCESS_TOKEN_EXPIRE_MINUTES` 可配置)
 
 ### 1.2 端点
 - `POST /api/v1/auth/login` — 用户名密码登录
   - Body: `application/x-www-form-urlencoded` (OAuth2 标准)
-  - 响应: `{"code": 200, "data": {"access_token": "...", "token_type": "bearer", "user": {...}}}`
+  - 响应: `{"code": 200, "data": {"access_token": "...", "token_type": "bearer"}}`
 - `GET /api/v1/auth/me` — 当前用户信息(需 Bearer)
 
 ### 1.3 JWT Payload
 ```json
 {
-  "sub": "1",          // user_id
+  "sub": "admin",      // username
+  "user_id": 1,        // 用户 ID
   "tenant_id": 1,      // 租户 ID
-  "is_superuser": false,
-  "username": "admin",
   "exp": 1735689600
 }
 ```
@@ -34,10 +33,10 @@
 ### 1.4 关键代码
 - 路由: `backend/lumen_api/v1/auth.py`
 - 服务: `backend/lumen_services/auth_service.py`
-- 核心: `backend/lumen_core/auth.py`
+- 核心: `backend/lumen_core/security.py`
   - `create_access_token(data, expires_delta)`
-  - `verify_token(token)`
-  - `get_current_user(token, db)` — 路由依赖
+  - `decode_access_token(token)`
+  - `get_current_user(token, db)` — 路由依赖,位于 `backend/lumen_api/v1/auth.py`
 
 ### 1.5 前端
 - 存储: `localStorage.setItem("access_token", token)`
@@ -54,9 +53,9 @@
 
 ### 2.2 流程
 ```
-1. Widget POST /api/v1/external/token
+1. Widget POST /api/v1/external/auth/token
    Headers: X-App-Key, X-App-Secret, Origin
-2. 后端 external_app_service.issue_jwt
+2. 后端 external_auth_service.create_external_token
    - 校验 app_key + app_secret
    - 校验 Origin 白名单
    - 签 JWT(tenant_id, external_app_id, agent_id, exp=24h)
@@ -64,9 +63,9 @@
 ```
 
 ### 2.3 关键代码
-- 路由: `backend/lumen_api/v1/external_app.py` (`/external/token`)
-- 服务: `backend/lumen_services/external_app_service.py` (`issue_jwt`)
-- 依赖: `backend/lumen_api/deps.py` (`get_current_external_app`)
+- 路由: `backend/lumen_api/v1/external/auth.py` (`/external/auth/token`)
+- 服务: `backend/lumen_services/external_auth_service.py` (`create_external_token`)
+- 依赖: `backend/lumen_api/v1/deps.py` (`get_current_external_app`)
 
 详见 [modules/external-app-auth.md](../modules/external-app-auth.md)。
 
@@ -140,7 +139,7 @@ def create_agent(
 
 ### 4.2 关键代码
 - `backend/lumen_main.py:172-179` 注册
-- `backend/lumen_core/middleware/dynamic_cors.py` 实现
+- `backend/lumen_core/dynamic_cors.py` 实现
 
 ### 4.3 白名单
 - 默认:`http://localhost:11334`(dev 前端)
@@ -174,7 +173,8 @@ DynamicCORSMiddleware
 ## 5. 限流
 
 ### 5.1 实现
-- `backend/lumen_core/rate_limiter.py`
+- `backend/lumen_services/rate_limit.py`(RedisRateLimiter)
+- `backend/lumen_api/middleware/rate_limit.py`(中间件与 `RATE_LIMITS` 配置)
 - 基于 Redis 滑动窗口
 
 ### 5.2 限流维度
@@ -184,14 +184,14 @@ DynamicCORSMiddleware
 - Per endpoint(如 `/auth/login` 严限)
 
 ### 5.3 默认配额
-- 登录: 5 次/分钟/IP
-- API 通用: 60 次/分钟/用户
-- LLM 调用: 30 次/分钟/用户
-- 外部应用: 1000 次/小时/app_key
+- 登录: 10 次/分钟/IP;30 次/分钟/用户
+- API 通用: 120 次/分钟/IP;600 次/分钟/用户
+- LLM 调用(如 `/api/v1/chat`): 60 次/分钟/用户
+- 外部应用: `app.rate_limit_per_min`(默认 60 次/分钟/app_key)
 
 ### 5.4 超出限流
 - 响应 429
-- `message`: "请求过于频繁,请稍后再试 / Too many requests"
+- `message`: "Too many requests / 请求过于频繁,请稍后重试"
 
 ---
 
@@ -222,8 +222,8 @@ DynamicCORSMiddleware
 ```
 
 ### 6.4 关键代码
-- `backend/lumen_core/middleware/error_handler.py` — 统一错误处理
-- 业务 message 走 i18n(`backend/lumen_core/i18n.py`)
+- 未单独实现 error_handler 模块；错误由 FastAPI 默认异常处理与各 endpoint 的 `HTTPException` 承担
+- 业务 message 由各 endpoint 直接返回，无独立 i18n 模块
 
 ---
 
@@ -235,7 +235,7 @@ ws://localhost:11335/api/v1/ws/web?token=<access_token>
 ```
 
 ### 7.2 服务端校验
-- `lumen_api/v1/websocket.py` — 解析 token
+- `lumen_api/v1/electron_ws.py` — 解析 token
 - 校验失败 → 关闭连接 + 4401 状态码
 
 ### 7.3 前端

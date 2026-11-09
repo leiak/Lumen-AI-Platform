@@ -78,8 +78,8 @@ class ImageGeneration(Base):
 - ORM: `backend/lumen_models/image_generation.py`
 - Schema: `backend/lumen_schemas/image_generation.py`
 - 服务: `backend/lumen_services/image_generation_service.py`
-- Celery: `backend/lumen_tasks/image_gen_tasks.py`
-- Provider: `backend/lumen_tools/image_providers/{openai,stability,ollama,stub}.py`
+- 后台任务: `backend/lumen_services/image_generation_service.py::_run_generation`(FastAPI BackgroundTasks,非 Celery)
+- Provider: `backend/lumen_services/image_providers/{openai,stability,ollama,stub}_provider.py`
 - 路由: `backend/lumen_api/v1/image_generation.py`
 
 ---
@@ -116,7 +116,7 @@ class ImageGeneration(Base):
 
 ### 6.2 后台任务
 - 用户提交 → 立即返回 img_id
-- Celery 任务 `generate(img_id)`:
+- 后台任务 `_run_generation(image_id)`(由 FastAPI BackgroundTasks 调度,见 `image_generation_service.py`):
   1. 调 provider API
   2. 下载图
   3. Pillow 生成缩略图
@@ -155,7 +155,7 @@ class ImageGeneration(Base):
 
 ### 8.1 Provider 抽象
 ```python
-# backend/lumen_tools/image_providers/base.py
+# backend/lumen_services/image_providers/__init__.py
 class ImageProvider(ABC):
     @abstractmethod
     async def generate(self, prompt: str, model: str, **kwargs) -> bytes:
@@ -174,8 +174,8 @@ class OpenAIProvider(ImageProvider):
 
 ### 8.2 Playbook 注入
 ```python
-# backend/lumen_tools/playbook_renderer.py
-def inject_playbook(prompt: str, playbook: Playbook) -> str:
+# backend/lumen_services/playbook_service.py
+def inject_into_prompt(playbook: Playbook, prompt: str, target: str = "image_prompt") -> str:
     if not playbook:
         return prompt
     tokens = []
@@ -190,19 +190,19 @@ def inject_playbook(prompt: str, playbook: Playbook) -> str:
     return f"{prompt}, {', '.join(tokens)}"
 ```
 
-### 8.3 Celery 任务
+### 8.3 后台任务
 ```python
-# backend/lumen_tasks/image_gen_tasks.py
-@celery_app.task(bind=True, max_retries=3)
-def generate_image(self, img_id: int):
-    img = load_image_generation(img_id)
+# backend/lumen_services/image_generation_service.py::_run_generation
+# FastAPI BackgroundTasks 回调(非 Celery)
+def _run_generation(image_id: int) -> None:
+    img = load_image_generation(image_id)
     try:
         provider = build_provider(img.provider)
-        final_prompt = inject_playbook(img.prompt, img.playbook)
-        img_bytes = await provider.generate(final_prompt, model=img.model)
+        final_prompt = inject_into_prompt(img.playbook, img.prompt, "image_prompt")
+        img_bytes = asyncio.run(provider.generate(final_prompt, model=img.model))
 
         # 存主图
-        main_path = save_image(img_bytes, f"storage/generated_images/{img.tenant_id}/{date}/{img_id}.png")
+        main_path = save_image(img_bytes, f"storage/generated_images/{img.tenant_id}/{date}/{image_id}.png")
         # 缩略图
         thumb_path = make_thumbnail(main_path, size=(256, 256))
 
@@ -211,14 +211,11 @@ def generate_image(self, img_id: int):
         img.status = "success"
         save(img)
 
-        notify_ws(img.user_id, "image_generation_complete", {"id": img_id})
+        notify_ws(img.user_id, "image_generation_complete", {"id": image_id})
     except Exception as e:
-        if self.request.retries < 3:
-            raise self.retry(exc=e, countdown=2 ** self.request.retries)
-        else:
-            img.status = "failed"
-            img.error = str(e)
-            save(img)
+        img.status = "failed"
+        img.error = str(e)
+        save(img)
 ```
 
 ---
