@@ -99,22 +99,7 @@ if (!gotTheLock) {
             }
         })
 
-        ipcMain.handle('load-token', async () => {
-            try {
-                const filePath = getTokenPath()
-                if (!fs.existsSync(filePath)) return null
-                if (!safeStorage.isEncryptionAvailable()) {
-                    console.warn('[Token] safeStorage 不可用,降级到 localStorage')
-                    return null
-                }
-                const encrypted = fs.readFileSync(filePath)
-                return safeStorage.decryptString(encrypted)
-            } catch (e) {
-                console.error('[Token] load-token 失败,删除损坏文件:', e.message)
-                try { fs.unlinkSync(getTokenPath()) } catch {}
-                return null
-            }
-        })
+        ipcMain.handle('load-token', async () => loadStoredToken())
 
         ipcMain.handle('clear-token', async () => {
             try {
@@ -178,6 +163,13 @@ if (!gotTheLock) {
             disconnectRemoteTool()
             notifications.setUnreadCount(0)
         })
+
+        // 11. 启动时从 safeStorage 恢复登录令牌并建立远程工具连接
+        const storedToken = loadStoredToken()
+        if (storedToken) {
+            console.log('[主进程] 检测到已保存的登录令牌,恢复远程工具连接')
+            connectRemoteTool(storedToken)
+        }
     })
 
     app.on('before-quit', () => {
@@ -242,4 +234,22 @@ function loadCredentials() {
 // 新增:token 文件路径
 function getTokenPath() {
     return path.join(app.getPath('userData'), 'token.bin')
+}
+
+// 从 safeStorage 加密文件读取登录令牌;失败时删除损坏文件并返回 null。
+// 令牌只保存在本机 userData 目录,不会硬编码或写入日志。
+function loadStoredToken() {
+    try {
+        const filePath = getTokenPath()
+        if (!fs.existsSync(filePath)) return null
+        if (!safeStorage.isEncryptionAvailable()) {
+            console.warn('[Token] safeStorage 不可用,无法恢复令牌')
+            return null
+        }
+        return safeStorage.decryptString(fs.readFileSync(filePath))
+    } catch (e) {
+        console.error('[Token] 读取令牌失败,删除损坏文件:', e.message)
+        try { fs.unlinkSync(getTokenPath()) } catch {}
+        return null
+    }
 }

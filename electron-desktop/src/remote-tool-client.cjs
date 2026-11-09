@@ -21,11 +21,42 @@ function generateId() {
     return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
 }
 
-function connect(token) {
-    currentToken = token
-    const wsURL = process.env.WS_URL || 'ws://localhost:11335/api/v1/ws/electron'
+// 主方案:通过 ?token= 查询参数携带 JWT(WebSocket 握手在浏览器中无法设置
+// Authorization 头)。同时保留 Authorization 头作为兼容路径;服务端两者都接受。
+// 令牌来自主进程 safeStorage 解密的 token.bin,绝不硬编码。
+function buildWebSocketURL(token) {
+    const base = process.env.WS_URL || 'ws://localhost:11335/api/v1/ws/electron'
+    if (!token) return base
+    const separator = base.includes('?') ? '&' : '?'
+    return `${base}${separator}token=${encodeURIComponent(token)}`
+}
 
-    ws = new WebSocket(wsURL, {
+function rejectPendingRequests(error) {
+    for (const [, pending] of pendingRequests) {
+        if (pending.timeout) clearTimeout(pending.timeout)
+        pending.reject(error)
+    }
+    pendingRequests.clear()
+}
+
+function connect(token) {
+    if (!token) {
+        console.error('[WebSocket] Missing token; refusing to connect')
+        return
+    }
+    if (token !== currentToken) {
+        reconnectAttempts = 0
+    }
+    currentToken = token
+
+    // Replace any previous socket without triggering its reconnect loop.
+    if (ws) {
+        ws.removeAllListeners()
+        try { ws.close(1000, 'Replacing connection') } catch {}
+        ws = null
+    }
+
+    ws = new WebSocket(buildWebSocketURL(token), {
         headers: { 'Authorization': `Bearer ${token}` }
     })
 
@@ -86,6 +117,15 @@ function connect(token) {
         console.log('[WebSocket] Connection closed:', code, reason?.toString())
         connectionId = null
 
+        // 4401 = token missing/invalid/expired, 4403 = forbidden.
+        // Never retry with a token the server has rejected.
+        if (code === 4401 || code === 4403) {
+            console.error('[WebSocket] Authentication rejected; token cleared')
+            currentToken = null
+            rejectPendingRequests(new Error('Authentication failed'))
+            return
+        }
+
         // Auto-reconnect with backoff
         if (currentToken && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
             const delay = Math.min(BASE_RECONNECT_DELAY * Math.pow(2, reconnectAttempts), 30000)
@@ -118,11 +158,7 @@ function disconnect() {
     }
 
     // Clear pending requests
-    for (const [id, pending] of pendingRequests) {
-        clearTimeout(pending.timeout)
-        pending.reject(new Error('Disconnected'))
-    }
-    pendingRequests.clear()
+    rejectPendingRequests(new Error('Disconnected'))
 }
 
 async function sendMessage(action, params = {}, timeout = 30000) {

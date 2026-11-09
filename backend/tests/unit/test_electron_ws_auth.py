@@ -18,8 +18,11 @@ legacy "wrong secret drops target_user_id" semantics so future
 hardening doesn't accidentally re-widen the route.
 """
 import pytest
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch, AsyncMock
 from fastapi.testclient import TestClient
+from jose import jwt
+from starlette.websockets import WebSocketDisconnect
 
 
 # ---------- fixtures ---------- #
@@ -290,3 +293,244 @@ class TestHealthEndpoint:
         ):
             r = client.get("/api/v1/electron/health")
         assert r.status_code == 200
+
+
+# ---------- /ws/electron handshake & action authorization ---------- #
+
+WS_URL = "/api/v1/ws/electron"
+
+
+def _make_user(username, is_superuser=False, is_active=True):
+    user = MagicMock()
+    user.id = 7 if is_superuser else 8
+    user.username = username
+    user.is_superuser = is_superuser
+    user.is_active = is_active
+    user.tenant_id = 1
+    return user
+
+
+@pytest.fixture
+def install_user_db(monkeypatch):
+    """Patch the SessionLocal used by ElectronService.resolve_token_user."""
+
+    def _install(user):
+        class FakeQuery:
+            def filter(self, *args, **kwargs):
+                return self
+
+            def first(self):
+                return user
+
+        class FakeSession:
+            def query(self, *args, **kwargs):
+                return FakeQuery()
+
+            def close(self):
+                pass
+
+        import lumen_core.database as database
+
+        monkeypatch.setattr(database, "SessionLocal", lambda: FakeSession())
+
+    return _install
+
+
+@pytest.fixture
+def token_for():
+    def _token(username, expired=False, secret=None):
+        from lumen_core.config import settings
+
+        expire = datetime.utcnow() + (
+            timedelta(minutes=-10) if expired else timedelta(minutes=10)
+        )
+        return jwt.encode(
+            {"sub": username, "exp": expire},
+            secret or settings.SECRET_KEY,
+            algorithm="HS256",
+        )
+
+    return _token
+
+
+def _client():
+    from lumen_main import app
+
+    return TestClient(app)
+
+
+def _expect_socket_close(url, code, auth_required_first=False):
+    try:
+        with _client().websocket_connect(url) as ws:
+            if auth_required_first:
+                assert ws.receive_json()["type"] == "auth_required"
+            ws.receive_json()
+    except WebSocketDisconnect as exc:
+        assert exc.code == code
+        return
+    pytest.fail(f"Expected WebSocket close {code}, but the connection stayed open")
+
+
+class TestElectronSocketAuth:
+    def test_missing_token_is_rejected(self, monkeypatch):
+        """No query/header token: first-frame auth times out → 4401."""
+        from lumen_api.v1 import electron_ws
+
+        monkeypatch.setattr(
+            electron_ws, "ELECTRON_WS_AUTH_TIMEOUT_SECONDS", 0.2
+        )
+        _expect_socket_close(WS_URL, 4401, auth_required_first=True)
+
+    def test_invalid_token_is_rejected_before_accept(self, token_for):
+        _expect_socket_close(f"{WS_URL}?token=not-a-jwt", 4401)
+
+    def test_expired_token_is_rejected(self, token_for):
+        token = token_for("alice", expired=True)
+        _expect_socket_close(f"{WS_URL}?token={token}", 4401)
+
+    def test_unknown_or_inactive_user_is_rejected(
+        self, token_for, install_user_db
+    ):
+        install_user_db(None)
+        token = token_for("ghost")
+        _expect_socket_close(f"{WS_URL}?token={token}", 4401)
+
+    def test_valid_token_connects_and_handles_authenticated_action(
+        self, token_for, install_user_db
+    ):
+        install_user_db(_make_user("alice"))
+        token = token_for("alice")
+
+        with _client().websocket_connect(f"{WS_URL}?token={token}") as ws:
+            ack = ws.receive_json()
+            assert ack["type"] == "connection_established"
+            assert ack["connection_id"]
+
+            ws.send_json({"action": "health", "params": {}})
+            result = ws.receive_json()
+            assert result["success"] is True
+
+    def test_first_frame_authenticate_success(
+        self, monkeypatch, token_for, install_user_db
+    ):
+        from lumen_api.v1 import electron_ws
+
+        monkeypatch.setattr(electron_ws, "ELECTRON_WS_AUTH_TIMEOUT_SECONDS", 2.0)
+        install_user_db(_make_user("alice"))
+        token = token_for("alice")
+
+        with _client().websocket_connect(WS_URL) as ws:
+            assert ws.receive_json()["type"] == "auth_required"
+            ws.send_json({"action": "authenticate", "params": {"token": token}})
+            ack = ws.receive_json()
+            assert ack["type"] == "connection_established"
+
+    def test_first_frame_invalid_token_closes(self, monkeypatch, token_for):
+        from lumen_api.v1 import electron_ws
+
+        monkeypatch.setattr(electron_ws, "ELECTRON_WS_AUTH_TIMEOUT_SECONDS", 2.0)
+        with _client().websocket_connect(WS_URL) as ws:
+            assert ws.receive_json()["type"] == "auth_required"
+            ws.send_json({
+                "action": "authenticate",
+                "params": {"token": "broken-token"},
+            })
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+            assert exc.value.code == 4401
+
+    def test_action_before_authentication_closes(self, monkeypatch):
+        from lumen_api.v1 import electron_ws
+
+        monkeypatch.setattr(electron_ws, "ELECTRON_WS_AUTH_TIMEOUT_SECONDS", 2.0)
+        with _client().websocket_connect(WS_URL) as ws:
+            assert ws.receive_json()["type"] == "auth_required"
+            ws.send_json({
+                "action": "execute",
+                "params": {"command": "whoami"},
+            })
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_json()
+            assert exc.value.code == 4401
+
+    def test_non_admin_execute_is_forbidden(
+        self, token_for, install_user_db
+    ):
+        install_user_db(_make_user("bob", is_superuser=False))
+        token = token_for("bob")
+
+        with patch(
+            "asyncio.create_subprocess_exec", new=AsyncMock()
+        ) as exec_mock, _client().websocket_connect(
+            f"{WS_URL}?token={token}"
+        ) as ws:
+            assert ws.receive_json()["type"] == "connection_established"
+            ws.send_json({
+                "action": "execute",
+                "params": {"command": "git status"},
+            })
+            result = ws.receive_json()
+            assert result["success"] is False
+            assert result["code"] == "forbidden"
+            exec_mock.assert_not_awaited()
+
+
+class TestElectronExecuteHardening:
+    def _connect_admin(self, token_for, install_user_db):
+        install_user_db(_make_user("root", is_superuser=True))
+        token = token_for("root")
+        return _client().websocket_connect(f"{WS_URL}?token={token}")
+
+    def test_shell_metacharacters_are_rejected(
+        self, token_for, install_user_db
+    ):
+        with self._connect_admin(token_for, install_user_db) as ws:
+            assert ws.receive_json()["type"] == "connection_established"
+            ws.send_json({
+                "action": "execute",
+                "params": {"command": "python --version; whoami"},
+            })
+            result = ws.receive_json()
+            assert result["success"] is False
+            assert result["code"] == "invalid_request"
+            assert "metacharacter" in result["error"].lower()
+
+    def test_non_allowlisted_executable_is_rejected(
+        self, token_for, install_user_db
+    ):
+        with self._connect_admin(token_for, install_user_db) as ws:
+            assert ws.receive_json()["type"] == "connection_established"
+            ws.send_json({
+                "action": "execute",
+                "params": {"command": "powershell -c whoami"},
+            })
+            result = ws.receive_json()
+            assert result["success"] is False
+            assert result["code"] == "forbidden"
+            assert "not allowed" in result["error"].lower()
+
+    def test_allowlisted_command_uses_exec_not_shell(
+        self, token_for, install_user_db
+    ):
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.communicate = AsyncMock(return_value=(b"ok", b""))
+
+        with patch(
+            "lumen_services.electron_service.shutil.which",
+            return_value="python",
+        ), patch(
+            "asyncio.create_subprocess_exec",
+            new=AsyncMock(return_value=proc),
+        ) as exec_mock, self._connect_admin(
+            token_for, install_user_db
+        ) as ws:
+            assert ws.receive_json()["type"] == "connection_established"
+            ws.send_json({
+                "action": "execute",
+                "params": {"command": "python --version"},
+            })
+            result = ws.receive_json()
+            assert result["success"] is True
+            exec_mock.assert_awaited_once()
+            assert exec_mock.await_args.args == ("python", "--version")

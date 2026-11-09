@@ -1,3 +1,6 @@
+import asyncio
+import logging
+
 from fastapi import (
     APIRouter,
     Depends,
@@ -16,26 +19,118 @@ from lumen_models.user import User
 
 router = APIRouter(tags=["electron"])
 
+logger = logging.getLogger(__name__)
+
+# 4401 = not authenticated. Authorization failures for a specific
+# action are returned as ``{"code": "forbidden"}`` instead of killing
+# the session (callers may still legitimately use other actions).
+WS_CLOSE_UNAUTHORIZED = 4401
+ELECTRON_WS_AUTH_TIMEOUT_SECONDS = 5.0
+
+
+def _extract_bearer_token(header_value: Optional[str]) -> Optional[str]:
+    """Parse ``Authorization: Bearer <jwt>`` without raising."""
+    if not header_value:
+        return None
+    parts = header_value.split(None, 1)
+    if len(parts) == 2 and parts[0].lower() == "bearer":
+        token = parts[1].strip()
+        return token or None
+    return None
+
+
+def _query_token(token: Optional[str]) -> str:
+    return (token or "").strip()
+
 
 @router.websocket("/ws/electron")
 async def electron_websocket(
     websocket: WebSocket,
-    connection_id: Optional[str] = Query(None)
+    connection_id: Optional[str] = Query(None),
+    token: Optional[str] = Query(None),
 ):
     """
-    Electron WebSocket 端点
+    Electron WebSocket 端点（需要 JWT 鉴权）
 
-    Provides bidirectional communication with Electron desktop clients.
-    Supports file operations, command execution, and tool calls.
+    Auth scheme (documented in the M40.2 hardening note):
+
+    1. Preferred: ``Authorization: Bearer <jwt>`` header — used by the
+       Electron client because Node's ``ws`` can set handshake headers.
+       Keeps the token out of URLs / access logs.
+    2. Fallback: ``?token=<jwt>`` query parameter — for clients that
+       cannot set headers; mirrors ``/ws/web``'s existing convention.
+    3. Compatibility: if neither is present, accept and require
+       ``{"action":"authenticate","params":{"token":"<jwt>"}}`` as the
+       first frame within 5 seconds, then close 4401.
+
+    No action is processed until the JWT signature/expiry has been
+    verified and an active user has been resolved. Failures close with
+    a generic 4401 and never echo the token or user details.
     """
-    # Register connection
-    conn = electron_service.register_connection(websocket, connection_id)
+    handshake_token = _query_token(token)
+    if not handshake_token:
+        handshake_token = _extract_bearer_token(
+            websocket.headers.get("authorization")
+        ) or ""
 
+    identity = (
+        electron_service.resolve_token_user(handshake_token)
+        if handshake_token
+        else None
+    )
+    if handshake_token and identity is None:
+        await websocket.close(code=WS_CLOSE_UNAUTHORIZED)
+        return
+
+    # Accept only after an invalid token has been rejected, so a bad
+    # token never even gets a socket.
+    await websocket.accept()
+
+    conn: Optional[ElectronConnection] = None
     try:
-        # Accept the WebSocket connection (required by ASGI before any send)
-        await websocket.accept()
+        if identity:
+            conn = electron_service.register_connection(
+                websocket,
+                connection_id,
+                user_id=identity.get("user_id"),
+                tenant_id=identity.get("tenant_id"),
+                username=identity.get("username"),
+                is_superuser=bool(identity.get("is_superuser")),
+            )
+        else:
+            # First-frame auth fallback. The connection stays CONNECTED
+            # (unauthenticated); handle_message refuses every action
+            # except "authenticate" in this state.
+            conn = electron_service.register_connection(websocket, connection_id)
+            await websocket.send_json({
+                "type": "auth_required",
+                "timeout_seconds": ELECTRON_WS_AUTH_TIMEOUT_SECONDS,
+            })
+            try:
+                first = await asyncio.wait_for(
+                    websocket.receive_json(),
+                    timeout=ELECTRON_WS_AUTH_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                await websocket.close(code=WS_CLOSE_UNAUTHORIZED)
+                return
+            except WebSocketDisconnect:
+                return
 
-        # Send connection acknowledgment
+            first_action = (
+                first.get("action") if isinstance(first, dict) else None
+            ) or (first.get("type") if isinstance(first, dict) else None)
+            if first_action != "authenticate":
+                await websocket.close(code=WS_CLOSE_UNAUTHORIZED)
+                return
+
+            auth_result = await electron_service.handle_message(
+                first, conn.connection_id
+            )
+            if not auth_result.get("success"):
+                await websocket.close(code=WS_CLOSE_UNAUTHORIZED)
+                return
+
         await websocket.send_json({
             "type": "connection_established",
             "connection_id": conn.connection_id,
@@ -48,34 +143,40 @@ async def electron_websocket(
             conn.update_activity()
 
             # Handle batch messages
-            if data.get("type") == "batch":
-                # Process batch of messages
+            if isinstance(data, dict) and data.get("type") == "batch":
                 results = []
                 for msg in data.get("messages", []):
-                    result = await electron_service.handle_message(msg, conn.connection_id)
+                    result = await electron_service.handle_message(
+                        msg, conn.connection_id
+                    )
                     results.append(result)
                 await websocket.send_json({
                     "type": "batch_response",
                     "results": results
                 })
             else:
-                # Process single message
-                result = await electron_service.handle_message(data, conn.connection_id)
+                result = await electron_service.handle_message(
+                    data, conn.connection_id
+                )
                 await websocket.send_json(result)
+                if result.get("code") == "unauthenticated":
+                    # Should be unreachable after a successful handshake;
+                    # fail closed if a connection state is lost.
+                    await websocket.close(code=WS_CLOSE_UNAUTHORIZED)
+                    return
 
     except WebSocketDisconnect:
-        electron_service.unregister_connection(conn.connection_id)
-    except Exception as e:
-        electron_service.unregister_connection(conn.connection_id)
-        # Try to send error before closing
+        pass
+    except Exception:
+        # Never echo internal exception text over the socket.
+        logger.exception("Electron WebSocket failure")
         try:
-            await websocket.send_json({
-                "type": "error",
-                "error": str(e)
-            })
-        except:
+            await websocket.close(code=1011)
+        except Exception:
             pass
-        raise
+    finally:
+        if conn is not None:
+            electron_service.unregister_connection(conn.connection_id)
 
 
 @router.get("/electron/status")
@@ -249,6 +350,8 @@ async def web_websocket(
             websocket,
             user_id=user.id,
             tenant_id=user.tenant_id,
+            username=user.username,
+            is_superuser=bool(getattr(user, "is_superuser", False)),
         )
         await websocket.send_json({
             "type": "connection_acknowledged",

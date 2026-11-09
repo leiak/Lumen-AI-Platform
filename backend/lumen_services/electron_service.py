@@ -1,6 +1,9 @@
 from typing import Dict, Any, List, Optional
 from fastapi import WebSocket
 import asyncio
+import os
+import shlex
+import shutil
 from pathlib import Path
 import logging
 import uuid
@@ -8,6 +11,17 @@ from datetime import datetime
 from enum import Enum
 
 logger = logging.getLogger(__name__)
+
+# M40.2 hardening: only these executables may be launched through the
+# Electron remote-tool socket. Keep the list intentionally small; operators
+# can widen it via ``ELECTRON_EXEC_ALLOWLIST`` (comma separated). Previously
+# ``execute`` accepted an arbitrary shell string via
+# ``create_subprocess_shell`` — equivalent to remote code execution for
+# anyone who could reach ``/ws/electron``.
+DEFAULT_EXEC_ALLOWLIST = (
+    "git,node,npm,npx,python,python3,py,pytest,uv,uvx"
+)
+_SHELL_METACHARACTERS = set(";&|<>`$(){}[]*?~\n\r")
 
 
 class ConnectionState(Enum):
@@ -25,9 +39,19 @@ class ElectronConnection:
         self.state = ConnectionState.CONNECTED
         self.tenant_id: Optional[int] = None
         self.user_id: Optional[int] = None
+        self.username: Optional[str] = None
+        self.is_superuser: bool = False
         self.metadata: Dict[str, Any] = {}
         self.created_at = datetime.utcnow()
         self.last_activity = datetime.utcnow()
+
+    def bind_identity(self, identity: Dict[str, Any]) -> None:
+        """Attach a verified JWT identity to this connection."""
+        self.user_id = identity.get("user_id")
+        self.tenant_id = identity.get("tenant_id")
+        self.username = identity.get("username")
+        self.is_superuser = bool(identity.get("is_superuser"))
+        self.state = ConnectionState.AUTHENTICATED
 
     def update_activity(self):
         """Update last activity timestamp"""
@@ -74,21 +98,74 @@ class ElectronService:
         connection_id: str = None,
         user_id: Optional[int] = None,
         tenant_id: Optional[int] = None,
+        username: Optional[str] = None,
+        is_superuser: bool = False,
     ) -> ElectronConnection:
         """Register a new connection.
 
-        ``user_id`` is None for Electron desktop clients (no per-user
-        identity on the socket itself). The web-frontend ``/ws/web``
-        route sets both ``user_id`` and ``tenant_id`` from the
-        JWT-authenticated user so broadcasts can be filtered.
+        A caller-supplied ``connection_id`` is ignored when it already
+        exists, so an authenticated client cannot hijack another live
+        connection by replaying its id. When ``user_id`` is given the
+        connection is marked AUTHENTICATED (used by ``/ws/web``).
         """
+        if connection_id and connection_id in self.connections:
+            logger.warning(
+                "Duplicate connection_id %s rejected; assigning a new id",
+                connection_id,
+            )
+            connection_id = None
+
         conn = ElectronConnection(websocket, connection_id)
-        conn.user_id = user_id
-        if tenant_id is not None:
-            conn.tenant_id = tenant_id
+        if user_id is not None:
+            conn.bind_identity({
+                "user_id": user_id,
+                "tenant_id": tenant_id,
+                "username": username,
+                "is_superuser": is_superuser,
+            })
         self.connections[conn.connection_id] = conn
         logger.info(f"New Electron connection: {conn.connection_id}")
         return conn
+
+    def resolve_token_user(self, token: str) -> Optional[Dict[str, Any]]:
+        """Validate a JWT and return the attached identity, or None.
+
+        Reuses the project's canonical HS256 JWT implementation in
+        ``lumen_core.security`` (signature + expiry are checked by
+        ``decode_access_token``). Kept here so both the handshake and the
+        ``authenticate`` action share exactly one code path.
+        """
+        if not token:
+            return None
+
+        from lumen_core.security import decode_access_token
+        from lumen_core.database import SessionLocal
+        from lumen_models.user import User
+
+        payload = decode_access_token(token)
+        if not payload:
+            return None
+        username = payload.get("sub")
+        if not username:
+            return None
+
+        db = SessionLocal()
+        try:
+            user = db.query(User).filter(User.username == username).first()
+            if not user or not getattr(user, "is_active", False):
+                return None
+            return {
+                "user_id": user.id,
+                "username": user.username,
+                "tenant_id": user.tenant_id,
+                "is_superuser": bool(getattr(user, "is_superuser", False)),
+            }
+        except Exception as e:
+            # Do not leak details to the caller; log locally for ops.
+            logger.warning("JWT identity lookup failed: %s", e)
+            return None
+        finally:
+            db.close()
 
     def unregister_connection(self, connection_id: str):
         """Unregister an Electron connection"""
@@ -156,33 +233,95 @@ class ElectronService:
         if not self._initialized:
             self.initialize()
 
+        if not isinstance(data, dict):
+            return {
+                "id": str(uuid.uuid4()),
+                "success": False,
+                "error": "Invalid message",
+                "code": "invalid_request",
+            }
+
         message_id = data.get("id", str(uuid.uuid4()))
         action = data.get("action")
-        params = data.get("params", {})
+        params = data.get("params") or {}
+        if not isinstance(params, dict):
+            return {
+                "id": message_id,
+                "success": False,
+                "error": "Invalid params",
+                "code": "invalid_request",
+            }
 
-        # Update connection activity if connection_id provided
+        conn = self.get_connection(connection_id) if connection_id else None
         if connection_id:
-            conn = self.get_connection(connection_id)
-            if conn:
-                conn.update_activity()
+            if conn is None:
+                return {
+                    "id": message_id,
+                    "success": False,
+                    "error": "Connection not found",
+                    "code": "unauthenticated",
+                }
+            conn.update_activity()
+            # Defense in depth: the WS route rejects anonymous frames
+            # before dispatch, but never let an unauthenticated
+            # connection run an action if one slips through.
+            if conn.state != ConnectionState.AUTHENTICATED and action != "authenticate":
+                return {
+                    "id": message_id,
+                    "success": False,
+                    "error": "Authentication required",
+                    "code": "unauthenticated",
+                }
 
         try:
-            result = await self._dispatch_action(action, params)
+            result = await self._dispatch_action(action, params, conn)
             return {
                 "id": message_id,
                 "success": True,
                 "data": result
+            }
+        except PermissionError as e:
+            logger.warning("Forbidden action %s on %s: %s", action, connection_id, e)
+            return {
+                "id": message_id,
+                "success": False,
+                "error": str(e),
+                "code": "forbidden",
+            }
+        except ValueError as e:
+            return {
+                "id": message_id,
+                "success": False,
+                "error": str(e),
+                "code": "invalid_request",
             }
         except Exception as e:
             logger.error(f"Error handling message {message_id}: {e}")
             return {
                 "id": message_id,
                 "success": False,
-                "error": str(e)
+                "error": str(e),
+                "code": "internal_error",
             }
 
-    async def _dispatch_action(self, action: str, params: dict) -> dict:
-        """Dispatch action to appropriate handler"""
+    async def _dispatch_action(
+        self,
+        action: str,
+        params: dict,
+        conn: Optional[ElectronConnection] = None,
+    ) -> dict:
+        """Dispatch action to appropriate handler.
+
+        ``execute`` is admin-only: even with an allowlist it can still
+        run arbitrary code via interpreters (e.g. ``python -c``), so it
+        must not be reachable by a regular authenticated user.
+        """
+        if action == "authenticate":
+            return await self.authenticate(params, conn)
+
+        if action == "execute" and (conn is None or not conn.is_superuser):
+            raise PermissionError("execute requires administrator privileges")
+
         handlers = {
             "execute": self.execute_command,
             "read_file": self.read_file,
@@ -190,7 +329,6 @@ class ElectronService:
             "list_dir": self.list_dir,
             "tool_call": self.tool_call,
             "health": self.health_check,
-            "authenticate": self.authenticate,
             "status": self.get_status,
         }
 
@@ -215,38 +353,128 @@ class ElectronService:
 
         return p
 
-    async def authenticate(self, params: dict) -> dict:
-        """Authenticate the Electron connection with tenant info"""
-        token = params.get("token")
-        tenant_id = params.get("tenant_id")
+    def _exec_allowlist(self) -> set:
+        raw = os.environ.get("ELECTRON_EXEC_ALLOWLIST", DEFAULT_EXEC_ALLOWLIST)
+        return {part.strip().lower() for part in raw.split(",") if part.strip()}
 
-        # In production, validate JWT token here
-        # For now, just store the info
+    @staticmethod
+    def _split_command(command: str) -> List[str]:
+        """Split a command string without invoking a shell.
+
+        On Windows ``shlex`` in POSIX mode would eat backslashes in paths,
+        so keep non-POSIX tokens and strip the surrounding quotes.
+        """
+        if os.name == "nt":
+            parts = shlex.split(command, posix=False)
+            return [
+                p[1:-1]
+                if len(p) >= 2 and p[0] == p[-1] and p[0] in ('"', "'")
+                else p
+                for p in parts
+            ]
+        return shlex.split(command, posix=True)
+
+    async def authenticate(
+        self,
+        params: dict,
+        conn: Optional[ElectronConnection] = None,
+    ) -> dict:
+        """Validate a JWT and bind the identity to this connection.
+
+        The old implementation trusted ``tenant_id`` from the client and
+        accepted anything. Now the token must pass the same signature/expiry
+        checks as the HTTP API, and the resolved user must still exist and
+        be active.
+        """
+        if conn is None:
+            raise PermissionError("Authentication requires an active connection")
+
+        token = params.get("token") or params.get("access_token")
+        if not token or not isinstance(token, str):
+            raise PermissionError("Invalid or expired token")
+
+        identity = self.resolve_token_user(token)
+        if not identity:
+            # Same message for missing/expired/bad-signature/unknown-user
+            # so callers cannot probe token or account state.
+            raise PermissionError("Invalid or expired token")
+
+        conn.bind_identity(identity)
+        logger.info(
+            "Electron connection %s authenticated (user_id=%s)",
+            conn.connection_id,
+            identity.get("user_id"),
+        )
         return {
             "authenticated": True,
-            "tenant_id": tenant_id,
-            "message": "Authentication successful"
+            "user_id": identity.get("user_id"),
+            "tenant_id": identity.get("tenant_id"),
         }
 
     async def execute_command(self, params: dict) -> dict:
-        """执行 Shell 命令"""
-        command = params.get("command", "")
-        cwd = params.get("cwd")
-        timeout = params.get("timeout", 30)  # Default 30 second timeout
+        """执行受信命令（不使用 shell）。
 
-        if not command:
-            raise ValueError("Command is required")
+        ``create_subprocess_shell`` was replaced with
+        ``create_subprocess_exec``. Callers either pass ``argv`` (a list)
+        or a plain ``command`` string that is parsed locally. Shell
+        metacharacters are rejected, the executable must be in the
+        allowlist, and ``cwd`` stays inside the path jail.
+        """
+        command = params.get("command")
+        argv = params.get("argv")
+        cwd = params.get("cwd")
+        timeout = params.get("timeout", 30)
 
         try:
-            # Validate cwd if provided
-            if cwd:
-                self._validate_path(cwd)
+            timeout = int(timeout)
+        except (TypeError, ValueError):
+            raise ValueError("timeout must be an integer")
+        if timeout < 1 or timeout > 300:
+            raise ValueError("timeout must be between 1 and 300 seconds")
 
-            proc = await asyncio.create_subprocess_shell(
-                command,
+        if argv is not None:
+            if (
+                not isinstance(argv, list)
+                or not argv
+                or not all(isinstance(a, str) and a for a in argv)
+            ):
+                raise ValueError("argv must be a non-empty list of strings")
+            exec_argv = list(argv)
+        else:
+            if not isinstance(command, str) or not command.strip():
+                raise ValueError("command is required")
+            if any(ch in _SHELL_METACHARACTERS for ch in command):
+                raise ValueError(
+                    "Shell metacharacters are not allowed; pass argv instead"
+                )
+            exec_argv = self._split_command(command)
+            if not exec_argv:
+                raise ValueError("command is empty")
+
+        program = exec_argv[0]
+        program_name = Path(program).name.lower()
+        if program_name.endswith(".exe"):
+            program_name = program_name[:-4]
+        if program_name not in self._exec_allowlist():
+            raise PermissionError(
+                f"Executable '{program_name}' is not allowed; "
+                "configure ELECTRON_EXEC_ALLOWLIST explicitly"
+            )
+
+        resolved_program = shutil.which(program)
+        if not resolved_program:
+            raise FileNotFoundError(f"Executable not found: {program}")
+
+        if cwd:
+            cwd = str(self._validate_path(cwd))
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                resolved_program,
+                *exec_argv[1:],
                 cwd=cwd,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
+                stderr=asyncio.subprocess.PIPE,
             )
 
             try:
