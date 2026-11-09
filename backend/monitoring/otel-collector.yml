@@ -59,10 +59,11 @@ processors:
     send_batch_size: 8192
 
 exporters:
-  # jaeger exporter → lumen-platform-jaeger:14250 (jaeger gRPC ingest)
-  # tls.insecure=true 因为 docker network 内裸 gRPC
-  jaeger:
-    endpoint: lumen-platform-jaeger:14250
+  # 2026-11-04 部署修复:上游已移除专用 `jaeger` exporter,改用 OTLP exporter
+  # 直发 Jaeger all-in-one 的 OTLP gRPC 入口(COLLECTOR_OTLP_ENABLED=true, 4317)。
+  # tls.insecure=true 因为 docker network 内裸 gRPC。
+  otlp/jaeger:
+    endpoint: lumen-platform-jaeger:4317
     tls:
       insecure: true
 
@@ -86,7 +87,9 @@ exporters:
     sampling_thereafter: 200
 
 extensions:
-  - health_check
+  # 2026-11-04:新版 collector 要求 extensions 为 map(旧版是 list)
+  health_check:
+    endpoint: 0.0.0.0:13133
 
 service:
   extensions: [health_check]
@@ -98,13 +101,19 @@ service:
   telemetry:
     metrics:
       level: detailed
-      address: 0.0.0.0:8888
+      # 2026-11-04:旧版 `address` 已移除,改为新版 readers/pull 写法。
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
 
   pipelines:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [jaeger]
+      exporters: [otlp/jaeger]
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, batch]

@@ -1,3 +1,13 @@
+# ---------------------------------------------------------------------------
+# 部署路径参数化(2026-11-04,仅部署相关改动):
+#   DATA_ROOT    —— 持久化数据落盘根目录,默认 D:/docker-data/lumen
+#   PROJECT_ROOT —— 仓库根目录,默认 ..(即 backend/ 的上一级,可移植)
+# 通过 backend/.env 覆盖这两个变量即可迁移到其他机器/盘符。
+# 数据子目录约定:
+#   $DATA_ROOT/{mysql,postgres,elasticsearch,redis,ollama,minio,
+#               prometheus,grafana,alertmanager,jaeger,faiss,
+#               backend-data,storage}
+# ---------------------------------------------------------------------------
 services:
   postgres:
     # M39 (2026-09-29) 多 Agent 团队升级:LangGraph PostgresSaver 持久化
@@ -13,7 +23,7 @@ services:
     ports:
       - "15432:5432"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - ${DATA_ROOT:-D:/docker-data/lumen}/postgres:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U lumen"]
       interval: 5s
@@ -31,7 +41,7 @@ services:
     ports:
       - "3307:3306"
     volumes:
-      - mysql_data:/var/lib/mysql
+      - ${DATA_ROOT:-D:/docker-data/lumen}/mysql:/var/lib/mysql
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 10s
@@ -49,7 +59,7 @@ services:
       - "9200:9200"
       - "9300:9300"
     volumes:
-      - es_data:/usr/share/elasticsearch/data
+      - ${DATA_ROOT:-D:/docker-data/lumen}/elasticsearch:/usr/share/elasticsearch/data
     healthcheck:
       test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -q '\"status\":\"green\"\\|\"status\":\"yellow\"'"]
       interval: 30s
@@ -63,7 +73,7 @@ services:
     ports:
       - "26380:6379"
     volumes:
-      - redis_data:/data
+      - ${DATA_ROOT:-D:/docker-data/lumen}/redis:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -78,7 +88,7 @@ services:
     ports:
       - "11434:11434"
     volumes:
-      - ollama_data:/root/.ollama
+      - ${DATA_ROOT:-D:/docker-data/lumen}/ollama:/root/.ollama
     healthcheck:
       # The ollama image is minimal — it ships neither `curl` nor
       # `wget`. The cleanest way to confirm the daemon is responsive
@@ -105,7 +115,7 @@ services:
       - "29000:9000"
       - "29001:9001"
     volumes:
-      - minio_data:/data
+      - ${DATA_ROOT:-D:/docker-data/lumen}/minio:/data
     healthcheck:
       # minio 镜像里有 curl,直接探活端点;``/minio/health/live`` 是 liveness probe,
       # ``/minio/health/ready`` 要更严,启动期会 false。
@@ -140,9 +150,10 @@ services:
     ports:
       - "11335:11335"
     volumes:
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/backend:/app
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/backend/data:/app/data
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/storage:/storage
+      - ${PROJECT_ROOT:-..}/backend:/app
+      - ${DATA_ROOT:-D:/docker-data/lumen}/backend-data:/app/data
+      - ${DATA_ROOT:-D:/docker-data/lumen}/faiss:/app/data/faiss
+      - ${DATA_ROOT:-D:/docker-data/lumen}/storage:/storage
     depends_on:
       mysql:
         condition: service_healthy
@@ -173,7 +184,9 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/frontend:/app
+      - ${PROJECT_ROOT:-..}/frontend:/app
+      # node_modules 是依赖缓存(非业务数据),Windows bind mount 下数千小文件
+      # 性能极差,故保留 named volume;业务持久化数据统一在 DATA_ROOT。
       - frontend_node_modules:/app/node_modules
     depends_on:
       - backend
@@ -196,7 +209,7 @@ services:
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./monitoring/rules:/etc/prometheus/rules:ro
-      - prometheus_data:/prometheus
+      - ${DATA_ROOT:-D:/docker-data/lumen}/prometheus:/prometheus
     # Prometheus 容器内访问 host 上的 uvicorn:11335 —— host.docker.internal
     # 在 Windows Docker Desktop 默认 alias 不到,用 host-gateway(Linux 也有)。
     extra_hosts:
@@ -227,7 +240,7 @@ services:
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
-      - grafana_data:/var/lib/grafana
+      - ${DATA_ROOT:-D:/docker-data/lumen}/grafana:/var/lib/grafana
     depends_on:
       prometheus:
         condition: service_healthy
@@ -253,10 +266,11 @@ services:
     env_file:
       - .env.docker
     volumes:
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/backend/data:/app/data
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/backend:/app
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/backend/data/easyocr:/root/.EasyOCR
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/storage:/storage
+      - ${DATA_ROOT:-D:/docker-data/lumen}/backend-data:/app/data
+      - ${DATA_ROOT:-D:/docker-data/lumen}/faiss:/app/data/faiss
+      - ${PROJECT_ROOT:-..}/backend:/app
+      - ${DATA_ROOT:-D:/docker-data/lumen}/easyocr:/root/.EasyOCR
+      - ${DATA_ROOT:-D:/docker-data/lumen}/storage:/storage
     depends_on:
       redis:
         condition: service_healthy
@@ -276,9 +290,10 @@ services:
     env_file:
       - .env.docker
     volumes:
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/backend/data:/app/data
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/backend:/app
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/storage:/storage
+      - ${DATA_ROOT:-D:/docker-data/lumen}/backend-data:/app/data
+      - ${DATA_ROOT:-D:/docker-data/lumen}/faiss:/app/data/faiss
+      - ${PROJECT_ROOT:-..}/backend:/app
+      - ${DATA_ROOT:-D:/docker-data/lumen}/storage:/storage
     depends_on:
       redis:
         condition: service_healthy
@@ -295,9 +310,10 @@ services:
     env_file:
       - .env.docker
     volumes:
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/backend/data:/app/data
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/backend:/app
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/storage:/storage
+      - ${DATA_ROOT:-D:/docker-data/lumen}/backend-data:/app/data
+      - ${DATA_ROOT:-D:/docker-data/lumen}/faiss:/app/data/faiss
+      - ${PROJECT_ROOT:-..}/backend:/app
+      - ${DATA_ROOT:-D:/docker-data/lumen}/storage:/storage
     depends_on:
       redis:
         condition: service_healthy
@@ -314,8 +330,8 @@ services:
     ports:
       - "19093:9093"
     volumes:
-      - D:/work-ai/0401-lingclaw-to-langchain-demo/backend/monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
-      - alertmanager_data:/alertmanager
+      - ${PROJECT_ROOT:-..}/backend/monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${DATA_ROOT:-D:/docker-data/lumen}/alertmanager:/alertmanager
     restart: unless-stopped
 
   node_exporter:
@@ -364,9 +380,9 @@ services:
       - "16686:16686"  # UI
       - "4317:4317"    # OTLP gRPC(可选,直接 ingest 路径)
       - "4318:4318"    # OTLP HTTP(同上)
-      - "14250:14250"  # jaeger collector gRPC(OTel collector jaeger exporter 目标)
+      - "14250:14250"  # jaeger collector gRPC(保留兼容;OTel 现走 OTLP 4317)
     volumes:
-      - jaeger_data:/badger
+      - ${DATA_ROOT:-D:/docker-data/lumen}/jaeger:/badger
     healthcheck:
       # jaegertracing/all-in-one 镜像有 wget,14269 是 admin port,/status 返 "ok"
       test: ["CMD-SHELL", "wget -qO- http://localhost:14269/status | grep -q 'Server available' || exit 1"]
@@ -388,6 +404,8 @@ services:
     # 改 host 端口 ``14317`` / ``14318``,容器内端口不变,backend 仍可
     # 走 ``lumen-platform-otel-collector:4317``(docker network 内),
     # 或外网 ``localhost:14317`` 调试。8889/13133 不冲突保留。
+    # 2026-11-04 部署修复: `latest` 已移除 jaeger exporter 且改了 extensions/
+    # telemetry schema;monitoring/otel-collector.yml 已按新版写法修正,继续用 latest。
     image: otel/opentelemetry-collector-contrib:latest
     container_name: lumen-platform-otel-collector
     command: ["--config=/etc/otelcol-contrib/config.yaml"]
@@ -403,26 +421,14 @@ services:
     depends_on:
       jaeger:
         condition: service_healthy
-    healthcheck:
-      # otelcol-contrib 镜像有 wget
-      test: ["CMD", "wget", "-qO-", "http://localhost:13133/status"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
+    # 2026-11-04 部署修复:新版 otelcol-contrib 镜像(0.164/distroless)不含 wget/curl,
+    # 容器内无法执行 HTTP healthcheck;改为由 host/外部探活 13133。该服务不被任何
+    # 服务 depends_on(condition: service_healthy),删除 healthcheck 不影响启动顺序。
     mem_limit: 512m
 
 volumes:
-  postgres_data:
-  mysql_data:
-  es_data:
-  redis_data:
-  ollama_data:
-  minio_data:
-  prometheus_data:
-  grafana_data:
-  alertmanager_data:
-  jaeger_data:
+  # 2026-11-04: 除 node_modules 缓存外,所有持久化数据已改为 DATA_ROOT 下的
+  # bind mount(落 D 盘),不再使用 Docker 默认 named volume(默认在 C 盘 WSL2 VM)。
   # 2026-09-29 前后端 docker 化:前端容器内 node_modules 用 named volume 保留,
   # 防止 bind mount host frontend/ 时把容器内 npm install 的 node_modules 清掉
   frontend_node_modules:
