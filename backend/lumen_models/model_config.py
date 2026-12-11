@@ -1,5 +1,4 @@
-from sqlalchemy import Column, Computed, Integer, String, Boolean, Text, DateTime, Float
-from sqlalchemy.sql import func
+from sqlalchemy import Column, Computed, Index, Integer, String, Boolean, Text, Float
 from lumen_models.base import BaseModel
 
 
@@ -43,4 +42,25 @@ class ModelConfig(BaseModel):
         ),
         nullable=True,
         comment="Phase 1 3.4 dedup key for soft-delete UNIQUE",
+    )
+
+    # Phase 1 Group A 3.4:UNIQUE(tenant_id, model_type, model_name) 落在
+    # dedup 列上,索引名沿用迁移脚本
+    # ``ensure_model_configs_unique_dedup`` 的
+    # ``uq_model_configs_tenant_type_name``,保证 create_tables() 建出来
+    # 的库和 ensure_*() 迁移过的库是同一套 schema。
+    __table_args__ = (
+        Index(
+            "uq_model_configs_tenant_type_name",
+            "tenant_id",
+            "model_configs_dedup_key",
+            unique=True,
+        ),
+        # 基列查询索引(原 UNIQUE(tenant_id, model_type, model_name) 顺带服务查)
+        Index(
+            "ix_model_configs_type_name_lookup",
+            "tenant_id",
+            "model_type",
+            "model_name",
+        ),
     )

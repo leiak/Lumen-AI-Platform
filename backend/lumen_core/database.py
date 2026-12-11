@@ -1,3 +1,5 @@
+from typing import Optional
+
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
@@ -53,6 +55,50 @@ def _index_exists(table_name: str, index_name: str) -> bool:
             {"t": table_name, "i": index_name},
         ).scalar()
     return bool(row and row > 0)
+
+
+def _index_matches(
+    table_name: str, index_name: str, columns: list[str], *, unique: bool
+) -> bool:
+    """Check that ``index_name`` exists, has the expected uniqueness, and covers exactly ``columns``.
+
+    ``unique=True`` → 要求是 UNIQUE 索引;``unique=False`` → 要求是普通索引
+    (UNIQUE 也能服务查找,但基列上残留 UNIQUE 会把"软删后可复用"打死,
+    所以查普通索引时必须严格判 NON_UNIQUE=1)。
+
+    列顺序敏感:迁移建的是复合 UNIQUE ``(tenant_id, dedup_key)``,顺序
+    不同说明这个索引不是迁移建的那一个,需要重建。
+    """
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT NON_UNIQUE, COLUMN_NAME FROM INFORMATION_SCHEMA.STATISTICS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = :t AND INDEX_NAME = :i "
+                "ORDER BY SEQ_IN_INDEX"
+            ),
+            {"t": table_name, "i": index_name},
+        ).fetchall()
+    if not rows:
+        return False
+    # NON_UNIQUE=0 → 唯一索引
+    is_unique = not rows[0][0]
+    if is_unique != unique:
+        return False
+    return [r[1] for r in rows] == list(columns)
+
+
+def _unique_index_matches(
+    table_name: str, index_name: str, columns: list[str]
+) -> bool:
+    """Check that ``index_name`` exists, is UNIQUE, and covers exactly ``columns``.
+
+    Phase 1 3.4 的 dedup 迁移必须拿这个当"已完成"判据,而不是
+    "dedup 列是否存在" —— ORM 里也声明了 ``Computed`` dedup 列,
+    ``create_tables()`` 建表时就把列建出来了,只看列会永远短路 return,
+    UNIQUE 索引一次都建不上(软删后 email/name 可复用等于没上线)。
+    """
+    return _index_matches(table_name, index_name, columns, unique=True)
 
 
 def _index_trailing_col_desc(table_name: str, index_name: str) -> bool:
@@ -2763,6 +2809,72 @@ def ensure_failed_tasks_table() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _ensure_dedup_unique_index(
+    *,
+    table: str,
+    dedup_column: str,
+    dedup_column_ddl: str,
+    index_name: str,
+    index_columns: list[str],
+    label: str,
+    lookup_index_name: Optional[str] = None,
+    lookup_columns: Optional[list[str]] = None,
+) -> None:
+    """把某张表的 UNIQUE 约束从基列迁到 dedup 列(软删后可复用)。
+
+    幂等判据是"UNIQUE 索引是否已按预期建在 dedup 列上",**不是**
+    "dedup 列是否存在" —— ORM 里也声明了 ``Computed`` dedup 列,
+    ``create_tables()`` 建表时就把列建出来了,只看列会永远短路 return,
+    UNIQUE 索引一次都建不上(见 ``_unique_index_matches`` 的说明)。
+
+    ``lookup_index_name`` / ``lookup_columns``:基列上的**普通**查询索引。
+    原设计是"删基列 UNIQUE,加 dedup UNIQUE" —— 但基列 UNIQUE 同时也是
+    查询索引,删掉之后 ``WHERE username = ?``(登录)、``WHERE app_key = ?``
+    (外部鉴权)这些热路径会退化成全表扫。UNIQUE 索引建在 dedup 列上,
+    MySQL 无法用它服务基列的等值查询,所以必须另建一个普通索引。
+    列集合沿用原 UNIQUE 的列(迁移前就是那些列在服务查询)。
+
+    DROP + ADD 合成一条 ALTER:MySQL 的 DDL 不是事务性的,拆成两条会在
+    "旧索引已删、新索引还没建"的窗口里留下无约束的表;合成一条由
+    MySQL 自己做表重建,不存在中间态。
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    try:
+        unique_ok = _unique_index_matches(table, index_name, index_columns)
+        lookup_ok = True
+        if lookup_index_name and lookup_columns:
+            lookup_ok = _index_matches(
+                table, lookup_index_name, lookup_columns, unique=False
+            )
+        if unique_ok and lookup_ok:
+            return
+        # 三个判据都在事务外查,避免 engine.begin() 里再开一条连接。
+        dedup_exists = _column_exists(table, dedup_column)
+        index_exists = _index_exists(table, index_name)
+        cols = ", ".join(index_columns)
+        with engine.begin() as conn:
+            if not dedup_exists:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {dedup_column_ddl}"))
+            # 索引相关的动作合成一条 ALTER,避免中间态。
+            actions: list[str] = []
+            if index_exists and not unique_ok:
+                actions.append(f"DROP INDEX {index_name}")
+                actions.append(f"ADD UNIQUE KEY {index_name} ({cols})")
+            elif not index_exists:
+                actions.append(f"ADD UNIQUE KEY {index_name} ({cols})")
+            if lookup_index_name and lookup_columns and not lookup_ok:
+                lookup_cols = ", ".join(lookup_columns)
+                actions.append(f"ADD INDEX {lookup_index_name} ({lookup_cols})")
+            if actions:
+                conn.execute(text(f"ALTER TABLE {table} " + ", ".join(actions)))
+        logger.info(
+            "dedup unique index %s on %s(%s) is ready", index_name, table, cols
+        )
+    except Exception:
+        logger.exception("%s failed; will retry on next startup", label)
+
+
 def ensure_users_unique_dedup() -> None:
     """``users.email`` + ``users.username`` 跟 ``is_active`` 的冲突修复。
 
@@ -2770,51 +2882,39 @@ def ensure_users_unique_dedup() -> None:
       (active 行 = 原值,软删行 = NULL)
     - 重建 ``ix_users_email`` + ``ix_users_username`` UNIQUE on dedup 列
 
-    判定逻辑:以 dedup column 是否已存在为"修复已完成"信号 —— 第一次跑
-    会加列 + drop 旧 UNIQUE + 加新 UNIQUE;后续跑全部 no-op。
-    ``_index_exists`` 不能直接用,因为旧 UNIQUE 名字跟新 UNIQUE 名字相同,
-    仅靠 index 名判定会跳过 drop+recreate 步骤(详见 2026-09-04 audit 复测
-    教训)。
+    软删行 dedup=NULL,MySQL 的 UNIQUE 对多个 NULL 不视为冲突 —— 实现
+    "软删后 email / username 可复用"。
     """
-    import logging
-    logger = logging.getLogger(__name__)
-    try:
-        with engine.begin() as conn:
-            email_done = _column_exists("users", "users_dedup_email")
-            username_done = _column_exists("users", "users_dedup_username")
-            if email_done and username_done:
-                return  # 已修复,no-op
-            # 加缺的那个 dedup 列
-            if not email_done:
-                conn.execute(text(
-                    "ALTER TABLE users "
-                    "ADD COLUMN users_dedup_email VARCHAR(255) "
-                    "GENERATED ALWAYS AS ("
-                    "CASE WHEN is_active = 1 THEN email ELSE NULL END"
-                    ") VIRTUAL"
-                ))
-                conn.execute(text("ALTER TABLE users DROP INDEX ix_users_email"))
-                conn.execute(text(
-                    "ALTER TABLE users "
-                    "ADD UNIQUE KEY ix_users_email (users_dedup_email)"
-                ))
-            if not username_done:
-                conn.execute(text(
-                    "ALTER TABLE users "
-                    "ADD COLUMN users_dedup_username VARCHAR(50) "
-                    "GENERATED ALWAYS AS ("
-                    "CASE WHEN is_active = 1 THEN username ELSE NULL END"
-                    ") VIRTUAL"
-                ))
-                conn.execute(text("ALTER TABLE users DROP INDEX ix_users_username"))
-                conn.execute(text(
-                    "ALTER TABLE users "
-                    "ADD UNIQUE KEY ix_users_username (users_dedup_username)"
-                ))
-    except Exception:
-        logger.exception(
-            "ensure_users_unique_dedup failed; will retry on next startup"
-        )
+    _ensure_dedup_unique_index(
+        table="users",
+        dedup_column="users_dedup_email",
+        dedup_column_ddl=(
+            "users_dedup_email VARCHAR(255) "
+            "GENERATED ALWAYS AS ("
+            "CASE WHEN is_active = 1 THEN email ELSE NULL END"
+            ") VIRTUAL"
+        ),
+        index_name="ix_users_email",
+        index_columns=["users_dedup_email"],
+        lookup_index_name="ix_users_email_lookup",
+        lookup_columns=["email"],
+        label="ensure_users_unique_dedup",
+    )
+    _ensure_dedup_unique_index(
+        table="users",
+        dedup_column="users_dedup_username",
+        dedup_column_ddl=(
+            "users_dedup_username VARCHAR(50) "
+            "GENERATED ALWAYS AS ("
+            "CASE WHEN is_active = 1 THEN username ELSE NULL END"
+            ") VIRTUAL"
+        ),
+        index_name="ix_users_username",
+        index_columns=["users_dedup_username"],
+        lookup_index_name="ix_users_username_lookup",
+        lookup_columns=["username"],
+        label="ensure_users_unique_dedup",
+    )
 
 
 def ensure_model_configs_unique_dedup() -> None:
@@ -2824,38 +2924,24 @@ def ensure_model_configs_unique_dedup() -> None:
     dedup 列(VARCHAR(300) 留余量);新 UNIQUE 仍以 ``tenant_id`` 为首列 +
     dedup 列。dev DB 全 active 时迁移语义不变;软删行(``is_active=0``)
     dedup=NULL,释放槽位。
-
-    判定:dedup column 已存在即视为修复完成(2026-09-04 复测教训:用
-    ``_index_exists`` 判定会跳过 drop+recreate 步骤,因为 index 名字相同)。
     """
-    import logging
-    logger = logging.getLogger(__name__)
-    try:
-        if _column_exists("model_configs", "model_configs_dedup_key"):
-            return
-        with engine.begin() as conn:
-            conn.execute(text(
-                "ALTER TABLE model_configs "
-                "ADD COLUMN model_configs_dedup_key VARCHAR(300) "
-                "GENERATED ALWAYS AS ("
-                "CASE WHEN is_active = 1 "
-                "THEN CONCAT_WS('|', model_type, model_name) "
-                "ELSE NULL END"
-                ") VIRTUAL"
-            ))
-            conn.execute(text(
-                "ALTER TABLE model_configs "
-                "DROP INDEX uq_model_configs_tenant_type_name"
-            ))
-            conn.execute(text(
-                "ALTER TABLE model_configs "
-                "ADD UNIQUE KEY uq_model_configs_tenant_type_name "
-                "(tenant_id, model_configs_dedup_key)"
-            ))
-    except Exception:
-        logger.exception(
-            "ensure_model_configs_unique_dedup failed; will retry on next startup"
-        )
+    _ensure_dedup_unique_index(
+        table="model_configs",
+        dedup_column="model_configs_dedup_key",
+        dedup_column_ddl=(
+            "model_configs_dedup_key VARCHAR(300) "
+            "GENERATED ALWAYS AS ("
+            "CASE WHEN is_active = 1 "
+            "THEN CONCAT_WS('|', model_type, model_name) "
+            "ELSE NULL END"
+            ") VIRTUAL"
+        ),
+        index_name="uq_model_configs_tenant_type_name",
+        index_columns=["tenant_id", "model_configs_dedup_key"],
+        lookup_index_name="ix_model_configs_type_name_lookup",
+        lookup_columns=["tenant_id", "model_type", "model_name"],
+        label="ensure_model_configs_unique_dedup",
+    )
 
 
 def ensure_mec_unique_dedup() -> None:
@@ -2864,171 +2950,116 @@ def ensure_mec_unique_dedup() -> None:
     本表用 ``enabled`` 而不是 ``is_active`` —— M38.4 step 2 设计如此,不要
     copy-paste 别的表。
     """
-    import logging
-    logger = logging.getLogger(__name__)
-    try:
-        if _column_exists("multimodal_embedding_configs", "mec_dedup_name"):
-            return
-        with engine.begin() as conn:
-            conn.execute(text(
-                "ALTER TABLE multimodal_embedding_configs "
-                "ADD COLUMN mec_dedup_name VARCHAR(255) "
-                "GENERATED ALWAYS AS ("
-                "CASE WHEN enabled = 1 THEN name ELSE NULL END"
-                ") VIRTUAL"
-            ))
-            conn.execute(text(
-                "ALTER TABLE multimodal_embedding_configs "
-                "DROP INDEX uq_mec_tenant_name"
-            ))
-            conn.execute(text(
-                "ALTER TABLE multimodal_embedding_configs "
-                "ADD UNIQUE KEY uq_mec_tenant_name "
-                "(tenant_id, mec_dedup_name)"
-            ))
-    except Exception:
-        logger.exception(
-            "ensure_mec_unique_dedup failed; will retry on next startup"
-        )
+    _ensure_dedup_unique_index(
+        table="multimodal_embedding_configs",
+        dedup_column="mec_dedup_name",
+        dedup_column_ddl=(
+            "mec_dedup_name VARCHAR(255) "
+            "GENERATED ALWAYS AS ("
+            "CASE WHEN enabled = 1 THEN name ELSE NULL END"
+            ") VIRTUAL"
+        ),
+        index_name="uq_mec_tenant_name",
+        index_columns=["tenant_id", "mec_dedup_name"],
+        lookup_index_name="ix_mec_name_lookup",
+        lookup_columns=["tenant_id", "name"],
+        label="ensure_mec_unique_dedup",
+    )
 
 
 def ensure_external_apps_unique_dedup() -> None:
     """``external_apps(app_key)`` 跟 ``is_active`` 的冲突修复。"""
-    import logging
-    logger = logging.getLogger(__name__)
-    try:
-        if _column_exists("external_apps", "external_apps_dedup_key"):
-            return
-        with engine.begin() as conn:
-            conn.execute(text(
-                "ALTER TABLE external_apps "
-                "ADD COLUMN external_apps_dedup_key VARCHAR(64) "
-                "GENERATED ALWAYS AS ("
-                "CASE WHEN is_active = 1 THEN app_key ELSE NULL END"
-                ") VIRTUAL"
-            ))
-            conn.execute(text("ALTER TABLE external_apps DROP INDEX app_key"))
-            conn.execute(text(
-                "ALTER TABLE external_apps "
-                "ADD UNIQUE KEY app_key (external_apps_dedup_key)"
-            ))
-    except Exception:
-        logger.exception(
-            "ensure_external_apps_unique_dedup failed; will retry on next startup"
-        )
+    _ensure_dedup_unique_index(
+        table="external_apps",
+        dedup_column="external_apps_dedup_key",
+        dedup_column_ddl=(
+            "external_apps_dedup_key VARCHAR(64) "
+            "GENERATED ALWAYS AS ("
+            "CASE WHEN is_active = 1 THEN app_key ELSE NULL END"
+            ") VIRTUAL"
+        ),
+        index_name="app_key",
+        index_columns=["external_apps_dedup_key"],
+        lookup_index_name="ix_external_apps_app_key_lookup",
+        lookup_columns=["app_key"],
+        label="ensure_external_apps_unique_dedup",
+    )
 
 
 def ensure_wx_accounts_unique_dedup() -> None:
     """``wx_accounts(tenant_id, app_id)`` 跟 ``is_active`` 的冲突修复。"""
-    import logging
-    logger = logging.getLogger(__name__)
-    try:
-        if _column_exists("wx_accounts", "wx_accounts_dedup_key"):
-            return
-        with engine.begin() as conn:
-            conn.execute(text(
-                "ALTER TABLE wx_accounts "
-                "ADD COLUMN wx_accounts_dedup_key VARCHAR(50) "
-                "GENERATED ALWAYS AS ("
-                "CASE WHEN is_active = 1 THEN app_id ELSE NULL END"
-                ") VIRTUAL"
-            ))
-            conn.execute(text(
-                "ALTER TABLE wx_accounts "
-                "DROP INDEX uk_wx_accounts_tenant_appid"
-            ))
-            conn.execute(text(
-                "ALTER TABLE wx_accounts "
-                "ADD UNIQUE KEY uk_wx_accounts_tenant_appid "
-                "(tenant_id, wx_accounts_dedup_key)"
-            ))
-    except Exception:
-        logger.exception(
-            "ensure_wx_accounts_unique_dedup failed; will retry on next startup"
-        )
+    _ensure_dedup_unique_index(
+        table="wx_accounts",
+        dedup_column="wx_accounts_dedup_key",
+        dedup_column_ddl=(
+            "wx_accounts_dedup_key VARCHAR(50) "
+            "GENERATED ALWAYS AS ("
+            "CASE WHEN is_active = 1 THEN app_id ELSE NULL END"
+            ") VIRTUAL"
+        ),
+        index_name="uk_wx_accounts_tenant_appid",
+        index_columns=["tenant_id", "wx_accounts_dedup_key"],
+        lookup_index_name="ix_wx_accounts_app_id_lookup",
+        lookup_columns=["tenant_id", "app_id"],
+        label="ensure_wx_accounts_unique_dedup",
+    )
 
 
 def ensure_roles_unique_dedup() -> None:
     """``roles(name)`` 跟 ``is_active`` 的冲突修复。"""
-    import logging
-    logger = logging.getLogger(__name__)
-    try:
-        if _column_exists("roles", "roles_dedup_key"):
-            return
-        with engine.begin() as conn:
-            conn.execute(text(
-                "ALTER TABLE roles "
-                "ADD COLUMN roles_dedup_key VARCHAR(50) "
-                "GENERATED ALWAYS AS ("
-                "CASE WHEN is_active = 1 THEN name ELSE NULL END"
-                ") VIRTUAL"
-            ))
-            conn.execute(text("ALTER TABLE roles DROP INDEX name"))
-            conn.execute(text(
-                "ALTER TABLE roles "
-                "ADD UNIQUE KEY name (roles_dedup_key)"
-            ))
-    except Exception:
-        logger.exception(
-            "ensure_roles_unique_dedup failed; will retry on next startup"
-        )
+    _ensure_dedup_unique_index(
+        table="roles",
+        dedup_column="roles_dedup_key",
+        dedup_column_ddl=(
+            "roles_dedup_key VARCHAR(50) "
+            "GENERATED ALWAYS AS ("
+            "CASE WHEN is_active = 1 THEN name ELSE NULL END"
+            ") VIRTUAL"
+        ),
+        index_name="name",
+        index_columns=["roles_dedup_key"],
+        lookup_index_name="ix_roles_name_lookup",
+        lookup_columns=["name"],
+        label="ensure_roles_unique_dedup",
+    )
 
 
 def ensure_skills_unique_dedup() -> None:
     """``skills(name)`` 跟 ``is_active`` 的冲突修复。"""
-    import logging
-    logger = logging.getLogger(__name__)
-    try:
-        if _column_exists("skills", "skills_dedup_key"):
-            return
-        with engine.begin() as conn:
-            conn.execute(text(
-                "ALTER TABLE skills "
-                "ADD COLUMN skills_dedup_key VARCHAR(100) "
-                "GENERATED ALWAYS AS ("
-                "CASE WHEN is_active = 1 THEN name ELSE NULL END"
-                ") VIRTUAL"
-            ))
-            conn.execute(text("ALTER TABLE skills DROP INDEX name"))
-            conn.execute(text(
-                "ALTER TABLE skills "
-                "ADD UNIQUE KEY name (skills_dedup_key)"
-            ))
-    except Exception:
-        logger.exception(
-            "ensure_skills_unique_dedup failed; will retry on next startup"
-        )
+    _ensure_dedup_unique_index(
+        table="skills",
+        dedup_column="skills_dedup_key",
+        dedup_column_ddl=(
+            "skills_dedup_key VARCHAR(100) "
+            "GENERATED ALWAYS AS ("
+            "CASE WHEN is_active = 1 THEN name ELSE NULL END"
+            ") VIRTUAL"
+        ),
+        index_name="name",
+        index_columns=["skills_dedup_key"],
+        lookup_index_name="ix_skills_name_lookup",
+        lookup_columns=["name"],
+        label="ensure_skills_unique_dedup",
+    )
 
 
 def ensure_customer_field_definitions_unique_dedup() -> None:
     """``customer_field_definitions(tenant_id, field_key)`` 跟 ``is_active`` 的冲突修复。"""
-    import logging
-    logger = logging.getLogger(__name__)
-    try:
-        if _column_exists("customer_field_definitions", "cfd_dedup_key"):
-            return
-        with engine.begin() as conn:
-            conn.execute(text(
-                "ALTER TABLE customer_field_definitions "
-                "ADD COLUMN cfd_dedup_key VARCHAR(50) "
-                "GENERATED ALWAYS AS ("
-                "CASE WHEN is_active = 1 THEN field_key ELSE NULL END"
-                ") VIRTUAL"
-            ))
-            conn.execute(text(
-                "ALTER TABLE customer_field_definitions "
-                "DROP INDEX uk_customer_fields_tenant_key"
-            ))
-            conn.execute(text(
-                "ALTER TABLE customer_field_definitions "
-                "ADD UNIQUE KEY uk_customer_fields_tenant_key "
-                "(tenant_id, cfd_dedup_key)"
-            ))
-    except Exception:
-        logger.exception(
-            "ensure_customer_field_definitions_unique_dedup failed; "
-            "will retry on next startup"
-        )
+    _ensure_dedup_unique_index(
+        table="customer_field_definitions",
+        dedup_column="cfd_dedup_key",
+        dedup_column_ddl=(
+            "cfd_dedup_key VARCHAR(50) "
+            "GENERATED ALWAYS AS ("
+            "CASE WHEN is_active = 1 THEN field_key ELSE NULL END"
+            ") VIRTUAL"
+        ),
+        index_name="uk_customer_fields_tenant_key",
+        index_columns=["tenant_id", "cfd_dedup_key"],
+        lookup_index_name="ix_customer_fields_field_key_lookup",
+        lookup_columns=["tenant_id", "field_key"],
+        label="ensure_customer_field_definitions_unique_dedup",
+    )
 
 
 # ---------------------------------------------------------------------------

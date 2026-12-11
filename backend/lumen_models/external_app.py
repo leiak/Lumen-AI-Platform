@@ -24,7 +24,7 @@ class ExternalApp(BaseModel):
 
     tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     name = Column(String(100), nullable=False)
-    app_key = Column(String(64), nullable=False, unique=True)
+    app_key = Column(String(64), nullable=False)
     app_secret_hash = Column(String(255), nullable=False)
     allowed_origins = Column(JSON, nullable=False)  # list[str] — exact or "https://*.example.com"
     allowed_agent_ids = Column(JSON, nullable=False, default=list)  # list[int]
@@ -58,6 +58,11 @@ class ExternalApp(BaseModel):
     __table_args__ = (
         Index("ix_external_apps_tenant_active", "tenant_id", "is_active"),
         Index("ix_external_apps_tenant_created", "tenant_id", "created_at"),
+        # Phase 1 Group A 3.4:UNIQUE(app_key) 落在 dedup 列上,索引名沿用
+        # 迁移脚本 ``ensure_external_apps_unique_dedup`` 的 ``app_key``。
+        Index("app_key", "external_apps_dedup_key", unique=True),
+        # 基列查询索引 —— 外部鉴权每次请求都按 app_key 查
+        Index("ix_external_apps_app_key_lookup", "app_key"),
     )
 
 

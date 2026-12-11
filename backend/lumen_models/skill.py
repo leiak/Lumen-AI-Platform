@@ -1,5 +1,4 @@
-from sqlalchemy import Column, Computed, String, Text, Integer, Boolean, DateTime, ForeignKey
-from sqlalchemy.orm import relationship
+from sqlalchemy import Column, Computed, Index, String, Text, Integer, Boolean, DateTime, ForeignKey
 from datetime import datetime
 from lumen_models.base import BaseModel
 
@@ -35,4 +34,13 @@ class Skill(BaseModel):
         ),
         nullable=True,
         comment="Phase 1 3.4 dedup key for soft-delete UNIQUE",
+    )
+
+    # Phase 1 Group A 3.4:UNIQUE(name) 落在 dedup 列上,索引名沿用迁移
+    # 脚本 ``ensure_skills_unique_dedup`` 的 ``name``,保证 create_tables()
+    # 建出来的库和 ensure_*() 迁移过的库是同一套 schema。
+    __table_args__ = (
+        Index("name", "skills_dedup_key", unique=True),
+        # 基列查询索引(原 UNIQUE(name) 顺带服务按名字查技能)
+        Index("ix_skills_name_lookup", "name"),
     )

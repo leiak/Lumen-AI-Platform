@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Computed, String, Text, Integer, Boolean, ForeignKey, Table
+from sqlalchemy import Column, Computed, Index, String, Integer, Boolean, ForeignKey, Table
 from sqlalchemy.orm import relationship
 from lumen_models.base import BaseModel
 
@@ -34,6 +34,15 @@ class Role(BaseModel):
         ),
         nullable=True,
         comment="Phase 1 3.4 dedup key for soft-delete UNIQUE",
+    )
+
+    # Phase 1 Group A 3.4:UNIQUE(name) 落在 dedup 列上,索引名沿用迁移
+    # 脚本 ``ensure_roles_unique_dedup`` 的 ``name``,保证 create_tables()
+    # 建出来的库和 ensure_*() 迁移过的库是同一套 schema。
+    __table_args__ = (
+        Index("name", "roles_dedup_key", unique=True),
+        # 基列查询索引(原 UNIQUE(name) 顺带服务按名字查角色)
+        Index("ix_roles_name_lookup", "name"),
     )
 
     # Many-to-many with permissions

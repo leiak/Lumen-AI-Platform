@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Computed, String, Boolean, Integer, ForeignKey
+from sqlalchemy import Column, Computed, Index, String, Boolean, Integer, ForeignKey
 from sqlalchemy.orm import relationship
 from lumen_models.base import BaseModel
 
@@ -6,8 +6,8 @@ from lumen_models.base import BaseModel
 class User(BaseModel):
     __tablename__ = "users"
 
-    username = Column(String(50), nullable=False, index=True)
-    email = Column(String(100), nullable=False, index=True)
+    username = Column(String(50), nullable=False)
+    email = Column(String(100), nullable=False)
     hashed_password = Column(String(255), nullable=False)
     full_name = Column(String(100))
     is_active = Column(Boolean, default=True)
@@ -36,3 +36,18 @@ class User(BaseModel):
     )
 
     tenant = relationship("Tenant", backref="users")
+
+    # Phase 1 Group A 3.4:UNIQUE 落在 dedup 列上(而不是基列 email /
+    # username),这样软删行(dedup=NULL)不占槽位 —— "软删后 email /
+    # username 可复用"。索引名沿用迁移脚本
+    # ``ensure_users_unique_dedup`` 用的 ``ix_users_email`` /
+    # ``ix_users_username``,保证 create_tables() 建出来的库和
+    # ensure_*() 迁移过的库是同一套 schema(否则两条路径会漂移)。
+    __table_args__ = (
+        Index("ix_users_email", "users_dedup_email", unique=True),
+        Index("ix_users_username", "users_dedup_username", unique=True),
+        # 基列上的普通查询索引 —— UNIQUE 迁到 dedup 列后,登录用的
+        # ``WHERE username = ?`` / ``WHERE email = ?`` 只能靠这两个索引。
+        Index("ix_users_email_lookup", "email"),
+        Index("ix_users_username_lookup", "username"),
+    )

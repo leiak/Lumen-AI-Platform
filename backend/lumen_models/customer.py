@@ -19,7 +19,6 @@ from sqlalchemy import (
     Boolean,
     ForeignKey,
     Index,
-    UniqueConstraint,
 )
 from lumen_models.base import BaseModel
 
@@ -66,7 +65,16 @@ class CustomerFieldDefinition(BaseModel):
         # Spec §3.3:UNIQUE(tenant_id, field_key) — 同租户下 field_key 唯一
         # Phase 1 3.4:DB 实际列是 ``(tenant_id, cfd_dedup_key)``
         # (见 ``lumen_core.database.ensure_customer_field_definitions_unique_dedup``)。
-        UniqueConstraint("tenant_id", "field_key", name="uk_customer_fields_tenant_key"),
+        # 索引名沿用迁移脚本的 ``uk_customer_fields_tenant_key``,保证
+        # create_tables() 建出来的库和 ensure_*() 迁移过的库是同一套 schema。
+        Index(
+            "uk_customer_fields_tenant_key",
+            "tenant_id",
+            "cfd_dedup_key",
+            unique=True,
+        ),
+        # 基列查询索引(原 UNIQUE(tenant_id, field_key) 顺带服务按 key 查)
+        Index("ix_customer_fields_field_key_lookup", "tenant_id", "field_key"),
         Index("idx_customer_fields_tenant_active", "tenant_id", "is_active", "order_index"),
     )
 

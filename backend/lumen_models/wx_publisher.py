@@ -66,7 +66,16 @@ class WxAccount(BaseModel):
         # for different tenants but not twice within one tenant.
         # Phase 1 3.4:DB 实际列是 ``(tenant_id, wx_accounts_dedup_key)``
         # (见 ``lumen_core.database.ensure_wx_accounts_unique_dedup``)。
-        UniqueConstraint("tenant_id", "app_id", name="uk_wx_accounts_tenant_appid"),
+        # 索引名沿用迁移脚本的 ``uk_wx_accounts_tenant_appid``,保证
+        # create_tables() 建出来的库和 ensure_*() 迁移过的库是同一套 schema。
+        Index(
+            "uk_wx_accounts_tenant_appid",
+            "tenant_id",
+            "wx_accounts_dedup_key",
+            unique=True,
+        ),
+        # 基列查询索引(原 UNIQUE(tenant_id, app_id) 顺带服务按 app_id 查)
+        Index("ix_wx_accounts_app_id_lookup", "tenant_id", "app_id"),
         Index("idx_wx_accounts_tenant_active", "tenant_id", "is_active"),
     )
 

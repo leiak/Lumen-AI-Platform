@@ -101,11 +101,11 @@ class MultimodalEmbeddingConfig(BaseModel):
         # ``tenant_id=NULL`` 这一组);删 KB 时如果引用了 config 不
         # 报错,只是把 config 留作"无人引用"状态由 admin 手动清理。
         # Phase 1 3.4:UNIQUE 实际列是 ``(tenant_id, mec_dedup_name)``
-        # (见 ``lumen_core.database.ensure_mec_unique_dedup``),但
-        # ORM 仍声明 ``(tenant_id, name)`` —— SQLAlchemy metadata
-        # 跟 DB 实际列不同源,但 ORM 端 INSERT 时不指定 unique,实际
-        # DB 端 UNIQUE 由 ensure_* 重建控制,二者不影响(``create_all``
-        # 对已存在表不再 attempt DDL,只对新建表生效)。
-        Index("uq_mec_tenant_name", "tenant_id", "name", unique=True),
+        # (见 ``lumen_core.database.ensure_mec_unique_dedup``)。索引名
+        # 沿用迁移脚本的 ``uq_mec_tenant_name``,保证 create_tables()
+        # 建出来的库和 ensure_*() 迁移过的库是同一套 schema。
+        Index("uq_mec_tenant_name", "tenant_id", "mec_dedup_name", unique=True),
+        # 基列查询索引(原 UNIQUE(tenant_id, name) 顺带服务按名字查)
+        Index("ix_mec_name_lookup", "tenant_id", "name"),
         Index("ix_mec_provider_enabled", "provider", "enabled"),
     )
