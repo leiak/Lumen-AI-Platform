@@ -130,6 +130,10 @@ docs-internal/
 # 这些都 dev-only,需用 scripts/dump_schema_ddl.py 或 scripts/dump_dev_db.py 重新生成。
 # /*.sql 通配兜底掉所有 root 临时 SQL dump(lumen_schema_*.sql / ai_platform.sql 等)
 /*.sql
+# backend/scripts/dump_dev_db.py 的默认输出目录(dev DB 全量 dump,含数据,
+# 单份 7MB+)。2026-08-07 清理时把这条 ignore 规则一起删掉了,但脚本仍然往
+# 这里写 —— 结果 dev DB dump 会变成一个待提交的未跟踪文件。
+/backend/sql/
 # OpenAPI spec dump — dev 用 `python -c "from lumen_main import app;
 # import json; json.dump(app.openapi(), open('backend/openapi.json', 'w'))"`
 # 调试生成 (538KB)。两份路径都 gitignore:M40 nitpick 2026-10-04 F10
