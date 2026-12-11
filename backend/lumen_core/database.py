@@ -898,6 +898,27 @@ def ensure_content_items_tables() -> None:
                 ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
             ))
 
+    # 单列索引: ORM 里用 ``index=True`` 声明的那些。建表 DDL 只显式带了
+    # content_type / status / kind 三个, 剩下的单列索引在 DDL 与 ORM 之间
+    # 是漂移的 —— 新库走 create_tables()(ORM 建表) 不受影响, 但 M1 之前
+    # 初始化过的老库会缺, 查询退化成全表扫。CREATE INDEX 在 MySQL 不幂等
+    # (第二次报 1061), 所以逐个用 _index_exists 守卫。
+    for table, idx_name, col in (
+        ("content_items", "ix_content_items_tenant_id", "tenant_id"),
+        ("content_items", "ix_content_items_user_id", "user_id"),
+        ("content_items", "ix_content_items_wx_account_id", "wx_account_id"),
+        ("content_items", "ix_content_items_wx_draft_id", "wx_draft_id"),
+        ("content_items", "ix_content_items_wx_publish_id", "wx_publish_id"),
+        ("content_items", "ix_content_items_workflow_run_id", "workflow_run_id"),
+        ("content_items", "ix_content_items_scheduled_at", "scheduled_at"),
+        ("content_artifacts", "ix_content_artifacts_tenant_id", "tenant_id"),
+        ("content_artifacts", "ix_content_artifacts_content_id", "content_id"),
+    ):
+        if not _index_exists(table, idx_name):
+            conn.execute(
+                text(f"CREATE INDEX {idx_name} ON {table} ({col})")
+            )
+
 
 def ensure_external_apps_indexes_desc() -> None:
     """Upgrade the composite indexes on ``external_apps`` /

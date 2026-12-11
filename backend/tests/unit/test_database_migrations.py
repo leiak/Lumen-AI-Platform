@@ -20,7 +20,6 @@ from lumen_core.database import (
     ensure_agent_kb_retrieval_config,  # M21
     ensure_model_configs_image_flag,  # M22
     ensure_settings_model_fk_columns,  # M31
-    ensure_faq_entries_table,  # M31
     ensure_text2sql_data_sources_table,  # M33
     ensure_text2sql_queries_table,  # M33
 )
@@ -374,3 +373,61 @@ def test_ensure_text2sql_tables_idempotent():
         "Expected composite index ix_text2sql_queries_tenant_status_created "
         "to exist on text2sql_queries after ensure_text2sql_queries_table()"
     )
+
+
+def test_ensure_content_items_tables_is_idempotent_and_has_orm_indexes():
+    """M1: content_items / content_artifacts 建表 + 单列索引必须幂等。
+
+    CREATE TABLE 和 CREATE INDEX 在 MySQL 都不幂等(第二次分别报 1050 /
+    1061),所以两处都要有守卫: 建表走 ``_table_exists``, 单列索引走
+    ``_index_exists``。
+
+    索引这块还锁住一条契约: DDL 里的单列索引名必须和 ORM 的
+    ``index=True`` 默认名(``ix_<table>_<column>``)一致, 否则同一张表在
+    "新库走 create_tables()" 和 "老库走 ensure_*()" 两条路径上会得到
+    不同的索引集合 —— schema drift。
+    """
+    from lumen_core.database import ensure_content_items_tables, _table_exists
+    from sqlalchemy import text as sa_text
+
+    ensure_content_items_tables()
+    # Second call: must succeed (CREATE TABLE / CREATE INDEX 都不该再报).
+    ensure_content_items_tables()
+
+    assert _table_exists("content_items") is True
+    assert _table_exists("content_artifacts") is True
+
+    expected = {
+        "content_items": [
+            "ix_content_items_tenant_id",
+            "ix_content_items_user_id",
+            "ix_content_items_content_type",
+            "ix_content_items_status",
+            "ix_content_items_wx_account_id",
+            "ix_content_items_wx_draft_id",
+            "ix_content_items_wx_publish_id",
+            "ix_content_items_workflow_run_id",
+            "ix_content_items_scheduled_at",
+        ],
+        "content_artifacts": [
+            "ix_content_artifacts_tenant_id",
+            "ix_content_artifacts_content_id",
+            "ix_content_artifacts_kind",
+        ],
+    }
+    from lumen_core.database import engine
+
+    for table, idx_names in expected.items():
+        with engine.connect() as conn:
+            rows = conn.execute(
+                sa_text(
+                    "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = :t"
+                ),
+                {"t": table},
+            ).fetchall()
+        present = {r[0] for r in rows}
+        for idx_name in idx_names:
+            assert idx_name in present, (
+                f"{table} 缺少索引 {idx_name}(ensure_content_items_tables 应补齐)"
+            )
