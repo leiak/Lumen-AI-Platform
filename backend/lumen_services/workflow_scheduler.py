@@ -246,6 +246,16 @@ class WorkflowSchedulerService:
                 count += 1
 
         logger.info("Reloaded %d active schedule(s) from the database", count)
+
+        # ContentItem 的排期发布作业也在同一个内存 job store 里, 进程重启
+        # 后一并重放; 只重放 workflow_schedules 会让已审批待发的内容永远
+        # 停在 scheduled。这里传 self.scheduler, 保证与工作流作业共用实例。
+        try:
+            from lumen_services.content_scheduler import reload_content_publish_jobs
+
+            reload_content_publish_jobs(db, scheduler=self.scheduler)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("Failed to reload content publish jobs: %s", exc)
         return count
 
     def start(self):

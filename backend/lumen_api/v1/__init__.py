@@ -4,6 +4,7 @@ from . import auth, knowledge, agent, agent_team, workflow, workflow_template, m
 from . import image_generation  # M22 /api/v1/image-generation/* (Task 11)
 from . import external as external_public  # public /external/* widget routes (Task 7)
 from . import external_apps  # admin /external-apps/* routes (placeholder, Task 16 fills in CRUD)
+from . import content  # M1 /content-items/* 内容对象
 
 router = APIRouter()
 
@@ -36,6 +37,7 @@ router.include_router(image_generation.router)  # /api/v1/image-generation/* (M2
 router.include_router(external_public.router)  # /api/v1/external/* (widget)
 router.include_router(external_apps.router)  # /api/v1/external-apps/* (admin placeholder, Task 16)
 router.include_router(export.router)  # /api/v1/export/* (chat markdown → PDF/MD export)
+router.include_router(content.router)  # /api/v1/content-items/* (M1 内容对象)
 
 # M32: 公众号助手 - 5 个 router (T13 + T22)
 #   /api/v1/wx-publisher/accounts/*    (T6, 6 endpoint)

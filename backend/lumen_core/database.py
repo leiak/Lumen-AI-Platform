@@ -809,6 +809,96 @@ def ensure_external_apps_tables() -> None:
             ))
 
 
+def ensure_content_items_tables() -> None:
+    """Create the M1 content-object tables if a dev/prod DB predates them.
+
+    ``create_tables()`` already creates them on a fresh DB (the models are
+    imported by ``lumen_main``), so this helper only matters for databases
+    that were initialised before M1. Both statements are guarded by
+    ``_table_exists``, so re-running is a no-op.
+    """
+    with engine.begin() as conn:
+        if not _table_exists("content_items"):
+            conn.execute(text(
+                "CREATE TABLE content_items ("
+                "id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, "
+                "tenant_id INT NOT NULL, "
+                "user_id INT NOT NULL, "
+                "title VARCHAR(200) NOT NULL DEFAULT '', "
+                "topic TEXT NULL, "
+                "content_type VARCHAR(20) NOT NULL DEFAULT 'article', "
+                "source VARCHAR(20) NOT NULL DEFAULT 'manual', "
+                "status VARCHAR(20) NOT NULL DEFAULT 'draft', "
+                "body_markdown LONGTEXT NULL, "
+                "wx_account_id INT NULL, "
+                "wx_draft_id INT NULL, "
+                "wx_publish_id INT NULL, "
+                "workflow_run_id INT NULL, "
+                "scheduled_at DATETIME NULL, "
+                "published_at DATETIME NULL, "
+                "error_message TEXT NULL, "
+                "reviewer_id INT NULL, "
+                "reviewer_name VARCHAR(50) NULL, "
+                "review_comment TEXT NULL, "
+                "reviewed_at DATETIME NULL, "
+                "review_history JSON NOT NULL, "
+                "extra JSON NULL, "
+                "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP "
+                "ON UPDATE CURRENT_TIMESTAMP, "
+                "INDEX idx_content_items_tenant_status (tenant_id, status), "
+                "INDEX idx_content_items_tenant_updated (tenant_id, updated_at), "
+                "INDEX idx_content_items_tenant_scheduled (tenant_id, scheduled_at), "
+                "INDEX ix_content_items_status (status), "
+                "INDEX ix_content_items_content_type (content_type), "
+                "CONSTRAINT fk_content_items_tenant "
+                "FOREIGN KEY (tenant_id) REFERENCES tenants(id), "
+                "CONSTRAINT fk_content_items_user "
+                "FOREIGN KEY (user_id) REFERENCES users(id), "
+                "CONSTRAINT fk_content_items_wx_account "
+                "FOREIGN KEY (wx_account_id) REFERENCES wx_accounts(id) "
+                "ON DELETE SET NULL, "
+                "CONSTRAINT fk_content_items_wx_draft "
+                "FOREIGN KEY (wx_draft_id) REFERENCES wx_drafts(id) "
+                "ON DELETE SET NULL, "
+                "CONSTRAINT fk_content_items_wx_publish "
+                "FOREIGN KEY (wx_publish_id) REFERENCES wx_publish_records(id) "
+                "ON DELETE SET NULL, "
+                "CONSTRAINT fk_content_items_workflow_run "
+                "FOREIGN KEY (workflow_run_id) REFERENCES workflow_runs(id) "
+                "ON DELETE SET NULL, "
+                "CONSTRAINT fk_content_items_reviewer "
+                "FOREIGN KEY (reviewer_id) REFERENCES users(id) "
+                "ON DELETE SET NULL"
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+            ))
+
+        if not _table_exists("content_artifacts"):
+            conn.execute(text(
+                "CREATE TABLE content_artifacts ("
+                "id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, "
+                "tenant_id INT NOT NULL, "
+                "content_id INT NOT NULL, "
+                "kind VARCHAR(20) NOT NULL, "
+                "ref_id INT NULL, "
+                "url VARCHAR(500) NULL, "
+                "extra JSON NULL, "
+                "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                "updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP "
+                "ON UPDATE CURRENT_TIMESTAMP, "
+                "INDEX idx_content_artifacts_tenant_content "
+                "(tenant_id, content_id), "
+                "INDEX idx_content_artifacts_tenant_kind (tenant_id, kind), "
+                "INDEX ix_content_artifacts_kind (kind), "
+                "CONSTRAINT fk_content_artifacts_tenant "
+                "FOREIGN KEY (tenant_id) REFERENCES tenants(id), "
+                "CONSTRAINT fk_content_artifacts_content "
+                "FOREIGN KEY (content_id) REFERENCES content_items(id) "
+                "ON DELETE CASCADE"
+                ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+            ))
+
+
 def ensure_external_apps_indexes_desc() -> None:
     """Upgrade the composite indexes on ``external_apps`` /
     ``external_visitors`` to have ``DESC`` on the trailing column,

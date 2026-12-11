@@ -38,6 +38,7 @@ from lumen_core.database import (
     ensure_conversations_user_id_nullable,
     ensure_conversations_external_fks,
     ensure_external_apps_tables,
+    ensure_content_items_tables,  # M1: content_items / content_artifacts
     ensure_model_configs_purpose_flags,
     ensure_embedding_model_config_migrated,
     ensure_global_memories_conversation_id,
@@ -146,6 +147,7 @@ from lumen_models.agent_team import AgentTeam, AgentTeamMember, AgentTeamRoute  
 from lumen_models.agent_team_run import AgentRun  # M39 T1.5/T1.7: AgentRun Table must register before chat.py so Conversation.last_run_id / Message.run_id FK strings resolve at query compile time. T1.6 used to be a workaround import inside chat.py:9; T1.7 moved it here to match the import-order pattern.
 from lumen_models.external_app import ExternalApp, ExternalVisitor  # Must come before chat.py so FK refs resolve
 from lumen_models.chat import Conversation, Message
+from lumen_models.content import ContentItem, ContentArtifact  # M1: content-object aggregate root
 from lumen_models.knowledge import KnowledgeBase, Document, DocumentChunk
 from lumen_models.knowledge import FAQEntry  # M31
 from lumen_models.memory import ConversationMemory, GlobalMemory  # New memory models
@@ -667,6 +669,9 @@ def _run_ensure_migrations() -> None:
     # _table_exists("external_apps"), so the order is robust either
     # way; this ordering keeps the "table → FK" mental model clean.
     ensure_external_apps_tables()
+    # M1: content_items / content_artifacts。新库由 create_tables() 建，
+    # 这里只补齐 M1 之前初始化过的库。
+    ensure_content_items_tables()
     ensure_model_configs_purpose_flags()
     ensure_embedding_model_config_migrated()
     ensure_global_memories_conversation_id()
