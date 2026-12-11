@@ -25,6 +25,13 @@ from lumen_core.database import SessionLocal
 from lumen_models.model_config import ModelConfig
 from lumen_models.playbook import Playbook
 
+# 单独跑本脚本时必须显式注册 tenants / users 表 —— Playbook.tenant_id、
+# Playbook.created_by 的 FK 分别指向 ``tenants.id`` / ``users.id``,
+# SQLAlchemy 解析 FK 时找不到目标表会抛 NoReferencedTableError
+# (app 启动时 lumen_main 已经 import 过了,不受影响)。
+from lumen_models.tenant import Tenant  # noqa: F401
+from lumen_models.user import User  # noqa: F401
+
 # Built-in playbooks live on tenant_id=1. All other tenants see them
 # (the API allows reading is_builtin=True rows) but cannot edit/delete.
 BUILTIN_TENANT_ID = 1
