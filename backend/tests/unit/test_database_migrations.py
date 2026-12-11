@@ -59,6 +59,48 @@ def test_ensure_conversations_user_id_nullable_is_idempotent():
     ensure_conversations_user_id_nullable()
 
 
+def test_ensure_conversations_user_id_nullable_emits_no_ddl_when_already_nullable():
+    """列已经是 INT NULL 时,迁移必须一条 DDL 都不发。
+
+    2026-12-11:之前这个函数每次启动都无条件跑一遍 ``ALTER TABLE
+    conversations``,而 ALTER 会拿 exclusive metadata lock。测试套件里
+    并发事务(比如 agent_teams 上的未提交事务)正好持有相关表的
+    metadata lock 时,两边互等 —— 整个 pytest 进程挂死(实测 15 分钟
+    只能手动 KILL MySQL 连接)。列已经达标时根本不需要 ALTER。
+    """
+    from sqlalchemy import event
+
+    from lumen_core.database import _column_definition, engine
+
+    definition = _column_definition("conversations", "user_id")
+    assert definition is not None, "conversations.user_id 不存在"
+    data_type, is_nullable = definition
+    assert data_type == "int" and is_nullable == "YES", (
+        f"conversations.user_id 应为 INT NULL,实际 {data_type} / {is_nullable}"
+    )
+
+    statements: list[str] = []
+
+    def _record(conn, cursor, statement, params, context, executemany):  # noqa: ANN001
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        ensure_conversations_user_id_nullable()
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+
+    ddl = [
+        s
+        for s in statements
+        if s.strip().upper().startswith(("ALTER", "CREATE", "DROP", "RENAME"))
+    ]
+    assert ddl == [], (
+        "列已经是 INT NULL,不该再发 DDL(会抢 metadata lock);实际发了:\n"
+        + "\n".join(ddl)
+    )
+
+
 def test_ensure_conversations_external_fks_is_idempotent():
     """Calling the migration twice must NOT raise.
 

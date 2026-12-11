@@ -37,6 +37,27 @@ def _column_exists(table_name: str, column_name: str) -> bool:
     return bool(row and row > 0)
 
 
+def _column_definition(table_name: str, column_name: str) -> Optional[tuple[str, str]]:
+    """Return ``(DATA_TYPE, IS_NULLABLE)`` of a column, or None if absent.
+
+    ``Optional``/``tuple`` 需要 from typing import Optional —— 见文件头。
+    用于"列的定义是不是已经是目标状态"的判据,避免每次启动都无条件
+    ALTER(ALTER 会拿 exclusive metadata lock,和并发事务互相等死)。
+    """
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT DATA_TYPE, IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = :t AND COLUMN_NAME = :c"
+            ),
+            {"t": table_name, "c": column_name},
+        ).fetchone()
+    if row is None:
+        return None
+    return row[0], row[1]
+
+
 def _index_exists(table_name: str, index_name: str) -> bool:
     """Check if an index exists on a table in the current MySQL database.
 
@@ -620,9 +641,20 @@ def ensure_conversations_user_id_nullable() -> None:
     no-op when the column doesn't exist (fresh DB scenario).
     MySQL 8 treats a no-op ``MODIFY COLUMN`` (same definition) as a
     successful no-op, so re-running the ALTER is safe.
+
+    2026-12-11:额外加了"定义已达标就不 ALTER"的判据。之前每次启动都
+    无条件跑一遍 ``ALTER TABLE conversations``,而 ALTER 会拿 exclusive
+    metadata lock —— 测试套件里并发事务(比如 agent_teams 上的未提交
+    事务)正好持有相关表的 metadata lock 时,两边互等,整个 pytest 进程
+    会挂死(实测挂 15 分钟只能手动 KILL MySQL 连接)。列已经是
+    ``INT NULL`` 时根本不需要 ALTER。
     """
-    if not _column_exists("conversations", "user_id"):
+    definition = _column_definition("conversations", "user_id")
+    if definition is None:
         return
+    data_type, is_nullable = definition
+    if data_type == "int" and is_nullable == "YES":
+        return  # 已经是目标定义,不用 ALTER
     with engine.begin() as conn:
         # MODIFY COLUMN with the new (nullable) definition. We don't
         # add a new index because ``user_id`` is already an FK and
