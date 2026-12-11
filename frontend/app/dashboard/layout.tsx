@@ -49,18 +49,16 @@ const menuItems = [
     icon: <RobotOutlined />,
   },
   // M33 客户管理(CRM) — placed between AI Agent and 多代理团队(销售运营聚集)。
-  // 用 2 个独立顶级菜单项(不嵌套)避开 ProLayout 的 parent/child path 重复警告。
-  // child[0] = parent path 是 ProLayout 的硬限制 — 跟 wx-publisher 4 children
-  // 全 unique 不同,customer 只有 2 项,standalone 更合适。
+  // parent 指向客户列表页,字段管理作为子菜单 —— 之前把"字段管理"平铺成
+  // 独立顶级项,看不出它属于客户管理;收进折叠组后归属一目了然。
+  // children 不含 parent path,避免 ProLayout "Duplicated key" 警告(同 eval 组模式)。
   {
     path: "/dashboard/customer",
-    name: "客户列表",
+    name: "客户管理",
     icon: <UserOutlined />,
-  },
-  {
-    path: "/dashboard/customer/settings",
-    name: "字段管理",
-    icon: <AppstoreOutlined />,
+    children: [
+      { path: "/dashboard/customer/settings", name: "字段管理" },
+    ],
   },
   {
     path: "/dashboard/agent/team",
