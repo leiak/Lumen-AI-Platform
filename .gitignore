@@ -203,3 +203,6 @@ backend/scripts/imgs/
 # backend/data/faiss/*.index / *.meta,这条补 *.pkl(M40 nitpick 指出的
 # 漏规则)。
 backend/data/faiss/*.pkl
+
+# Playwright / 人工验收截图目录 — 一次性验证产物,不入 git。
+.screenshots/
