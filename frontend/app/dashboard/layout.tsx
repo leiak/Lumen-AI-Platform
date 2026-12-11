@@ -23,7 +23,6 @@ import {
   PictureOutlined,
   SendOutlined,
   DatabaseOutlined,
-  PlayCircleOutlined,
   DashboardOutlined,
   HistoryOutlined,
 } from "@ant-design/icons";
@@ -85,17 +84,19 @@ const menuItems = [
       { path: "/dashboard/wx-publisher/accounts", name: "公众号账号" },
     ],
   },
+  // M1 内容工作台收敛: 图片/视频/音频/字幕都是"内容资产", 收进一个折叠组,
+  // 不再各占一级菜单。旧 URL 全部保留(不加 301), 只是入口位置变了。
+  // parent path 指向"图片生成"页(点父菜单直接进图片), children 只列其余三项,
+  // 不重复 parent path —— 同 eval 组模式, 避免 ProLayout "Duplicated key" 警告。
   {
     path: "/dashboard/image-generation",
-    name: "图片生成",
+    name: "内容资产",
     icon: <PictureOutlined />,
-  },
-  // M36.1 视频合成 — placed between Image Generation and 智能问数 (media
-  // generation tools 聚集,运营常用)。
-  {
-    path: "/dashboard/videos",
-    name: "视频合成",
-    icon: <PlayCircleOutlined />,
+    children: [
+      { path: "/dashboard/videos", name: "视频" },
+      { path: "/dashboard/tts", name: "音频" },
+      { path: "/dashboard/subtitles", name: "字幕" },
+    ],
   },
   // M33 智能问数(Text2SQL) — placed between Image Generation and Memory
   // (数据 / 业务问数聚集,运营常用)。
