@@ -14,7 +14,7 @@ export function ParameterExtractorNode({ data, selected }: any) {
       <div style={{ fontSize: 12, color: "#595959" }}>
         {params.length} 个参数
       </div>
-      <Handle type="source" position={Position.Right} />
+      <Handle type="source" id="default" position={Position.Right} />
     </Card>
   );
 }

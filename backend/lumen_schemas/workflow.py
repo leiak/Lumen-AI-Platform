@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 
@@ -17,10 +17,23 @@ class WorkflowNode(BaseModel):
 
 
 class WorkflowEdge(BaseModel):
+    # The designer and the executor both speak the camelCase key
+    # ``sourceHandle`` (``_route()`` reads ``edge.get("sourceHandle",
+    # "default")``). Declaring it with an alias + ``serialize_by_alias``
+    # keeps the Python attribute snake_case while ``model_dump()``
+    # (used by ``create_workflow`` / ``update_workflow`` before writing
+    # ``workflows.definition``) emits the exact key the runtime reads.
+    # The default is the same literal ``_route()`` falls back to, so
+    # edges without a handle keep their previous routing semantics
+    # instead of serializing ``None`` (which would never match a
+    # condition handle).
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
     id: str
     source: str
     target: str
     condition: Optional[str] = None  # for conditional edges
+    source_handle: str = Field(default="default", alias="sourceHandle")
 
 
 class WorkflowDefinition(BaseModel):

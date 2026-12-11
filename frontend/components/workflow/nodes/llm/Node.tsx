@@ -34,7 +34,7 @@ export function LLMNode({ data }: { data: any }) {
           <Tag color="default">未填写 prompt</Tag>
         )}
       </div>
-      <Handle type="source" position={Position.Bottom} />
+      <Handle type="source" id="default" position={Position.Bottom} />
     </Card>
   );
 }

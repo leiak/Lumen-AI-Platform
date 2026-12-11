@@ -18,7 +18,7 @@ export function TTSNode({ data }: { data: any }) {
       <div style={{ fontSize: 11, marginTop: 4 }}>
         <Tag color="volcano">voice: {voice}</Tag>
       </div>
-      <Handle type="source" position={Position.Bottom} />
+      <Handle type="source" id="default" position={Position.Bottom} />
     </Card>
   );
 }

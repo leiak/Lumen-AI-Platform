@@ -35,7 +35,7 @@ export function ToolNode({ data, selected }: NodeProps) {
       >
         {name}
       </div>
-      <Handle type="source" position={Position.Right} />
+      <Handle type="source" id="default" position={Position.Right} />
     </Card>
   );
 }

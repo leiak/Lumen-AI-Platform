@@ -18,7 +18,7 @@ export function VariableAssignerNode({ data, selected }: any) {
       <div style={{ fontSize: 12, color: "#595959" }}>
         {ops.length} 个操作
       </div>
-      <Handle type="source" position={Position.Right} />
+      <Handle type="source" id="default" position={Position.Right} />
     </Card>
   );
 }

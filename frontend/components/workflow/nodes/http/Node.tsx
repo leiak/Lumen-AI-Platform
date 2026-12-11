@@ -44,7 +44,7 @@ export function HTTPNode({ data, selected }: NodeProps) {
       >
         {data?.config?.url ?? "(无 URL)"}
       </div>
-      <Handle type="source" position={Position.Right} />
+      <Handle type="source" id="default" position={Position.Right} />
     </Card>
   );
 }

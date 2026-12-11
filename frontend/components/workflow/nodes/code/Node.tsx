@@ -30,7 +30,7 @@ export function CodeNode({ data, selected }: NodeProps) {
       >
         {firstLine}
       </div>
-      <Handle type="source" position={Position.Right} />
+      <Handle type="source" id="default" position={Position.Right} />
     </Card>
   );
 }

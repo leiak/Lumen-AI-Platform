@@ -54,6 +54,7 @@ import {
   NodeCategory,
 } from "./nodeTypes";
 import { wouldCreateCycle } from "./hooks/wouldCreateCycle";
+import { markUnboundConditionEdge } from "./hooks/edgeHandles";
 import { useAutoSave } from "./hooks/useAutoSave";
 
 // ---------------------------------------------------------------------------
@@ -275,6 +276,25 @@ function WorkflowDesignerPageContent() {
         system_prompt: "",
         variables: {},
       };
+    } else if (type === "condition") {
+      // ConditionNode renders one source handle per persisted ``case_id``
+      // plus the executor's "false" fallback, so a fresh node needs at
+      // least one real case — otherwise the canvas would show only the
+      // false branch while the panel still advertises a phantom "Case 1".
+      newNode.data = {
+        label: "条件节点",
+        cases: [
+          {
+            case_id:
+              (typeof crypto !== "undefined" &&
+                crypto.randomUUID &&
+                crypto.randomUUID().slice(0, 8)) ||
+              Math.random().toString(36).slice(2, 10),
+            logical_operator: "and",
+            conditions: [],
+          },
+        ],
+      };
     } else if (type === "code") {
       newNode.data = {
         label: "Code 节点",
@@ -351,6 +371,23 @@ function WorkflowDesignerPageContent() {
           : node
       )
     );
+    // Removing a case orphans the edges that were pulled from it: their
+    // ``sourceHandle`` no longer resolves to a handle on this node. Mark
+    // them immediately instead of waiting for a save + reload — same rule
+    // as the load path, so the two can never disagree.
+    if (Array.isArray(patch.cases)) {
+      const allowed = [
+        ...patch.cases
+          .map((c: any) => c?.case_id)
+          .filter((id: any): id is string => typeof id === "string" && id.length > 0),
+        "false",
+      ];
+      setEdges((eds) =>
+        eds.map((e) =>
+          e.source === nodeId ? markUnboundConditionEdge(e, allowed) : e
+        )
+      );
+    }
   };
 
   const handleWorkflowSelect = (workflowId: number, preloaded?: Workflow) => {
@@ -384,11 +421,60 @@ function WorkflowDesignerPageContent() {
           data: n.data || { label: nodeConfig.label || "Node", ...nodeConfig },
         };
       });
-      const loadedEdges: Edge[] = workflow.definition.edges.map((e: any) => ({
-        id: e.id,
-        source: e.source,
-        target: e.target,
-      }));
+      // React Flow resolves an edge's ``sourceHandle`` by looking up a
+      // handle with exactly that id; if nothing matches, the edge is not
+      // rendered at all (``getEdgePosition`` returns null). Legacy
+      // condition/parallel edges were saved with the backend default
+      // ``"default"`` (or the migration script's ``"true"``), which no
+      // branch handle carries any more. Drop those stale values so the
+      // edge falls back to the node's first source handle and stays
+      // visible/editable until the user redraws it.
+      const handleIdsByNodeId = new Map<string, string[]>(
+        workflow.definition.nodes.map((n: any): [string, string[]] => {
+          const cfg = (n.data ?? n.config ?? {}) as Record<string, any>;
+          if (n.type === "condition") {
+            const caseIds = (Array.isArray(cfg.cases) ? cfg.cases : [])
+              .map((c: any) => c?.case_id)
+              .filter((id: any): id is string => typeof id === "string" && id.length > 0);
+            return [n.id, [...caseIds, "false"]];
+          }
+          if (n.type === "parallel") {
+            const branchIds = (Array.isArray(cfg.parallel?.branches)
+              ? cfg.parallel.branches
+              : []
+            )
+              .map((b: any) => b?.id)
+              .filter((id: any): id is string => typeof id === "string" && id.length > 0);
+            // Mirrors ParallelNode: no branches → a single "default" handle.
+            return [n.id, branchIds.length > 0 ? branchIds : ["default"]];
+          }
+          // Every other node renders one source handle with id="default".
+          return [n.id, ["default"]];
+        })
+      );
+      const loadedEdges: Edge[] = workflow.definition.edges.map((e: any) => {
+        const handleIds = handleIdsByNodeId.get(e.source);
+        const keepHandle =
+          typeof e.sourceHandle === "string" &&
+          (!handleIds || handleIds.includes(e.sourceHandle));
+        // Keep the persisted ``sourceHandle`` on the in-memory edge so a
+        // subsequent save does not silently downgrade a condition edge
+        // (``case_id`` / ``"false"``) back to the backend default.
+        const edge: Edge = {
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          ...(keepHandle ? { sourceHandle: e.sourceHandle } : {}),
+        };
+        // Only condition edges are routed by handle, so only they can be
+        // "unbound". Parallel/regular edges keep their plain look.
+        const sourceNode = workflow.definition.nodes.find(
+          (n: any) => n.id === e.source
+        );
+        return sourceNode?.type === "condition" && handleIds
+          ? markUnboundConditionEdge(edge, handleIds)
+          : edge;
+      });
       setNodes(loadedNodes);
       setEdges(loadedEdges);
     }
@@ -460,6 +546,12 @@ function WorkflowDesignerPageContent() {
             source: e.source,
             target: e.target,
             condition: (e as any).condition,
+            // React Flow reports ``sourceHandle: null`` when a connection
+            // starts somewhere without a handle id (e.g. the ``output``
+            // node has no source handle at all). The API field is ``str``,
+            // so sending null would 422; omit the key instead and let the
+            // backend fall back to "default".
+            ...(e.sourceHandle ? { sourceHandle: e.sourceHandle } : {}),
           })),
         },
       };

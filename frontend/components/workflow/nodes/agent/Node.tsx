@@ -13,7 +13,7 @@ export function AgentNode({ data }: { data: any }) {
       <Handle type="target" position={Position.Top} />
       <div style={{ fontWeight: "bold" }}>🤖 Agent</div>
       <div style={{ fontSize: 12, color: "#666" }}>{data.label}</div>
-      <Handle type="source" position={Position.Bottom} />
+      <Handle type="source" id="default" position={Position.Bottom} />
     </Card>
   );
 }

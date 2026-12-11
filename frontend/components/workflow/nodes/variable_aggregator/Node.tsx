@@ -12,7 +12,7 @@ export function VariableAggregatorNode({ data, selected }: any) {
     >
       <Handle type="target" position={Position.Left} />
       <div style={{ fontSize: 12, color: "#595959" }}>aggregation: {agg}</div>
-      <Handle type="source" position={Position.Right} />
+      <Handle type="source" id="default" position={Position.Right} />
     </Card>
   );
 }

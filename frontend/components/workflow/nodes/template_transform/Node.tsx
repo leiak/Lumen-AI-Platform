@@ -26,7 +26,7 @@ export function TemplateTransformNode({ data, selected }: any) {
       >
         {tpl.split("\n")[0] || "(空模板)"}
       </div>
-      <Handle type="source" position={Position.Right} />
+      <Handle type="source" id="default" position={Position.Right} />
     </Card>
   );
 }
