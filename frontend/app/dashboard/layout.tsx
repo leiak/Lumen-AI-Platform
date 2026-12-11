@@ -226,7 +226,9 @@ export default function DashboardLayout({
   useEffect(() => {
     const token = localStorage.getItem("access_token");
     if (!token) return;
-    fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/v1/auth/me`, {
+    // NEXT_PUBLIC_API_URL 已经含 /api/v1 前缀, 这里不能再拼一次 ——
+    // 拼了会变成 /api/v1/api/v1/auth/me 直接 404, 顶栏永远拿不到真实用户名。
+    fetch(`${process.env.NEXT_PUBLIC_API_URL}/auth/me`, {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((r) => r.json())
