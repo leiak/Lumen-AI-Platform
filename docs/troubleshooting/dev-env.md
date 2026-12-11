@@ -49,7 +49,7 @@
 **修法**:用 PowerShell `Start-Process` 强制重定向:
 
 ```bash
-powershell -NoProfile -Command "Start-Process -FilePath 'D:\Anaconda3\python.exe' -ArgumentList '-u','-m','uvicorn','lumen_main:app','--host','0.0.0.0','--port','11335' -RedirectStandardOutput 'D:\work-ai\0401-lingclaw-to-langchain-demo\.run-logs\uvicorn.log' -RedirectStandardError 'D:\work-ai\0401-lingclaw-to-langchain-demo\.run-logs\uvicorn.err' -WorkingDirectory 'D:\work-ai\0401-lingclaw-to-langchain-demo\backend' -PassThru | Select-Object Id"
+powershell -NoProfile -Command "Start-Process -FilePath 'D:\Anaconda3\python.exe' -ArgumentList '-u','-m','uvicorn','lumen_main:app','--host','0.0.0.0','--port','11335' -RedirectStandardOutput 'D:\work-ai\0401-lumen-ai-platform\.run-logs\uvicorn.log' -RedirectStandardError 'D:\work-ai\0401-lumen-ai-platform\.run-logs\uvicorn.err' -WorkingDirectory 'D:\work-ai\0401-lumen-ai-platform\backend' -PassThru | Select-Object Id"
 ```
 
 ### 1.3 某个 endpoint 405 Method Not Allowed
