@@ -264,6 +264,24 @@ def test_reload_replays_only_scheduled_items(db):
     assert cs.job_id(scheduled.id) in second.jobs
 
 
+def test_reload_replays_expired_schedule_immediately(db):
+    """已过期的排期在重启重放时必须立刻补跑, 不能被静默跳过。
+
+    进程停机期间到点的内容, 重启后若不补跑就永远发不出去。
+    """
+    fake = _FakeScheduler()
+    expired = _make_item(db, scheduled_at=datetime.now() - timedelta(hours=2))
+
+    count = cs.reload_content_publish_jobs(db, scheduler=fake)
+
+    assert count >= 1
+    job = fake.jobs[cs.job_id(expired.id)]
+    run_date = job["trigger"].run_date.replace(tzinfo=None)
+    now = datetime.now()
+    # 过期排期被挂到"当前 + 容差", 即立刻补跑
+    assert now <= run_date <= now + timedelta(seconds=5)
+
+
 def test_workflow_reload_schedules_also_replays_content_jobs(db, monkeypatch):
     """reload_schedules() 除了工作流计划, 也要重放 ContentItem 排期。"""
     import lumen_services.workflow_scheduler as ws

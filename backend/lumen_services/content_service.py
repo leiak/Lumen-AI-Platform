@@ -33,8 +33,10 @@ logger = logging.getLogger(__name__)
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "draft": {"generating", "review"},
     "generating": {"draft", "review", "failed"},
-    # review → scheduled 只能走 review()(审批通过), 不允许普通 transition 绕过审批。
-    "review": {"draft", "scheduled", "failed"},
+    # review → scheduled 只能走 review()(审批通过): transition 里不放
+    # "scheduled", 走普通 transition 会既不留审批痕迹、也不注册发布作业,
+    # 内容会永久卡在 scheduled。审批通道用 transition(via_review=True)。
+    "review": {"draft", "failed"},
     # scheduled → review 表示"撤回重审"; → draft 表示"撤销排期重新编辑"。
     "scheduled": {"draft", "review", "publishing", "failed"},
     "publishing": {"published", "failed"},
@@ -126,7 +128,11 @@ def create_item(
         wx_account_id=payload.wx_account_id,
         wx_draft_id=payload.wx_draft_id,
         workflow_run_id=payload.workflow_run_id,
-        scheduled_at=payload.scheduled_at,
+        # 时区归一必须和 update_item / review 走同一条路: 前端
+        # ``new Date().toISOString()`` 送来的永远是 UTC(z-aware), pymysql
+        # 写 DATETIME 时会静默丢掉 tzinfo —— 不归一就会把 UTC 墙钟时间
+        # 当本地时间存, 排期提前 8 小时触发。
+        scheduled_at=_naive(payload.scheduled_at),
         status="draft",
         review_history=[],
     )
@@ -152,8 +158,13 @@ def list_items(
     if content_type:
         query = query.filter(ContentItem.content_type == content_type)
     if q:
-        like = f"%{q}%"
-        query = query.filter(ContentItem.title.like(like) | ContentItem.topic.like(like))
+        # 转义 LIKE 通配符: 用户搜 "100%" 不应该匹配全部行。
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = f"%{escaped}%"
+        query = query.filter(
+            ContentItem.title.like(like, escape="\\")
+            | ContentItem.topic.like(like, escape="\\")
+        )
     total = query.count()
     rows = (
         query.order_by(ContentItem.updated_at.desc(), ContentItem.id.desc())
@@ -177,16 +188,25 @@ def update_item(
                 f"状态 {item.status} 不允许修改排期, 请先撤回审核/排期"
             )
         fields["scheduled_at"] = _naive(fields["scheduled_at"])
-        if (
-            item.status == "scheduled"
-            and fields["scheduled_at"] is not None
-            and fields["scheduled_at"] <= _now()
-        ):
-            raise ContentError("排期时间必须晚于当前时间")
+        if item.status == "scheduled":
+            # 已排期的内容不允许清空排期: scheduled_at=NULL 的行既不会被
+            # 调度器捞到(reload 只挑 scheduled_at 非空), 也没有作业在跑,
+            # 任何路径都无法发布, 会永久卡死。撤排期请走 transition 回 draft。
+            if fields["scheduled_at"] is None:
+                raise ContentError(
+                    "已排期的内容不能清空排期时间, 请先撤回到草稿状态再改"
+                )
+            if fields["scheduled_at"] <= _now():
+                raise ContentError("排期时间必须晚于当前时间")
 
     body_keys = {"title", "topic", "body_markdown"} & fields.keys()
     if body_keys and item.status not in EDITABLE_BODY_STATUSES:
         raise ContentError(f"状态 {item.status} 不允许修改内容正文")
+
+    # title 在库里是 NOT NULL, 显式传 null 会让 commit 抛 IntegrityError
+    # (HTTP 500)。这里归一成空字符串 —— "清空标题" 的业务语义。
+    if "title" in fields and fields["title"] is None:
+        fields["title"] = ""
 
     for key, value in fields.items():
         setattr(item, key, value)
@@ -206,11 +226,18 @@ def transition(
     *,
     error_message: Optional[str] = None,
     from_status: Optional[str] = None,
+    via_review: bool = False,
 ) -> ContentItem:
-    """状态迁移。``from_status`` 供内部调用(审批)传入迁移前的状态。"""
+    """状态迁移。``from_status`` 供内部调用(审批)传入迁移前的状态。
+
+    ``via_review=True`` 是审批通道的专用开关: 只有 ``review()`` 内部调用
+    才允许 ``review → scheduled``, 普通 transition 走不了这条路 —— 这条路
+    必须同时写审批留痕并注册发布作业, 缺一不可。
+    """
     current = from_status or item.status
-    if not can_transition(current, to_status):
-        raise InvalidTransition(f"不允许从 {current} 迁移到 {to_status}")
+    if not (via_review and current == "review" and to_status == "scheduled"):
+        if not can_transition(current, to_status):
+            raise InvalidTransition(f"不允许从 {current} 迁移到 {to_status}")
 
     if to_status == "failed" and not (error_message or "").strip():
         raise ContentError("迁移到 failed 必须提供 error_message")
@@ -291,6 +318,8 @@ def review(
         item,
         target,
         from_status="review",
+        # approve 时目标状态是 scheduled —— 审批通道专用, 走 via_review。
+        via_review=True,
     )
     if target == "scheduled":
         # 审批通过即排期: 到点由 content_scheduler 推进 publishing。

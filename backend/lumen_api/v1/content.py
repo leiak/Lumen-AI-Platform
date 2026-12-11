@@ -39,6 +39,11 @@ router = APIRouter(prefix="/content-items", tags=["content-items"])
 # 否则任何同租户用户都能 POST {"to_status": "scheduled"} 绕过审批。
 _PRIVILEGED_TRANSITIONS = {"scheduled", "publishing", "published"}
 
+# 权限不能只看"目标状态", 还得看"源状态": 已经审批排期(scheduled)和
+# 正在发布(publishing)的内容, 普通编辑原本可以撤回审批 / 掐断发布 ——
+# 目标状态虽然被挡住, 但"撤销已审批的排期"同样是改审批结论。
+_ADMIN_ONLY_SOURCE_STATUSES = {"scheduled", "publishing"}
+
 
 def _item_or_404(db: Session, item_id: int, tenant_id: int):
     item = content_service.get_item(db, item_id, tenant_id)
@@ -130,7 +135,11 @@ def transition_content_item(
     db: Session = Depends(get_db),
 ):
     item = _item_or_404(db, item_id, current_user.tenant_id)
-    if payload.to_status in _PRIVILEGED_TRANSITIONS or item.status == "review":
+    if (
+        payload.to_status in _PRIVILEGED_TRANSITIONS
+        or item.status in _ADMIN_ONLY_SOURCE_STATUSES
+        or item.status == "review"
+    ):
         require_admin(current_user)
     try:
         item = content_service.transition(

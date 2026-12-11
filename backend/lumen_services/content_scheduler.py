@@ -155,7 +155,16 @@ async def run_content_publish_job(content_id: int) -> None:
             result, error = "failed", str(exc)
 
         if result == "published":
-            content_service.transition(db, item, "published", from_status="publishing")
+            try:
+                content_service.transition(db, item, "published", from_status="publishing")
+            except Exception:  # noqa: BLE001
+                # 内容其实已经发出去了, 不能因为状态迁移失败就把它留在
+                # publishing —— reload 只捞 scheduled, 卡在 publishing 的内容
+                # 永远没人管。这里直接兜底写终态。
+                log.exception("content publish %s: transition to published failed", content_id)
+                item.status = "published"
+                item.published_at = item.published_at or datetime.now()
+                db.commit()
             log.info("content publish %s: published", content_id)
         else:
             content_service.transition(
