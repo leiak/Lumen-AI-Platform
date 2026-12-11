@@ -66,7 +66,6 @@ from typing import Optional
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
-    CollectorRegistry,
     Counter,
     Gauge,
     Histogram,
@@ -129,7 +128,7 @@ lumen_llm_ttfb_seconds = Histogram(
 lumen_llm_tokens_total = Counter(
     "lumen_llm_tokens_total",
     "Total LLM tokens consumed.",
-    ["model", "type"],  # type: prompt / completion
+    ["model", "type"],  # type 取值:prompt / completion
 )
 
 lumen_embedding_calls_total = Counter(
