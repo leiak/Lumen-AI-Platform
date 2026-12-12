@@ -16,6 +16,7 @@ from lumen_core.llm_call_context import (
     set_call_context,
     reset_call_context,
 )
+from lumen_core.genai_semconv import provider_name as _genai_provider
 from lumen_core.model_providers import get_openai_compatible_providers
 from lumen_core.database import SessionLocal
 from lumen_core.httpx_bypass import bypass_proxy_client_kwargs
@@ -169,6 +170,7 @@ class LoggingChatModel:
             model=self._model_name,
             call_kind="invoke",
             messages_count=len(normalized),
+            provider=_genai_provider(self._model_type),
         )
         try:
             if ctx is None:
@@ -232,6 +234,7 @@ class LoggingChatModel:
             model=self._model_name,
             call_kind="ainvoke",
             messages_count=len(normalized),
+            provider=_genai_provider(self._model_type),
         )
         try:
             if ctx is None:
@@ -303,6 +306,7 @@ class LoggingChatModel:
             model=self._model_name,
             call_kind="astream",
             messages_count=len(normalized),
+            provider=_genai_provider(self._model_type),
         )
         if ctx is None:
             # 无 ctx 透明路径 — 仍然起 span 写 metrics,但不写 DB row。
@@ -426,6 +430,7 @@ class LoggingChatModel:
             model=self._model_name,
             call_kind="stream",
             messages_count=len(normalized),
+            provider=_genai_provider(self._model_type),
         )
         if ctx is None:
             _ttfb_first: Optional[float] = None

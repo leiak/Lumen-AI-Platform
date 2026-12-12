@@ -280,6 +280,22 @@ async def chat_stream(
                     int(request.agent_id) if request.agent_id else -1
                 ),
                 "chat.status": "running",
+                # --- gen_ai.* 语义约定(P0-1,2026-12-12) ---
+                # /chat/stream 是一次完整的 agent 回合。
+                # 注意:项目自己的 chat.* attribute 用 -1 表示"没有",
+                # gen_ai.* 是开放属性,后端按存在性过滤,所以这里只在
+                # 真的有值时才写,不写 -1 这种假值。
+                "gen_ai.operation.name": "invoke_agent",
+                **(
+                    {"gen_ai.conversation.id": str(int(request.conversation_id))}
+                    if request.conversation_id
+                    else {}
+                ),
+                **(
+                    {"gen_ai.agent.id": str(int(request.agent_id))}
+                    if request.agent_id
+                    else {}
+                ),
             },
         )
         # 把 OTel trace_id 同步到 contextvar,让老 LLMCallLog.trace_id

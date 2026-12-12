@@ -9,9 +9,39 @@ from langchain_ollama import ChatOllama
 from lumen_core.config import settings
 from lumen_core.llm_call_context import LLMCallContext, set_call_context, reset_call_context
 from lumen_core.tracing_decorator import traced_span
+from lumen_core.genai_semconv import (
+    GEN_AI_OPERATION_NAME,
+    OP_CHAT,
+    OP_EXECUTE_TOOL,
+    OP_INVOKE_AGENT,
+    apply_attrs,
+    build_agent_attrs,
+    build_tool_attrs,
+    content_opt_in,
+)
 from lumen_services.model_loader import create_chat_model
 
 logger = logging.getLogger(__name__)
+
+
+def _context_genai_attrs() -> dict:
+    """从当前 LLMCallContext 抽 agent / conversation 的 gen_ai attribute。
+
+    没有活跃 context 时返回空 dict —— 不写 ``gen_ai.agent.id = "None"``
+    这种假值,后端按 attribute 存在性做过滤时才不会把噪声当成数据。
+    """
+    try:
+        from lumen_core.llm_call_context import get_call_context
+
+        ctx = get_call_context()
+    except Exception:  # noqa: BLE001
+        return {}
+    if ctx is None:
+        return {}
+    return build_agent_attrs(
+        agent_id=ctx.agent_id,
+        conversation_id=ctx.conversation_id,
+    )
 
 
 def _observe_llm_ttfb(model_name: str, t0: float) -> None:
@@ -53,6 +83,94 @@ class ChatService:
             timeout=timeout,
         )
 
+    def _execute_tool_call(
+        self,
+        *,
+        tool: Any,
+        tool_name: Optional[str],
+        tool_args: Dict[str, Any],
+        tool_call_id: Optional[str],
+        index: int = 0,
+    ) -> tuple[str, Dict[str, Any]]:
+        """执行一次工具调用,包一层 ``execute_tool`` OTel 子 span。
+
+        P0-1(2026-12-12):每次工具执行开一个 span,带 ``gen_ai.tool.name`` /
+        ``gen_ai.tool.call.id`` / ``gen_ai.operation.name=execute_tool``。
+        这样一次 agent 回合在 trace UI 里是"1 个 invoke_agent + N 个
+        execute_tool",而不是一坨看不出结构的 span 瀑布。
+
+        工具入参 / 出参**默认不写进 span**(PII + 注入内容)。开了
+        ``GEN_AI_CONTENT_OPT_IN=1`` 才写。
+
+        Args:
+            tool: LangChain BaseTool 实例;None 表示模型报了个不存在的工具。
+            tool_name: 工具名。
+            tool_args: 模型给的参数 dict。
+            tool_call_id: 模型给的调用 id。
+            index: 本次回合内的第几次工具调用(从 0 开始)。
+
+        Returns:
+            ``(结果文本, step dict)``。结果文本是要塞回对话的
+            ToolMessage 内容;step dict 描述这一步(给前端 / 落库用)。
+        """
+        from opentelemetry import trace as _otel_trace
+
+        tracer = _otel_trace.get_tracer("lumen.manual")
+        span = tracer.start_span(
+            f"execute_tool {tool_name}",
+            attributes={
+                GEN_AI_OPERATION_NAME: OP_EXECUTE_TOOL,
+                **build_tool_attrs(
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                ),
+            },
+        )
+        t0 = time.monotonic()
+        error: Optional[str] = None
+        result: Any = None
+        try:
+            with _otel_trace.use_span(span, end_on_exit=False):
+                if tool is None:
+                    error = "tool_not_found"
+                    result = f"Tool {tool_name} not found"
+                else:
+                    try:
+                        result = tool.run(tool_args)
+                    except Exception as e:  # noqa: BLE001
+                        # 工具抛错不炸 agent 循环 —— 错误文本回给模型让它自己纠正
+                        error = f"{type(e).__name__}: {e}"
+                        result = f"Tool error: {e}"
+
+                duration_ms = int((time.monotonic() - t0) * 1000)
+                try:
+                    span.set_attribute("tool.duration_ms", duration_ms)
+                    span.set_attribute("tool.ok", error is None)
+                    if error:
+                        span.set_attribute("tool.error_type", error.split(":", 1)[0])
+                    if content_opt_in():
+                        span.set_attribute("tool.arguments", repr(tool_args)[:2000])
+                        span.set_attribute("tool.result", repr(result)[:2000])
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            try:
+                span.end()
+            except Exception:  # noqa: BLE001
+                pass
+
+        step: Dict[str, Any] = {
+            "index": index,
+            "name": tool_name,
+            "call_id": tool_call_id,
+            "args": tool_args if isinstance(tool_args, dict) else {},
+            "ok": error is None,
+            "error": error,
+            "duration_ms": int((time.monotonic() - t0) * 1000),
+            "result_preview": str(result)[:200],
+        }
+        return str(result), step
+
     @traced_span(
         "chat.stream",
         attributes_fn=lambda self, messages, tools=None, **_: {
@@ -69,6 +187,7 @@ class ChatService:
         self,
         messages: List[Any],
         tools: Optional[List[Any]] = None,
+        on_tool_step: Optional[Any] = None,
     ) -> AsyncGenerator[str, None]:
         """Stream LLM tokens for a fully-constructed messages list.
 
@@ -85,12 +204,23 @@ class ChatService:
         When `tools` is None (no tool calling needed), falls back to the
         original `astream` token-streaming path for backward compat.
 
+        Args:
+            messages: 已装配好的消息列表。
+            tools: LangChain BaseTool 列表;None 表示不需要工具调用。
+            on_tool_step: 可选回调,每次工具执行完被调用一次,参数是
+                一个 step dict(见 ``_execute_tool_call``)。/chat/stream
+                用它把工具步骤推给前端(agent 透明度),None 时纯忽略。
+
         Phase 1 Group B 4.4 Day 3 (2026-09-05): wrapped in ``chat.stream``
         OTel span via ``@traced_span`` decorator. First chunk / first
         response triggers a ``ttfb`` span event with ``llm.ttfb_ms`` —
         same metric that flows to ``lumen_llm_ttfb_seconds`` Prometheus
         histogram (Phase 0 Unit 5 B2b 4.6). Span is async-generator aware
         (kept active across yield via ``use_span(end_on_exit=False)``).
+
+        P0-1 (2026-12-12): span 上叠加 ``gen_ai.*`` 语义约定;带工具时
+        本 span 是"一次 agent 回合"(``invoke_agent``),纯对话是 ``chat``。
+        工具执行各自开一个 ``execute_tool`` 子 span。
         """
         # Phase 1 Group B 4.4 Day 3 (2026-09-05): span + t0 for ttfb event
         from opentelemetry import trace as _otel_trace
@@ -100,6 +230,13 @@ class ChatService:
         _ttfb_recorded = False
         _chunk_count = 0
 
+        # --- gen_ai.* 语义约定 ---
+        # 带工具 = 一次完整 agent 回合(含工具循环);不带工具 = 纯 chat。
+        apply_attrs(_span, {
+            GEN_AI_OPERATION_NAME: OP_INVOKE_AGENT if tools else OP_CHAT,
+            **_context_genai_attrs(),
+        })
+
         # M16 tool calling path: only when tools are provided
         if tools:
             chat_model = self.chat_model.bind_tools(tools)
@@ -108,6 +245,7 @@ class ChatService:
                 current_messages = list(messages)
                 from langchain_core.messages import ToolMessage
                 response = None
+                tool_step_index = 0
                 for _ in range(max_tool_rounds + 1):
                     response = chat_model.invoke(current_messages)
 
@@ -133,13 +271,23 @@ class ChatService:
                         tool_args = tool_call.get("args") if isinstance(tool_call, dict) else getattr(tool_call, "args", {}) or {}
                         tool_id = tool_call.get("id") if isinstance(tool_call, dict) else getattr(tool_call, "id", None)
                         tool = next((t for t in tools if t.name == tool_name), None) if tools else None
-                        if tool is None:
-                            tool_result = f"Tool {tool_name} not found"
-                        else:
+                        tool_result, step = self._execute_tool_call(
+                            tool=tool,
+                            tool_name=tool_name,
+                            tool_args=tool_args,
+                            tool_call_id=tool_id,
+                            index=tool_step_index,
+                        )
+                        tool_step_index += 1
+                        if on_tool_step is not None:
                             try:
-                                tool_result = tool.run(tool_args)
-                            except Exception as e:
-                                tool_result = f"Tool error: {e}"
+                                on_tool_step(step)
+                            except Exception:  # noqa: BLE001
+                                # 前端推送失败不该打断 agent 循环
+                                logger.warning(
+                                    "on_tool_step callback failed; ignored",
+                                    exc_info=True,
+                                )
                         current_messages.append(ToolMessage(
                             content=str(tool_result),
                             tool_call_id=tool_id or "",

@@ -48,6 +48,15 @@ import logging
 import time
 from typing import Any, Optional, Tuple
 
+from lumen_core.genai_semconv import (
+    GEN_AI_OPERATION_NAME,
+    OP_CHAT,
+    apply_attrs,
+    build_agent_attrs,
+    build_model_attrs,
+    build_usage_attrs,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -61,6 +70,7 @@ def _start_chat_span(
     model: Optional[str],
     call_kind: str,
     messages_count: Optional[int],
+    provider: Optional[str] = None,
 ) -> Tuple[Any, float]:
     """起 ``llm.chat`` span + contextvar bridge + 写静态 attribute。
 
@@ -68,6 +78,7 @@ def _start_chat_span(
         model: 模型名,会写到 ``llm.model`` attribute。None 时跳过。
         call_kind: ``"invoke"`` / ``"ainvoke"`` / ``"astream"`` / ``"stream"``。
         messages_count: messages 列表长度,写到 ``llm.messages_count``。
+        provider: semconv 的 provider.name(由 ``model_type`` 映射而来)。
 
     Returns:
         ``(span, t0)`` tuple。``t0`` 是 ``time.monotonic()`` 起点,用于
@@ -81,9 +92,54 @@ def _start_chat_span(
     if messages_count is not None:
         attrs["llm.messages_count"] = int(messages_count)
 
+    # --- gen_ai.* 语义约定 ---
+    # 项目自己的 llm.* attribute 保留(既有看板 / 测试在用),gen_ai.* 是
+    # 叠加的一层,让 Langfuse / Phoenix / Opik 之类后端零适配读懂。
+    attrs[GEN_AI_OPERATION_NAME] = OP_CHAT
+    attrs.update(build_model_attrs(provider=provider, request_model=model))
+    # agent / conversation 定位:从当前 LLMCallContext 读,拿不到就不写。
+    attrs.update(_context_agent_attrs())
+
     span = _start_span("llm.chat", attrs)
     _set_contextvar_from_span(span)
     return span, time.monotonic()
+
+
+def _context_agent_attrs() -> dict:
+    """从当前 LLMCallContext 抽 agent / conversation 定位 attribute。
+
+    没有活跃 context(比如后台任务直接调模型)时返回空 dict —— 不写
+    ``gen_ai.agent.id = "None"`` 这种假值。
+    """
+    try:
+        from lumen_core.llm_call_context import get_call_context
+
+        ctx = get_call_context()
+    except Exception:  # noqa: BLE001
+        return {}
+    if ctx is None:
+        return {}
+    return build_agent_attrs(
+        agent_id=ctx.agent_id,
+        conversation_id=ctx.conversation_id,
+    )
+
+
+def _response_model_name(response: Any) -> Optional[str]:
+    """从 response 里抽"实际服务的模型名"。
+
+    Ollama / OpenAI 都会在 ``response_metadata`` 里回一个 model 字段。
+    拿不到就返回 None —— 宁可少写一个 attribute,也不要写错的。
+    """
+    try:
+        meta = getattr(response, "response_metadata", None) or {}
+        for key in ("model_name", "model"):
+            val = meta.get(key)
+            if val:
+                return str(val)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 def _finish_chat_span(
@@ -133,8 +189,17 @@ def _finish_chat_span(
                         span.set_attribute(f"llm.tokens.{k}", int(v) if v is not None else 0)
                     if "total_tokens" in usage:
                         span.set_attribute("llm.tokens", int(usage["total_tokens"]))
+                    # gen_ai.usage.* —— semconv 用 input/output 命名
+                    apply_attrs(span, build_usage_attrs(usage))
             except Exception:  # noqa: BLE001
                 logger.debug("llm_tracing: extract_usage failed; tokens skipped", exc_info=True)
+            # gen_ai.response.model —— provider 回的实际模型名
+            resp_model = _response_model_name(response)
+            if resp_model:
+                try:
+                    span.set_attribute("gen_ai.response.model", resp_model)
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception:  # noqa: BLE001
         logger.debug("llm_tracing: set_attribute failed; ignored", exc_info=True)
 
@@ -163,10 +228,17 @@ def record_chat_span(
     model: Optional[str],
     call_kind: str,
     messages_count: Optional[int] = None,
+    provider: Optional[str] = None,
 ) -> Tuple[Any, float]:
     """起一个 ``llm.chat`` span,让 caller 在 yield 中途写 attribute。
 
     必须配对 ``finish_chat_span`` 用(caller 决定何时 end)。
+
+    Args:
+        model: 模型名(写到 ``llm.model`` + ``gen_ai.request.model``)。
+        call_kind: ``"invoke"`` / ``"ainvoke"`` / ``"astream"`` / ``"stream"``。
+        messages_count: messages 列表长度。
+        provider: semconv provider.name(由 model_type 映射)。
 
     Returns:
         ``(span, t0)`` tuple。
@@ -175,6 +247,7 @@ def record_chat_span(
         model=model,
         call_kind=call_kind,
         messages_count=messages_count,
+        provider=provider,
     )
 
 
