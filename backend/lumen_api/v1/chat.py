@@ -7,6 +7,10 @@ import logging
 from dataclasses import asdict
 from datetime import datetime
 
+# P0-2(2026-12-12):单智能体回合的运行 / 步骤落库
+from lumen_services.agent_trace import AgentTraceWriter
+from lumen_models.agent_run import AgentRunState
+
 logger = logging.getLogger(__name__)
 from typing import List, Optional
 
@@ -319,6 +323,9 @@ async def chat_stream(
         import time as _time
         _endpoint_t0 = _time.monotonic()
         _endpoint_status = "completed"
+        # P0-2(2026-12-12):本回合的落库器。建在 feature 预处理之后
+        # (那时才知道挂了哪些工具),收尾在 finally 里。
+        agent_writer: Optional[AgentTraceWriter] = None
 
         try:
             service = ChatService()
@@ -403,6 +410,10 @@ async def chat_stream(
                         api_key=default_cfg.api_key,
                         temperature=default_cfg.temperature or 0.7,
                     )
+                    # P0-2:本地变量也要跟着更新 —— agent_runs 记录的是
+                    # "这一回合实际用的模型",不能还是那个写死的默认值。
+                    model_type = default_cfg.model_type or model_type
+                    model_name = default_cfg.model_name or model_name
 
             try:
                 # Get or create conversation
@@ -482,10 +493,29 @@ async def chat_stream(
             # Stream response
             full_response = ""
             try:
+                # P0-2(2026-12-12):落库这一回合的运行记录 + 步骤明细。
+                # run_id 用 trace_id —— 和 llm_call_logs.trace_id 同源,
+                # 后面按 trace 就能把"模型调用"和"agent 步骤"join 起来。
+                # 写失败只告警(AgentTraceWriter 内部兜底),观测数据不阻塞聊天。
+                agent_writer = AgentTraceWriter(
+                    run_id=trace_id,
+                    tenant_id=current_user.tenant_id,
+                    user_id=current_user.id,
+                    conversation_id=conv_id,
+                    agent_id=request.agent_id,
+                    message_id=getattr(user_msg, "id", None),
+                    trigger="chat",
+                    model_name=model_name,
+                    model_type=model_type,
+                    tool_count=len(ctx.tools or []),
+                )
+                agent_writer.start()
                 # M16: pass tools from PreparedContext to chat_service for
                 # function calling (script / http skills).
                 async for chunk in service.stream_chat_messages(
                     ctx.messages, tools=ctx.tools,
+                    on_llm_step=agent_writer.record_llm_step,
+                    on_tool_step=agent_writer.record_tool_step,
                 ):
                     full_response += chunk
                     yield f"data: {json.dumps({'content': chunk, 'done': False})}\n\n"
@@ -549,6 +579,19 @@ async def chat_stream(
             done_event = _build_done_event(assistant_meta, conv_id)
             yield f"data: {json.dumps(done_event, ensure_ascii=False)}\n\n"
         finally:
+            # P0-2(2026-12-12):收尾 —— 把状态 / 计数 / 用量写回 agent_runs。
+            if agent_writer is not None:
+                try:
+                    agent_writer.finish(
+                        status=(
+                            AgentRunState.SUCCESS
+                            if _endpoint_status == "completed"
+                            else AgentRunState.ERROR
+                        ),
+                        duration_ms=int((_time.monotonic() - _endpoint_t0) * 1000),
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug("agent_runs 收尾失败; ignored", exc_info=True)
             reset_call_context(ctx_token)
             reset_embedding_context(emb_ctx_token)
             # Phase 1 Group B 4.4 Day 3 (2026-09-05): chat.endpoint root span 收尾

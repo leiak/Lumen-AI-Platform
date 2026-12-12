@@ -39,6 +39,35 @@ DEFAULT_DAYS_SOFT = 90
 DEFAULT_DAYS_HARD = 180
 DEFAULT_BATCH_SIZE = 1000
 
+# 每张表可以有自己的保留窗口(天),覆盖 ``archive_old_logs`` 的入参。
+#
+# P0-2 决策(2026-12-12):agent 运行 / 步骤明细**保留完整 30 天**,
+# 超过 30 天先归档(archived_at),90 天后硬删。日志类表(llm_call_logs /
+# embedding_call_logs)继续用默认的 90 / 180 天 —— 那两张表存的是完整
+# prompt / response,合规上要留更久;agent_steps 只存摘要,不需要那么久。
+_TABLE_WINDOWS: Dict[str, tuple] = {
+    "agent_runs": (30, 90),
+    "agent_steps": (30, 90),
+}
+
+# 参与清扫的表 + 结果 dict 里的 key 后缀
+_SWEEP_TABLES = [
+    ("llm_call_logs", "llm"),
+    ("embedding_call_logs", "emb"),
+    ("agent_runs", "agent_runs"),
+    ("agent_steps", "agent_steps"),
+]
+
+
+def _window_for(
+    table: str, days_soft: int, days_hard: int
+) -> tuple:
+    """返回这张表的 (soft_days, hard_days) —— 有覆盖就用自己的,没有用入参。"""
+    override = _TABLE_WINDOWS.get(table)
+    if override:
+        return override
+    return days_soft, days_hard
+
 
 def _soft_delete_batch(
     conn, table: str, cutoff: datetime, batch_size: int
@@ -117,8 +146,8 @@ def archive_old_logs(
     days_hard: int = DEFAULT_DAYS_HARD,
     batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> Dict[str, int]:
-    """Run the retention sweep across ``llm_call_logs`` and
-    ``embedding_call_logs``.
+    """Run the retention sweep across ``llm_call_logs``,
+    ``embedding_call_logs``, ``agent_runs`` and ``agent_steps``.
 
     Returns counts in a dict::
 
@@ -127,7 +156,15 @@ def archive_old_logs(
           "hard_deleted_llm": N,
           "soft_deleted_emb": N,
           "hard_deleted_emb": N,
+          "soft_deleted_agent_runs": N,
+          "hard_deleted_agent_runs": N,
+          "soft_deleted_agent_steps": N,
+          "hard_deleted_agent_steps": N,
         }
+
+    ``days_soft`` / ``days_hard`` 是**日志类表**的默认窗口;
+    ``agent_runs`` / ``agent_steps`` 用自己的窗口(30 / 90 天,
+    见 ``_TABLE_WINDOWS``)。
 
     Failures on one table do NOT abort the other; we log and continue.
     """
@@ -141,20 +178,18 @@ def archive_old_logs(
         )
 
     now = datetime.utcnow()
-    soft_cutoff = now - timedelta(days=days_soft)
-    hard_cutoff = now - timedelta(days=days_hard)
 
-    result = {
-        "soft_deleted_llm": 0,
-        "hard_deleted_llm": 0,
-        "soft_deleted_emb": 0,
-        "hard_deleted_emb": 0,
-    }
+    result: Dict[str, int] = {}
+    for _table, suffix in _SWEEP_TABLES:
+        result[f"soft_deleted_{suffix}"] = 0
+        result[f"hard_deleted_{suffix}"] = 0
 
-    for table, soft_key, hard_key in [
-        ("llm_call_logs", "soft_deleted_llm", "hard_deleted_llm"),
-        ("embedding_call_logs", "soft_deleted_emb", "hard_deleted_emb"),
-    ]:
+    for table, suffix in _SWEEP_TABLES:
+        soft_days, hard_days = _window_for(table, days_soft, days_hard)
+        soft_cutoff = now - timedelta(days=soft_days)
+        hard_cutoff = now - timedelta(days=hard_days)
+        soft_key = f"soft_deleted_{suffix}"
+        hard_key = f"hard_deleted_{suffix}"
         # Hard delete first — those rows would also match the soft
         # cutoff but should just be removed, not flagged.
         try:
@@ -185,28 +220,32 @@ def dry_run_count(
     if days_soft <= 0 or days_hard <= 0 or days_hard <= days_soft:
         raise ValueError("invalid days_soft/days_hard")
     now = datetime.utcnow()
-    soft_cutoff = now - timedelta(days=days_soft)
-    hard_cutoff = now - timedelta(days=days_hard)
 
     result = {
         "would_soft_delete_llm": 0,
         "would_hard_delete_llm": 0,
         "would_soft_delete_emb": 0,
         "would_hard_delete_emb": 0,
+        "would_soft_delete_agent_runs": 0,
+        "would_hard_delete_agent_runs": 0,
+        "would_soft_delete_agent_steps": 0,
+        "would_hard_delete_agent_steps": 0,
     }
-    for table, soft_key, hard_key in [
-        ("llm_call_logs", "would_soft_delete_llm", "would_hard_delete_llm"),
-        ("embedding_call_logs", "would_soft_delete_emb", "would_hard_delete_emb"),
-    ]:
+    for table, suffix in _SWEEP_TABLES:
+        soft_days, hard_days = _window_for(table, days_soft, days_hard)
+        table_soft_cutoff = now - timedelta(days=soft_days)
+        table_hard_cutoff = now - timedelta(days=hard_days)
+        soft_key = f"would_soft_delete_{suffix}"
+        hard_key = f"would_hard_delete_{suffix}"
         try:
             with engine.connect() as conn:
                 soft_n = conn.execute(text(
                     f"SELECT COUNT(*) FROM {table} "
                     f"WHERE created_at < :cutoff AND archived_at IS NULL"
-                ), {"cutoff": soft_cutoff}).scalar() or 0
+                ), {"cutoff": table_soft_cutoff}).scalar() or 0
                 hard_n = conn.execute(text(
                     f"SELECT COUNT(*) FROM {table} WHERE created_at < :cutoff"
-                ), {"cutoff": hard_cutoff}).scalar() or 0
+                ), {"cutoff": table_hard_cutoff}).scalar() or 0
                 result[soft_key] = int(soft_n)
                 result[hard_key] = int(hard_n)
         except Exception:  # noqa: BLE001

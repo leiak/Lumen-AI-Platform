@@ -35,6 +35,34 @@ def auth_header(tmp_user):
     return {"Authorization": f"Bearer {token}"}
 
 
+@pytest.fixture(autouse=True)
+def _cleanup_agent_trace_rows():
+    """P0-2:/chat/stream 现在会写 ``agent_runs`` / ``agent_steps``。
+
+    测试跑完把这次新增的行删掉 —— 否则 dev DB 会被测试数据污染
+    (项目老问题,见 MEMORY.md "test fixture teardown pollution dev DB")。
+    """
+    from sqlalchemy import text
+    from lumen_core.database import SessionLocal, engine
+
+    db = SessionLocal()
+    try:
+        run_max = db.execute(
+            text("SELECT COALESCE(MAX(id), 0) FROM agent_runs")
+        ).scalar() or 0
+        step_max = db.execute(
+            text("SELECT COALESCE(MAX(id), 0) FROM agent_steps")
+        ).scalar() or 0
+    finally:
+        db.close()
+
+    yield
+
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM agent_steps WHERE id > :m"), {"m": step_max})
+        conn.execute(text("DELETE FROM agent_runs WHERE id > :m"), {"m": run_max})
+
+
 def test_list_conversations_returns_agent_name(client, auth_header, tmp_user):
     """list endpoint joins agents.name for each conv."""
     from lumen_core.database import SessionLocal
@@ -358,7 +386,9 @@ def test_stream_auto_resolves_agent_from_conversation(client, auth_header, tmp_u
     class FakeService:
         def set_model(self, **kwargs):
             captured.update(kwargs)
-        async def stream_chat_messages(self, messages):
+        # P0-2:endpoint 现在还会传 tools / on_llm_step / on_tool_step ——
+        # 用 **kwargs 兜住,别让这个 fake 变成"接口漂移"的报警器
+        async def stream_chat_messages(self, messages, **kwargs):
             for chunk in ["hello"]:
                 yield chunk
 

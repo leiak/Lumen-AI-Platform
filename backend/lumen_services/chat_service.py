@@ -83,6 +83,68 @@ class ChatService:
             timeout=timeout,
         )
 
+    def _emit_llm_step(
+        self,
+        on_llm_step: Optional[Any],
+        *,
+        index: int,
+        response: Any = None,
+        duration_ms: int = 0,
+        error: Optional[str] = None,
+        messages_count: int = 0,
+        content: Optional[str] = None,
+    ) -> None:
+        """把一次模型调用整理成 step dict 并交给 ``on_llm_step`` 回调。
+
+        P0-2(2026-12-12):和 ``on_tool_step`` 配对 —— agent 回合里
+        "模型调了几次、每次要调什么工具"是评测和复盘的基础数据。
+
+        回调本身抛错不影响 agent 循环(和 ``on_tool_step`` 同样的处理)。
+        """
+        if on_llm_step is None:
+            return
+        text = ""
+        tool_calls: List[Dict[str, Any]] = []
+        usage = None
+        if response is not None:
+            raw_content = getattr(response, "content", "") or ""
+            text = raw_content if isinstance(raw_content, str) else str(raw_content)
+            for tc in (getattr(response, "tool_calls", None) or []):
+                if isinstance(tc, dict):
+                    tool_calls.append({
+                        "name": tc.get("name"),
+                        "call_id": tc.get("id"),
+                    })
+                else:
+                    tool_calls.append({
+                        "name": getattr(tc, "name", None),
+                        "call_id": getattr(tc, "id", None),
+                    })
+            usage = getattr(response, "usage_metadata", None) or None
+        elif content is not None:
+            # 流式路径没有 response 对象 —— 用累积的正文兜底
+            text = content
+        step = {
+            "index": index,
+            "model": (
+                getattr(getattr(self, "chat_model", None), "model", None)
+                or getattr(getattr(self, "chat_model", None), "model_name", None)
+                or "unknown"
+            ),
+            "ok": error is None,
+            "error": error,
+            "duration_ms": duration_ms,
+            "messages_count": messages_count,
+            "content_chars": len(text),
+            "content_preview": text[:200],
+            "tool_calls": tool_calls,
+            "usage": usage,
+        }
+        try:
+            on_llm_step(step)
+        except Exception:  # noqa: BLE001
+            logger.warning("on_llm_step callback failed; ignored", exc_info=True)
+
     def _execute_tool_call(
         self,
         *,
@@ -188,6 +250,7 @@ class ChatService:
         messages: List[Any],
         tools: Optional[List[Any]] = None,
         on_tool_step: Optional[Any] = None,
+        on_llm_step: Optional[Any] = None,
     ) -> AsyncGenerator[str, None]:
         """Stream LLM tokens for a fully-constructed messages list.
 
@@ -210,6 +273,9 @@ class ChatService:
             on_tool_step: 可选回调,每次工具执行完被调用一次,参数是
                 一个 step dict(见 ``_execute_tool_call``)。/chat/stream
                 用它把工具步骤推给前端(agent 透明度),None 时纯忽略。
+            on_llm_step: 可选回调,每次模型调用完被调用一次,参数是
+                一个 step dict(见 ``_emit_llm_step``)。/chat/stream
+                用它把模型调用落进 ``agent_steps``(P0-2),None 时纯忽略。
 
         Phase 1 Group B 4.4 Day 3 (2026-09-05): wrapped in ``chat.stream``
         OTel span via ``@traced_span`` decorator. First chunk / first
@@ -246,8 +312,30 @@ class ChatService:
                 from langchain_core.messages import ToolMessage
                 response = None
                 tool_step_index = 0
+                llm_step_index = 0
                 for _ in range(max_tool_rounds + 1):
-                    response = chat_model.invoke(current_messages)
+                    _llm_t0 = time.monotonic()
+                    try:
+                        response = chat_model.invoke(current_messages)
+                    except Exception as e:  # noqa: BLE001
+                        # 模型调用炸了 —— 记一条失败的 LLM 步再往上抛
+                        self._emit_llm_step(
+                            on_llm_step,
+                            index=llm_step_index,
+                            duration_ms=int((time.monotonic() - _llm_t0) * 1000),
+                            error=f"{type(e).__name__}: {e}",
+                            messages_count=len(current_messages),
+                        )
+                        llm_step_index += 1
+                        raise
+                    self._emit_llm_step(
+                        on_llm_step,
+                        index=llm_step_index,
+                        response=response,
+                        duration_ms=int((time.monotonic() - _llm_t0) * 1000),
+                        messages_count=len(current_messages),
+                    )
+                    llm_step_index += 1
 
                     if not _ttfb_recorded:
                         _ttfb_recorded = True
@@ -322,6 +410,8 @@ class ChatService:
         )
         t0 = time.monotonic()
         ttfb_recorded = False
+        _full_text: List[str] = []
+        _stream_error: Optional[str] = None
         try:
             async for chunk in self.chat_model.astream(messages):
                 if not ttfb_recorded:
@@ -335,8 +425,10 @@ class ChatService:
                         pass
                 if chunk.content:
                     _chunk_count += 1
+                    _full_text.append(chunk.content)
                     yield chunk.content
         except Exception as e:
+            _stream_error = f"{type(e).__name__}: {e}"
             logger.error("LLM streaming error: %s", e)
             yield f"Error: {str(e)}"
         finally:
@@ -345,6 +437,16 @@ class ChatService:
                 _span.set_attribute("chat.duration_ms", int((time.monotonic() - _stream_t0) * 1000))
             except Exception:  # noqa: BLE001
                 pass
+            # P0-2:无工具路径的整轮对话算一次 LLM 步
+            _streamed = "".join(_full_text)
+            self._emit_llm_step(
+                on_llm_step,
+                index=0,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                error=_stream_error,
+                messages_count=len(messages or []),
+                content="".join(_full_text),
+            )
 
     async def stream_chat(
         self,
