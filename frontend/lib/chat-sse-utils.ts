@@ -21,6 +21,16 @@ export interface DoneEvent {
   sources?: Array<{ title?: string; url?: string; snippet?: string }>;
   /** Marketplace skill display names applied to this message. */
   skills?: string[];
+  /**
+   * P0-4: why the agent loop stopped.
+   *
+   * `model_done` = the model finished on its own; `budget_exhausted` =
+   * the tool-round budget ran out; `no_progress` = the model kept
+   * repeating the same call without gaining anything.
+   */
+  stop_reason?: string;
+  /** True when the turn was cut short (budget / no progress). */
+  truncated?: boolean;
 }
 
 /** One transparency event as it arrives on the wire. */
@@ -67,7 +77,8 @@ export function mergeDoneMetadata(message: Message, ev: DoneEvent): Message {
   const hasSearchStatus = ev.search_status !== undefined;
   const hasSources = ev.sources !== undefined;
   const hasSkills = ev.skills !== undefined;
-  if (!hasSearchStatus && !hasSources && !hasSkills) {
+  const hasStopReason = ev.stop_reason !== undefined;
+  if (!hasSearchStatus && !hasSources && !hasSkills && !hasStopReason) {
     return message;
   }
   return {
@@ -77,7 +88,30 @@ export function mergeDoneMetadata(message: Message, ev: DoneEvent): Message {
       ...(hasSearchStatus ? { search_status: ev.search_status } : {}),
       ...(hasSources ? { sources: ev.sources } : {}),
       ...(hasSkills ? { skills: ev.skills } : {}),
+      ...(hasStopReason
+        ? { stop_reason: ev.stop_reason, truncated: ev.truncated === true }
+        : {}),
     },
+  };
+}
+
+/**
+ * Read the stop reason of a message (P0-4).
+ *
+ * Tolerates a missing / malformed `metadata.stop_reason` — a message
+ * from before P0-4 (or a plain chat without tools) simply has none.
+ */
+export function extractStopInfo(message: Message): {
+  stop_reason?: string;
+  truncated: boolean;
+} {
+  const meta = message.metadata;
+  if (!meta || typeof meta !== "object") return { truncated: false };
+  const raw = meta as Record<string, any>;
+  return {
+    stop_reason:
+      typeof raw.stop_reason === "string" ? raw.stop_reason : undefined,
+    truncated: raw.truncated === true,
   };
 }
 

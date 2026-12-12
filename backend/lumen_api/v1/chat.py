@@ -87,13 +87,20 @@ def _build_assistant_meta(ctx, request: ChatRequest) -> dict:
     return meta
 
 
-def _build_done_event(assistant_meta: dict, conversation_id: int) -> dict:
+def _build_done_event(
+    assistant_meta: dict,
+    conversation_id: int,
+    stop_info: Optional[Dict[str, Any]] = None,
+) -> dict:
     """The final SSE event of /chat/stream.
 
     Carries the assistant metadata so the frontend can patch its
     local message state with `search_status`, `sources`, and `skills`
     immediately after the stream ends, without needing a DB re-fetch.
     The MessageBubble component reads these off `message.metadata`.
+
+    P0-4: also carries `stop_reason` / `truncated` when the agent loop
+    reported why it stopped (budget exhausted / no progress).
     """
     payload: dict = {
         "type": "done",
@@ -107,6 +114,9 @@ def _build_done_event(assistant_meta: dict, conversation_id: int) -> dict:
         payload["sources"] = assistant_meta["sources"]
     if assistant_meta.get("skills"):
         payload["skills"] = assistant_meta["skills"]
+    if stop_info:
+        payload["stop_reason"] = stop_info.get("stop_reason")
+        payload["truncated"] = bool(stop_info.get("truncated"))
     return payload
 
 
@@ -341,6 +351,10 @@ async def chat_stream(
         # error_message,便于评测时归因。定义在 try 外面,保证 finally
         # 里一定拿得到。
         _llm_error: Optional[str] = None
+        # P0-4(2026-12-12):agent 循环的停止原因(model_done /
+        # budget_exhausted / no_progress)。收尾时写进 agent_runs.extra,
+        # 也随 done 事件带给前端。None = 这一轮还没拿到停止信号。
+        _stop_info: Optional[Dict[str, Any]] = None
 
         try:
             service = ChatService()
@@ -573,6 +587,26 @@ async def chat_stream(
                         logger.debug("agent_steps 写入失败; ignored", exc_info=True)
                     _emit("tool_result", build_tool_result_event(step))
 
+                def _on_stop(signal: Any) -> None:
+                    # P0-4:记录这一轮为什么停 —— 自然结束 / 撞了轮次预算 /
+                    # 工具在空转。评测基线要靠它区分"跑完了"和"被掐了"。
+                    nonlocal _stop_info
+                    try:
+                        raw = signal.to_dict()
+                    except Exception:  # noqa: BLE001
+                        raw = {"reason": str(signal)}
+                    _stop_info = {
+                        "stop_reason": raw.get("reason"),
+                        "truncated": bool(raw.get("truncated")),
+                        "tool_rounds": raw.get("tool_rounds"),
+                        "detail": raw.get("detail"),
+                    }
+                    logger.debug(
+                        "agent 停止原因=%s truncated=%s",
+                        _stop_info.get("stop_reason"),
+                        _stop_info.get("truncated"),
+                    )
+
                 async def _produce() -> None:
                     try:
                         # M16: pass tools from PreparedContext to chat_service
@@ -582,6 +616,7 @@ async def chat_stream(
                             on_llm_step=_on_llm_step,
                             on_tool_step=_on_tool_step,
                             on_tool_call=_on_tool_call,
+                            on_stop=_on_stop,
                         ):
                             _emit("content", chunk)
                     except Exception as e:  # noqa: BLE001
@@ -686,7 +721,7 @@ async def chat_stream(
 
             # Final event carries search_status + sources so the frontend
             # can patch the live assistant message without a DB re-fetch.
-            done_event = _build_done_event(assistant_meta, conv_id)
+            done_event = _build_done_event(assistant_meta, conv_id, _stop_info)
             yield f"data: {json.dumps(done_event, ensure_ascii=False)}\n\n"
         finally:
             # P0-2(2026-12-12):收尾 —— 把状态 / 计数 / 用量写回 agent_runs。
@@ -701,6 +736,9 @@ async def chat_stream(
                         error_type="llm_error" if _llm_error else None,
                         error_message=_llm_error,
                         duration_ms=int((_time.monotonic() - _endpoint_t0) * 1000),
+                        # P0-4:把停止原因写进 extra —— 评测基线靠它区分
+                        # "跑完了"和"被预算/空转掐断了"。
+                        extra=_stop_info,
                     )
                 except Exception:  # noqa: BLE001
                     logger.debug("agent_runs 收尾失败; ignored", exc_info=True)

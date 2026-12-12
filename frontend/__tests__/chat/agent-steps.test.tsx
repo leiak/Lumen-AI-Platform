@@ -13,6 +13,8 @@ import {
   applyAgentEvent,
   applyAgentEventToMessages,
   extractAgentSteps,
+  extractStopInfo,
+  mergeDoneMetadata,
 } from "@/lib/chat-sse-utils";
 import { AgentStepsPanel } from "@/components/chat/AgentStepsPanel";
 import { MessageBubble } from "@/components/chat/MessageBubble";
@@ -229,5 +231,89 @@ describe("MessageBubble with agent steps", () => {
       { wrapper: TestWrapper }
     );
     expect(screen.queryByTestId("agent-steps-panel")).toBeNull();
+  });
+});
+
+describe("stop reason (P0-4)", () => {
+  it("mergeDoneMetadata patches the stop reason onto the message", () => {
+    const out = mergeDoneMetadata(baseMsg, {
+      content: "",
+      done: true,
+      conversation_id: 1,
+      stop_reason: "budget_exhausted",
+      truncated: true,
+    });
+    expect((out.metadata as any).stop_reason).toBe("budget_exhausted");
+    expect((out.metadata as any).truncated).toBe(true);
+  });
+
+  it("mergeDoneMetadata leaves the message untouched when there is no stop info", () => {
+    const out = mergeDoneMetadata(baseMsg, {
+      content: "",
+      done: true,
+      conversation_id: 1,
+    });
+    expect(out).toBe(baseMsg);
+  });
+
+  it("extractStopInfo tolerates a message without metadata", () => {
+    expect(extractStopInfo(baseMsg)).toEqual({
+      stop_reason: undefined,
+      truncated: false,
+    });
+  });
+
+  it("extractStopInfo reads the patched values", () => {
+    const out = mergeDoneMetadata(baseMsg, {
+      content: "",
+      done: true,
+      conversation_id: 1,
+      stop_reason: "no_progress",
+      truncated: true,
+    });
+    expect(extractStopInfo(out)).toEqual({
+      stop_reason: "no_progress",
+      truncated: true,
+    });
+  });
+
+  it("the panel shows a warning tag when the turn was truncated", () => {
+    render(
+      <AgentStepsPanel
+        steps={[
+          {
+            kind: "tool",
+            name: "http_post",
+            call_id: "call_1",
+            status: "ok",
+            duration_ms: 30,
+          },
+        ]}
+        stopReason="budget_exhausted"
+        truncated
+      />,
+      { wrapper: TestWrapper }
+    );
+    expect(screen.getByText("已达工具轮次上限")).toBeInTheDocument();
+  });
+
+  it("the panel shows no warning tag for a normal stop", () => {
+    render(
+      <AgentStepsPanel
+        steps={[
+          {
+            kind: "tool",
+            name: "http_post",
+            call_id: "call_1",
+            status: "ok",
+            duration_ms: 30,
+          },
+        ]}
+        stopReason="model_done"
+        truncated={false}
+      />,
+      { wrapper: TestWrapper }
+    );
+    expect(screen.queryByText("已达工具轮次上限")).toBeNull();
   });
 });

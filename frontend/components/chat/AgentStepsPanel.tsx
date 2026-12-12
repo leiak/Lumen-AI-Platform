@@ -12,6 +12,28 @@ import type { AgentStep } from "@/types/chat";
 
 interface AgentStepsPanelProps {
   steps: AgentStep[];
+  /**
+   * P0-4: why the agent loop stopped. `budget_exhausted` /
+   * `no_progress` mean the turn was cut short, so the panel says so
+   * instead of pretending the run finished normally.
+   */
+  stopReason?: string;
+  truncated?: boolean;
+}
+
+/** Human label for a stop reason. */
+function stopReasonLabel(reason?: string): string | null {
+  if (!reason) return null;
+  switch (reason) {
+    case "budget_exhausted":
+      return "已达工具轮次上限";
+    case "no_progress":
+      return "工具调用无进展";
+    case "model_done":
+      return null;
+    default:
+      return reason;
+  }
 }
 
 /** Format a duration in ms as a compact human string ("820ms" / "1.4s"). */
@@ -111,13 +133,18 @@ function StepRow({ step }: { step: AgentStep }) {
  * A step still in `running` state means the tool is executing right
  * now — that's why the panel is worth showing while streaming.
  */
-export function AgentStepsPanel({ steps }: AgentStepsPanelProps) {
+export function AgentStepsPanel({
+  steps,
+  stopReason,
+  truncated,
+}: AgentStepsPanelProps) {
   if (!steps || steps.length === 0) return null;
   const toolCount = steps.filter((s) => s.kind === "tool").length;
   const failed = steps.filter((s) => s.status === "error").length;
   // 还有步骤在跑(工具正在执行)→ 默认展开,让用户看见进度;
   // 全部跑完 → 收起,别把答案挤下去。
   const running = steps.some((s) => s.status === "running");
+  const stopLabel = truncated ? stopReasonLabel(stopReason) : null;
 
   return (
     <div data-testid="agent-steps-panel" style={{ marginBottom: 8 }}>
@@ -137,6 +164,14 @@ export function AgentStepsPanel({ steps }: AgentStepsPanelProps) {
                 执行过程
                 {toolCount > 0 ? ` · ${toolCount} 次工具调用` : ""}
                 {failed > 0 ? ` · ${failed} 步失败` : ""}
+                {stopLabel ? (
+                  <Tag
+                    color="warning"
+                    style={{ marginLeft: 6, margin: 0, fontSize: 11, lineHeight: "16px" }}
+                  >
+                    {stopLabel}
+                  </Tag>
+                ) : null}
               </span>
             ),
             children: (

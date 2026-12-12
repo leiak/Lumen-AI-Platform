@@ -256,6 +256,18 @@ class Settings(BaseSettings):
     CHECKPOINTER_POOL_MIN_SIZE: int = 2
     CHECKPOINTER_POOL_MAX_SIZE: int = 20
 
+    # --- P0-4 agent 停止条件(2026-12-12) ---
+    # AGENT_MAX_TOOL_ROUNDS: 一个 agent 回合最多执行几轮工具调用。
+    # 之前是 chat_service 里硬编码的 ``max_tool_rounds = 5``,改额度要
+    # 改代码 + 重新部署。触发额度后模型会再被调用一次做收尾总结
+    # (优雅降级),并把 stop_reason 记进 agent_runs.extra。
+    AGENT_MAX_TOOL_ROUNDS: int = 5
+    # AGENT_NO_PROGRESS_ROUNDS: 连续几轮"工具 + 参数 + 返回结果"完全
+    # 一样就判定模型在空转,提前收尾。0 = 关闭该检测(只靠轮次预算
+    # 兜底)。注意:合法的轮询(查状态直到变化)也可能命中,需要时调大
+    # 或关掉。
+    AGENT_NO_PROGRESS_ROUNDS: int = 3
+
     class Config:
         env_file = ".env"
         # M39 nitpick 2026-10-04 C4 follow-up: 删除 ``ALGORITHM`` 字段后,

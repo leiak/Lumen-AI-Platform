@@ -20,6 +20,15 @@ from lumen_core.genai_semconv import (
     content_opt_in,
 )
 from lumen_services.model_loader import create_chat_model
+from lumen_services.agent_stop import (
+    STOP_BUDGET_EXHAUSTED,
+    STOP_MODEL_DONE,
+    STOP_NO_PROGRESS,
+    StopController,
+    StopPolicy,
+    StopSignal,
+    round_signature,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +261,8 @@ class ChatService:
         on_tool_step: Optional[Any] = None,
         on_llm_step: Optional[Any] = None,
         on_tool_call: Optional[Any] = None,
+        on_stop: Optional[Any] = None,
+        stop_policy: Optional[StopPolicy] = None,
     ) -> AsyncGenerator[str, None]:
         """Stream LLM tokens for a fully-constructed messages list.
 
@@ -261,8 +272,8 @@ class ChatService:
 
         M16: if `tools` is non-empty, binds them to the chat model for
         function calling. When the LLM emits tool_calls, executes them
-        (cap: 5 rounds) and re-invokes with the results, then streams
-        the final response. Tools are LangChain BaseTool instances from
+        and re-invokes with the results, then streams the final response.
+        Tools are LangChain BaseTool instances from
         SkillRunner.get_active_skills(...).tools.
 
         When `tools` is None (no tool calling needed), falls back to the
@@ -281,6 +292,12 @@ class ChatService:
                 ``{"index", "name", "call_id", "args"}``。/chat/stream
                 用它实时推 ``tool_call`` SSE 事件(P0-3),让前端在
                 工具还在跑的时候就显示"正在调用 X",None 时纯忽略。
+            on_stop: 可选回调,agent 循环结束时被调用一次,参数是一个
+                ``StopSignal``(见 ``lumen_services.agent_stop``)。
+                /chat/stream 用它把 stop_reason 落进 ``agent_runs.extra``,
+                None 时纯忽略。
+            stop_policy: 可选,覆盖默认的停止策略(轮次预算 + 无进展
+                阈值)。默认从 ``settings`` 读,测试里直接传 policy 即可。
 
         Phase 1 Group B 4.4 Day 3 (2026-09-05): wrapped in ``chat.stream``
         OTel span via ``@traced_span`` decorator. First chunk / first
@@ -312,13 +329,106 @@ class ChatService:
         if tools:
             chat_model = self.chat_model.bind_tools(tools)
             try:
-                max_tool_rounds = 5
+                # P0-4(2026-12-12):停止条件从硬编码 ``max_tool_rounds = 5``
+                # 换成可配置的策略对象 —— 轮次预算 + 无进展检测。
+                # 每种退出都带一个 stop_reason 给上层落库 / 评测。
+                policy = stop_policy or StopPolicy.from_settings()
+                controller = StopController(policy=policy)
                 current_messages = list(messages)
                 from langchain_core.messages import ToolMessage
                 response = None
                 tool_step_index = 0
                 llm_step_index = 0
-                for _ in range(max_tool_rounds + 1):
+
+                def _emit_stop(signal: StopSignal) -> StopSignal:
+                    """广播停止原因 —— 回调炸了也不能影响主链路。"""
+                    if on_stop is not None:
+                        try:
+                            on_stop(signal)
+                        except Exception:  # noqa: BLE001
+                            logger.warning(
+                                "on_stop callback failed; ignored",
+                                exc_info=True,
+                            )
+                    return signal
+
+                async def _finalize_truncated(
+                    reason: str, detail: str
+                ) -> tuple[StopSignal, str]:
+                    """截断时的优雅降级:再给模型一次机会,用已有信息收尾。
+
+                    收尾用**还绑着工具**的模型 —— 它能表达"我还想再调
+                    工具",这个信号(wants_more)写进 stop detail,评测能
+                    区分"模型其实已经说完了"和"它还想继续但被我们掐了"。
+
+                    如果模型只想要工具、不给文字,再用**未绑定工具**的
+                    模型兜一次 —— 它不会再要求调用工具,只会把已经拿到
+                    的信息总结成一段回答。
+                    """
+                    nonlocal llm_step_index
+                    content = ""
+                    wants_more = False
+                    t0 = time.monotonic()
+                    try:
+                        resp = chat_model.invoke(current_messages)
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(
+                            "截断收尾调用失败; ignored: %s", e,
+                        )
+                        resp = None
+                    if resp is not None:
+                        self._emit_llm_step(
+                            on_llm_step,
+                            index=llm_step_index,
+                            response=resp,
+                            duration_ms=int((time.monotonic() - t0) * 1000),
+                            messages_count=len(current_messages),
+                        )
+                        llm_step_index += 1
+                        content = getattr(resp, "content", "") or ""
+                        wants_more = bool(getattr(resp, "tool_calls", None) or [])
+                    if not content and wants_more:
+                        # 模型只要工具不给字 → 让它(不带工具)总结一下
+                        t1 = time.monotonic()
+                        try:
+                            resp2 = self.chat_model.invoke(current_messages)
+                        except Exception as e:  # noqa: BLE001
+                            logger.warning(
+                                "截断收尾(无工具)调用失败; ignored: %s", e,
+                            )
+                            resp2 = None
+                        if resp2 is not None:
+                            self._emit_llm_step(
+                                on_llm_step,
+                                index=llm_step_index,
+                                response=resp2,
+                                duration_ms=int((time.monotonic() - t1) * 1000),
+                                messages_count=len(current_messages),
+                            )
+                            llm_step_index += 1
+                            content = getattr(resp2, "content", "") or ""
+                    signal = controller.signal(
+                        reason,
+                        f"{detail}; model_wants_more={wants_more}",
+                    )
+                    return _emit_stop(signal), content
+
+                while True:
+                    # 额度用尽 → 收尾,不再执行本轮工具
+                    if controller.budget_exhausted():
+                        signal, summary = await _finalize_truncated(
+                            STOP_BUDGET_EXHAUSTED,
+                            f"tool_rounds={controller.tool_rounds} "
+                            f"max={policy.max_tool_rounds}",
+                        )
+                        if signal.truncated and signal.notice:
+                            _chunk_count += 1
+                            yield signal.notice
+                        if summary:
+                            _chunk_count += 1
+                            yield summary
+                        return
+
                     _llm_t0 = time.monotonic()
                     try:
                         response = chat_model.invoke(current_messages)
@@ -354,11 +464,14 @@ class ChatService:
                     tool_calls = getattr(response, "tool_calls", None) or []
                     if not tool_calls:
                         content = getattr(response, "content", "") or ""
+                        _emit_stop(controller.signal(STOP_MODEL_DONE))
                         if content:
                             _chunk_count += 1
                             yield content
                         return
 
+                    # 本轮的工具结果 —— 用来算"有没有新信息"
+                    round_results: List[Dict[str, Any]] = []
                     for tool_call in tool_calls:
                         tool_name = tool_call.get("name") if isinstance(tool_call, dict) else getattr(tool_call, "name", None)
                         tool_args = tool_call.get("args") if isinstance(tool_call, dict) else getattr(tool_call, "args", {}) or {}
@@ -397,17 +510,31 @@ class ChatService:
                                     "on_tool_step callback failed; ignored",
                                     exc_info=True,
                                 )
+                        round_results.append({
+                            "name": tool_name,
+                            "args": tool_args if isinstance(tool_args, dict) else {},
+                            "result": str(tool_result),
+                        })
                         current_messages.append(ToolMessage(
                             content=str(tool_result),
                             tool_call_id=tool_id or "",
                         ))
 
-                # Max rounds exceeded
-                if response is not None:
-                    content = getattr(response, "content", "") or ""
-                    if content:
-                        _chunk_count += 1
-                        yield content
+                    controller.record_round(round_signature(round_results))
+
+                    # 连续几轮工具+参数+结果完全一样 → 模型在空转
+                    if controller.no_progress_reached:
+                        signal, summary = await _finalize_truncated(
+                            STOP_NO_PROGRESS,
+                            f"identical_rounds={controller.consecutive_no_progress}",
+                        )
+                        if signal.truncated and signal.notice:
+                            _chunk_count += 1
+                            yield signal.notice
+                        if summary:
+                            _chunk_count += 1
+                            yield summary
+                        return
             except Exception as e:
                 logger.error("LLM streaming error: %s", e)
                 yield f"Error: {str(e)}"
@@ -468,6 +595,19 @@ class ChatService:
                 messages_count=len(messages or []),
                 content="".join(_full_text),
             )
+            # P0-4:无工具路径没有工具循环,但也要给出停止原因 —— 评测
+            # 基线要能区分"正常答完"和"炸了"。
+            if _stream_error is None and on_stop is not None:
+                try:
+                    on_stop(StopSignal(
+                        reason=STOP_MODEL_DONE,
+                        truncated=False,
+                        tool_rounds=0,
+                    ))
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "on_stop callback failed; ignored", exc_info=True,
+                    )
 
     async def stream_chat(
         self,
