@@ -4,8 +4,14 @@
  * Extracted out of page.tsx so the metadata-merge logic (the part with
  * real business rules: "patch keys, don't clobber, don't mutate") can
  * be unit-tested without standing up the whole streaming pipeline.
+ *
+ * P0-3 (2026-12-12): besides the answer text, the backend now streams
+ * *agent transparency* events — `tool_call` (a tool is about to run),
+ * `tool_result` (it finished) and `step` (one LLM round finished).
+ * These helpers turn that event stream into the `agent_steps` array
+ * rendered by the "执行过程" panel.
  */
-import type { Message } from "@/types/chat";
+import type { AgentStep, Message } from "@/types/chat";
 
 export interface DoneEvent {
   content: string;
@@ -15,6 +21,39 @@ export interface DoneEvent {
   sources?: Array<{ title?: string; url?: string; snippet?: string }>;
   /** Marketplace skill display names applied to this message. */
   skills?: string[];
+}
+
+/** One transparency event as it arrives on the wire. */
+export interface AgentEvent {
+  type?: string;
+  tool_call?: {
+    index?: number;
+    name?: string;
+    call_id?: string;
+    args_preview?: string | null;
+  };
+  tool_result?: {
+    index?: number;
+    name?: string;
+    call_id?: string;
+    ok?: boolean;
+    error?: string | null;
+    duration_ms?: number;
+    result_preview?: string | null;
+  };
+  step?: {
+    kind?: string;
+    index?: number;
+    model?: string;
+    ok?: boolean;
+    error?: string | null;
+    duration_ms?: number;
+    content_chars?: number;
+    tool_call_count?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+  };
 }
 
 /**
@@ -40,4 +79,139 @@ export function mergeDoneMetadata(message: Message, ev: DoneEvent): Message {
       ...(hasSkills ? { skills: ev.skills } : {}),
     },
   };
+}
+
+/**
+ * Read the agent steps collected on a message.
+ *
+ * Tolerates a missing / malformed `metadata.agent_steps` — an older
+ * message (or a message from before P0-3) simply has none.
+ */
+export function extractAgentSteps(message: Message): AgentStep[] {
+  const meta = message.metadata;
+  if (!meta || typeof meta !== "object") return [];
+  const raw = (meta as Record<string, any>).agent_steps;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (s) => s && (s.kind === "llm" || s.kind === "tool")
+  ) as AgentStep[];
+}
+
+/**
+ * Apply one transparency event to a message.
+ *
+ * Returns the *same reference* when the event carries nothing we
+ * display — callers rely on that to skip a re-render.
+ */
+export function applyAgentEvent(message: Message, ev: AgentEvent): Message {
+  const steps = extractAgentSteps(message);
+  let next: AgentStep[] | null = null;
+
+  if (ev.type === "tool_call" && ev.tool_call) {
+    const c = ev.tool_call;
+    next = [
+      ...steps,
+      {
+        kind: "tool",
+        index: c.index,
+        name: c.name,
+        call_id: c.call_id,
+        status: "running",
+        args_preview: c.args_preview ?? undefined,
+      },
+    ];
+  } else if (ev.type === "tool_result" && ev.tool_result) {
+    const r = ev.tool_result;
+    const ok = r.ok !== false;
+    let matched = false;
+    const updated = steps.map((s) => {
+      if (
+        s.kind === "tool" &&
+        s.status === "running" &&
+        ((r.call_id && s.call_id === r.call_id) ||
+          (!r.call_id && !s.call_id))
+      ) {
+        matched = true;
+        return {
+          ...s,
+          status: ok ? ("ok" as const) : ("error" as const),
+          duration_ms: r.duration_ms ?? s.duration_ms,
+          result_preview: r.result_preview ?? s.result_preview,
+          error: r.error ?? undefined,
+        };
+      }
+      return s;
+    });
+    // 理论上每个 result 都配得上一个 call;配不上就补一条终态,
+    // 免得面板上凭空少一步。
+    if (!matched) {
+      updated.push({
+        kind: "tool",
+        index: r.index,
+        name: r.name,
+        call_id: r.call_id,
+        status: ok ? "ok" : "error",
+        duration_ms: r.duration_ms,
+        result_preview: r.result_preview ?? undefined,
+        error: r.error ?? undefined,
+      });
+    }
+    next = updated;
+  } else if (ev.type === "step" && ev.step) {
+    const s = ev.step;
+    next = [
+      ...steps,
+      {
+        kind: "llm",
+        index: s.index,
+        name: s.model,
+        status: s.ok === false ? "error" : "ok",
+        duration_ms: s.duration_ms,
+        error: s.error ?? undefined,
+        input_tokens: s.input_tokens,
+        output_tokens: s.output_tokens,
+        total_tokens: s.total_tokens,
+        tool_call_count: s.tool_call_count,
+      },
+    ];
+  }
+
+  if (!next) return message;
+  return {
+    ...message,
+    metadata: {
+      ...(message.metadata || {}),
+      agent_steps: next,
+    },
+  };
+}
+
+/**
+ * Apply a transparency event to the message list.
+ *
+ * The streaming assistant message is the one with `id === 0` (the
+ * optimistic placeholder). If no such message exists yet — the model
+ * called a tool before emitting any text — one is created so the panel
+ * can render immediately.
+ */
+export function applyAgentEventToMessages(
+  messages: Message[],
+  ev: AgentEvent,
+  convId: number
+): Message[] {
+  const idx = messages.findIndex((m) => m.role === "assistant" && m.id === 0);
+  const current: Message =
+    idx === -1
+      ? {
+          id: 0,
+          conversation_id: convId,
+          role: "assistant",
+          content: "",
+          created_at: new Date().toISOString(),
+        }
+      : messages[idx];
+  const updated = applyAgentEvent(current, ev);
+  if (updated === current && idx !== -1) return messages;
+  if (idx === -1) return [...messages, updated];
+  return [...messages.slice(0, idx), updated, ...messages.slice(idx + 1)];
 }

@@ -10,9 +10,15 @@ from datetime import datetime
 # P0-2(2026-12-12):单智能体回合的运行 / 步骤落库
 from lumen_services.agent_trace import AgentTraceWriter
 from lumen_models.agent_run import AgentRunState
+# P0-3(2026-12-12):agent 透明度 SSE 事件的载荷构造器
+from lumen_services.agent_events import (
+    build_step_event,
+    build_tool_call_event,
+    build_tool_result_event,
+)
 
 logger = logging.getLogger(__name__)
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
 from fastapi.responses import StreamingResponse
@@ -89,7 +95,12 @@ def _build_done_event(assistant_meta: dict, conversation_id: int) -> dict:
     immediately after the stream ends, without needing a DB re-fetch.
     The MessageBubble component reads these off `message.metadata`.
     """
-    payload: dict = {"content": "", "done": True, "conversation_id": conversation_id}
+    payload: dict = {
+        "type": "done",
+        "content": "",
+        "done": True,
+        "conversation_id": conversation_id,
+    }
     if assistant_meta.get("search_status") is not None:
         payload["search_status"] = assistant_meta["search_status"]
     if assistant_meta.get("sources"):
@@ -326,6 +337,10 @@ async def chat_stream(
         # P0-2(2026-12-12):本回合的落库器。建在 feature 预处理之后
         # (那时才知道挂了哪些工具),收尾在 finally 里。
         agent_writer: Optional[AgentTraceWriter] = None
+        # 模型失败的原始报错 —— 收尾时写进 agent_runs 的 error_type /
+        # error_message,便于评测时归因。定义在 try 外面,保证 finally
+        # 里一定拿得到。
+        _llm_error: Optional[str] = None
 
         try:
             service = ChatService()
@@ -461,7 +476,7 @@ async def chat_stream(
                 history = [{"role": m.role, "content": m.content} for m in history_msgs[:-1]]
             except Exception as e:
                 _endpoint_status = "error"
-                yield f"data: {json.dumps({'content': f'Database error: {str(e)}', 'done': True})}\n\n"
+                yield f"data: {json.dumps({'type': 'error', 'content': f'Database error: {str(e)}', 'done': True})}\n\n"
                 return
 
             # —— Feature preprocessing pipeline ——
@@ -487,7 +502,7 @@ async def chat_stream(
                     db.commit()
             except Exception as e:
                 _endpoint_status = "error"
-                yield f"data: {json.dumps({'content': f'Feature prep error: {str(e)}', 'done': True})}\n\n"
+                yield f"data: {json.dumps({'type': 'error', 'content': f'Feature prep error: {str(e)}', 'done': True})}\n\n"
                 return
 
             # Stream response
@@ -510,18 +525,113 @@ async def chat_stream(
                     tool_count=len(ctx.tools or []),
                 )
                 agent_writer.start()
-                # M16: pass tools from PreparedContext to chat_service for
-                # function calling (script / http skills).
-                async for chunk in service.stream_chat_messages(
-                    ctx.messages, tools=ctx.tools,
-                    on_llm_step=agent_writer.record_llm_step,
-                    on_tool_step=agent_writer.record_tool_step,
-                ):
-                    full_response += chunk
-                    yield f"data: {json.dumps({'content': chunk, 'done': False})}\n\n"
+
+                # P0-3(2026-12-12):agent 透明度事件走一条独立队列。
+                #
+                # 为什么不让 service 直接 yield 事件?service 的产出是纯文本
+                # chunk,改成 yield dict 会波及所有调用方(widget / team /
+                # 既有单测)。而"在回调里 yield"在 Python 里做不到 ——
+                # 生成器的 yield 只能出现在生成器函数体内。
+                #
+                # 所以:service 跑在一个 producer task 里,回调把事件塞进
+                # asyncio.Queue;主生成器消费队列并把事件转成 SSE。
+                # 这样顺序是真的 —— 工具还在跑的时候,"tool_call" 事件
+                # 已经推给浏览器了,而不是等工具跑完才一起倒出来。
+                _queue: asyncio.Queue = asyncio.Queue()
+
+                def _emit(kind: str, payload: Any) -> None:
+                    _queue.put_nowait((kind, payload))
+
+                def _on_llm_step(step: Dict[str, Any]) -> None:
+                    # 模型这一轮失败 → 整个回合算失败。
+                    #
+                    # 为什么要在回调里改 _endpoint_status:chat_service
+                    # 内部把模型异常吞掉并以 "Error: ..." 正文返回,端点
+                    # 看不到异常,只会以为这一轮成功了 —— 之前 401 的失败
+                    # 在 agent_runs 里就记成了 success。
+                    #
+                    # 工具失败**不**降级:模型可能自己纠正过来,那一轮
+                    # LLM 仍然是好的。
+                    nonlocal _endpoint_status, _llm_error
+                    if step.get("ok") is False:
+                        _endpoint_status = "error"
+                        _llm_error = step.get("error") or "llm call failed"
+                    # 落库 + 推前端,两件事互不牵连
+                    try:
+                        agent_writer.record_llm_step(step)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("agent_steps 写入失败; ignored", exc_info=True)
+                    _emit("step", build_step_event(step))
+
+                def _on_tool_call(call: Dict[str, Any]) -> None:
+                    _emit("tool_call", build_tool_call_event(call))
+
+                def _on_tool_step(step: Dict[str, Any]) -> None:
+                    try:
+                        agent_writer.record_tool_step(step)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("agent_steps 写入失败; ignored", exc_info=True)
+                    _emit("tool_result", build_tool_result_event(step))
+
+                async def _produce() -> None:
+                    try:
+                        # M16: pass tools from PreparedContext to chat_service
+                        # for function calling (script / http skills).
+                        async for chunk in service.stream_chat_messages(
+                            ctx.messages, tools=ctx.tools,
+                            on_llm_step=_on_llm_step,
+                            on_tool_step=_on_tool_step,
+                            on_tool_call=_on_tool_call,
+                        ):
+                            _emit("content", chunk)
+                    except Exception as e:  # noqa: BLE001
+                        _emit("error", e)
+                    finally:
+                        _emit("end", None)
+
+                _producer = asyncio.create_task(_produce())
+                try:
+                    while True:
+                        kind, payload = await _queue.get()
+                        if kind == "end":
+                            break
+                        if kind == "content":
+                            full_response += payload
+                            yield (
+                                "data: "
+                                + json.dumps(
+                                    {"type": "content", "content": payload, "done": False}
+                                )
+                                + "\n\n"
+                            )
+                        elif kind == "tool_call":
+                            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                        elif kind == "tool_result":
+                            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                        elif kind == "step":
+                            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                        elif kind == "error":
+                            _endpoint_status = "error"
+                            yield (
+                                "data: "
+                                + json.dumps(
+                                    {"type": "error", "content": f"LLM error: {str(payload)}", "done": True}
+                                )
+                                + "\n\n"
+                            )
+                            return
+                finally:
+                    # 客户端中途断开时 producer 可能还在跑 —— 收掉,别泄漏 task
+                    if not _producer.done():
+                        _producer.cancel()
+                    else:
+                        try:
+                            _producer.exception()
+                        except Exception:  # noqa: BLE001
+                            pass
             except Exception as e:
                 _endpoint_status = "error"
-                yield f"data: {json.dumps({'content': f'LLM error: {str(e)}', 'done': True})}\n\n"
+                yield f"data: {json.dumps({'type': 'error', 'content': f'LLM error: {str(e)}', 'done': True})}\n\n"
                 return
 
             # Phase 1 Group B 4.4 Day 3 (2026-09-05): chat.endpoint span 上写
@@ -588,6 +698,8 @@ async def chat_stream(
                             if _endpoint_status == "completed"
                             else AgentRunState.ERROR
                         ),
+                        error_type="llm_error" if _llm_error else None,
+                        error_message=_llm_error,
                         duration_ms=int((_time.monotonic() - _endpoint_t0) * 1000),
                     )
                 except Exception:  # noqa: BLE001

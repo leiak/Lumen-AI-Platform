@@ -7,6 +7,40 @@ export interface Message {
   created_at: string;
 }
 
+/**
+ * One agent step shown in the "执行过程" panel.
+ *
+ * The backend streams these over SSE (P0-3):
+ *   - `tool_call`  → a tool is about to run  (status: "running")
+ *   - `tool_result`→ the tool finished        (status: "ok" | "error")
+ *   - `step`       → one LLM round finished   (status: "ok" | "error")
+ *
+ * They are collected on the assistant message under
+ * `metadata.agent_steps`.
+ */
+export interface AgentStep {
+  /** Round index for LLM steps, tool index for tool steps. */
+  index?: number;
+  kind: "llm" | "tool";
+  /** Tool name, or model name for LLM steps. */
+  name?: string;
+  /** Provider-side tool call id — used to pair call with result. */
+  call_id?: string;
+  status: "running" | "ok" | "error";
+  duration_ms?: number;
+  error?: string;
+  /** Truncated preview of the tool arguments. */
+  args_preview?: string;
+  /** Truncated preview of the tool result. */
+  result_preview?: string;
+  /** Token usage for LLM steps. */
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  /** How many tool calls the model asked for in this round. */
+  tool_call_count?: number;
+}
+
 export interface Conversation {
   id: number;
   title: string;

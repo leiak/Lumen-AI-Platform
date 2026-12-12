@@ -251,6 +251,7 @@ class ChatService:
         tools: Optional[List[Any]] = None,
         on_tool_step: Optional[Any] = None,
         on_llm_step: Optional[Any] = None,
+        on_tool_call: Optional[Any] = None,
     ) -> AsyncGenerator[str, None]:
         """Stream LLM tokens for a fully-constructed messages list.
 
@@ -276,6 +277,10 @@ class ChatService:
             on_llm_step: 可选回调,每次模型调用完被调用一次,参数是
                 一个 step dict(见 ``_emit_llm_step``)。/chat/stream
                 用它把模型调用落进 ``agent_steps``(P0-2),None 时纯忽略。
+            on_tool_call: 可选回调,工具**执行前**被调用一次,参数是
+                ``{"index", "name", "call_id", "args"}``。/chat/stream
+                用它实时推 ``tool_call`` SSE 事件(P0-3),让前端在
+                工具还在跑的时候就显示"正在调用 X",None 时纯忽略。
 
         Phase 1 Group B 4.4 Day 3 (2026-09-05): wrapped in ``chat.stream``
         OTel span via ``@traced_span`` decorator. First chunk / first
@@ -359,6 +364,22 @@ class ChatService:
                         tool_args = tool_call.get("args") if isinstance(tool_call, dict) else getattr(tool_call, "args", {}) or {}
                         tool_id = tool_call.get("id") if isinstance(tool_call, dict) else getattr(tool_call, "id", None)
                         tool = next((t for t in tools if t.name == tool_name), None) if tools else None
+                        # P0-3:工具执行**前**先广播一次 —— 前端要在
+                        # 工具还堵着的时候就能看到"正在调用 X"。
+                        if on_tool_call is not None:
+                            try:
+                                on_tool_call({
+                                    "index": tool_step_index,
+                                    "name": tool_name,
+                                    "call_id": tool_id,
+                                    "args": tool_args if isinstance(tool_args, dict) else {},
+                                })
+                            except Exception:  # noqa: BLE001
+                                # 推送失败不该打断 agent 循环
+                                logger.warning(
+                                    "on_tool_call callback failed; ignored",
+                                    exc_info=True,
+                                )
                         tool_result, step = self._execute_tool_call(
                             tool=tool,
                             tool_name=tool_name,

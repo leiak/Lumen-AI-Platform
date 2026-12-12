@@ -36,31 +36,13 @@ def auth_header(tmp_user):
 
 
 @pytest.fixture(autouse=True)
-def _cleanup_agent_trace_rows():
+def _cleanup_agent_trace_rows(agent_trace_cleanup):
     """P0-2:/chat/stream 现在会写 ``agent_runs`` / ``agent_steps``。
 
-    测试跑完把这次新增的行删掉 —— 否则 dev DB 会被测试数据污染
-    (项目老问题,见 MEMORY.md "test fixture teardown pollution dev DB")。
+    清理逻辑挪到 conftest 的共享 fixture ``agent_trace_cleanup``(P0-3),
+    这里只做 autouse 绑定 —— 否则每个碰 /chat/stream 的测试文件都要抄一遍。
     """
-    from sqlalchemy import text
-    from lumen_core.database import SessionLocal, engine
-
-    db = SessionLocal()
-    try:
-        run_max = db.execute(
-            text("SELECT COALESCE(MAX(id), 0) FROM agent_runs")
-        ).scalar() or 0
-        step_max = db.execute(
-            text("SELECT COALESCE(MAX(id), 0) FROM agent_steps")
-        ).scalar() or 0
-    finally:
-        db.close()
-
     yield
-
-    with engine.begin() as conn:
-        conn.execute(text("DELETE FROM agent_steps WHERE id > :m"), {"m": step_max})
-        conn.execute(text("DELETE FROM agent_runs WHERE id > :m"), {"m": run_max})
 
 
 def test_list_conversations_returns_agent_name(client, auth_header, tmp_user):

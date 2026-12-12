@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { chatApi, type SkillRecommendation } from "@/services/chat";
 import type { AttachmentRef, Conversation, Message } from "@/types/chat";
 import type { FeatureTogglesState as FeatureToggles } from "@/components/chat/FeatureToggles";
-import { mergeDoneMetadata, type DoneEvent } from "@/lib/chat-sse-utils";
+import { mergeDoneMetadata, applyAgentEventToMessages, type DoneEvent } from "@/lib/chat-sse-utils";
 import { useAppMessage, extractErrorDetail } from "./useAppMessage";
 
 /**
@@ -165,6 +165,19 @@ export function useChatMessages(currentConv: Conversation | null) {
             try {
               const parsed = JSON.parse(data);
               debugLog("[Chat] Parsed data:", parsed);
+              // P0-3:agent 透明度事件(tool_call / tool_result / step)。
+              // 工具可能在吐出第一个字之前就跑起来了 —— 这时先把占位
+              // 消息建出来,面板才有地方挂。
+              if (
+                parsed.type === "tool_call" ||
+                parsed.type === "tool_result" ||
+                parsed.type === "step"
+              ) {
+                setMessages((prev) =>
+                  applyAgentEventToMessages(prev, parsed, convId)
+                );
+                scrollToBottom();
+              }
               if (parsed.content) {
                 let content = parsed.content;
                 assistantMsg += content;
@@ -175,30 +188,30 @@ export function useChatMessages(currentConv: Conversation | null) {
                     "assistantMsgAdded:",
                     assistantMsgAdded
                   );
-                  const lastMsg = prev[prev.length - 1];
-                  if (
-                    lastMsg?.role === "assistant" &&
-                    lastMsg.id === 0 &&
-                    assistantMsgAdded
-                  ) {
+                  // 找已有的占位消息 —— 它可能已经被 agent 事件建出来了
+                  // (模型先调工具、后吐字),不能再 append 一条。
+                  const existingIdx = prev.findIndex(
+                    (m) => m.role === "assistant" && m.id === 0
+                  );
+                  if (existingIdx !== -1) {
+                    const existing = prev[existingIdx];
                     return [
-                      ...prev.slice(0, -1),
-                      { ...lastMsg, content: assistantMsg },
-                    ];
-                  } else if (!assistantMsgAdded) {
-                    assistantMsgAdded = true;
-                    return [
-                      ...prev,
-                      {
-                        id: 0,
-                        conversation_id: convId,
-                        role: "assistant",
-                        content: assistantMsg,
-                        created_at: new Date().toISOString(),
-                      },
+                      ...prev.slice(0, existingIdx),
+                      { ...existing, content: assistantMsg },
+                      ...prev.slice(existingIdx + 1),
                     ];
                   }
-                  return prev;
+                  assistantMsgAdded = true;
+                  return [
+                    ...prev,
+                    {
+                      id: 0,
+                      conversation_id: convId,
+                      role: "assistant",
+                      content: assistantMsg,
+                      created_at: new Date().toISOString(),
+                    },
+                  ];
                 });
                 scrollToBottom();
               }

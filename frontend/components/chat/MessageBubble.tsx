@@ -15,6 +15,8 @@ import {
 import { Markdown } from "./Markdown";
 import { Citations } from "./Citations";
 import { AttachmentChip } from "./AttachmentChip";
+import { AgentStepsPanel } from "./AgentStepsPanel";
+import { extractAgentSteps } from "@/lib/chat-sse-utils";
 import type { Message, CitationSource } from "@/types/chat";
 // markdownToDocx is loaded lazily inside handleExportWord to keep the
 // chat page initial bundle slim (the docx library is ~600KB).
@@ -253,6 +255,8 @@ export function MessageBubble({ message }: MessageBubbleProps) {
   const sources = extractSources(message);
   const searchStatus = extractSearchStatus(message);
   const skills = extractSkills(message);
+  // P0-3:agent 执行过程(工具调用 / 模型轮次)
+  const agentSteps = extractAgentSteps(message);
   const text = (answer || message.content || "").trim();
 
   const handleCopyAll = async () => {
@@ -363,6 +367,9 @@ export function MessageBubble({ message }: MessageBubbleProps) {
 
   return (
     <div className="chat-bubble chat-bubble--assistant">
+      {/* P0-3:执行过程面板 —— 模型在回答之前干了什么 */}
+      {agentSteps.length > 0 && <AgentStepsPanel steps={agentSteps} />}
+
       {thinking && (
         <div style={{ marginBottom: 8 }}>
           <Collapse

@@ -116,7 +116,14 @@ class TestBuildDoneEvent:
         assert "sources" not in ev
         assert "skills" not in ev
         # The base payload keys are still there.
-        assert ev == {"content": "", "done": True, "conversation_id": 1}
+        # ``type`` 是 P0-3 加的事件判别字段 —— 旧前端只认 content / done,
+        # 多一个键不影响它。
+        assert ev == {
+            "type": "done",
+            "content": "",
+            "done": True,
+            "conversation_id": 1,
+        }
 
     def test_carries_skills_when_present(self):
         from lumen_api.v1.chat import _build_done_event
