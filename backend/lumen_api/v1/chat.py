@@ -70,13 +70,19 @@ def _serialize_conversation(conv: Conversation, agent_name: Optional[str]) -> Co
     )
 
 
-def _build_assistant_meta(ctx, request: ChatRequest) -> dict:
+def _build_assistant_meta(ctx, request: ChatRequest, answer: str = "") -> dict:
     """Build the JSON-serializable metadata dict for an assistant message.
 
     The frontend reads this off `message.metadata` to render citations
     and the web-search-failure notice. SearchResult is a dataclass and
     must be converted via `asdict` before json.dumps.
+
+    P2-2:``answer`` 是本轮模型回答的正文 —— 从里面解析出**实际出现过**
+    的引用标记(``[记忆#12]`` / ``[知识#3]`` / ``[网页#2]``),前端只给
+    这些加可点角标。解析是确定性正则,不调 LLM(lesson 38)。
     """
+    from lumen_schemas.citations import extract_markers
+
     meta: dict = {}
     if request.enable_web_search:
         meta["search_status"] = ctx.search_status
@@ -88,6 +94,14 @@ def _build_assistant_meta(ctx, request: ChatRequest) -> dict:
     # 的一条,前端据此溯源到具体记忆块。
     if getattr(ctx, "memory_citations", None):
         meta["memory_citations"] = ctx.memory_citations
+    # P2-2:统一引用清单(记忆 / 知识库 / 联网搜索)—— 前端按 citation_id
+    # 把正文里的角标和这里对上。旧的 sources / memory_citations 保留,
+    # 老前端不受影响。
+    if getattr(ctx, "citations", None):
+        meta["citations"] = ctx.citations
+    markers = extract_markers(answer or "")
+    if markers:
+        meta["citation_markers"] = markers
     return meta
 
 
@@ -120,6 +134,15 @@ def _build_done_event(
         payload["skills"] = assistant_meta["skills"]
     if assistant_meta.get("memory_citations"):
         payload["memory_citations"] = assistant_meta["memory_citations"]
+    # P2-2:统一引用清单 + 正文里实际出现过的引用标记。
+    #
+    # 标记是**正文解析**出来的(确定性正则,不调 LLM)—— 前端只给
+    # "确实出现过 + 清单里有对应条目"的标记加角标;模型编出来的
+    # 引用号(幻觉)会落在清单之外,前端就当普通文本。
+    if assistant_meta.get("citations"):
+        payload["citations"] = assistant_meta["citations"]
+    if assistant_meta.get("citation_markers"):
+        payload["citation_markers"] = assistant_meta["citation_markers"]
     if stop_info:
         payload["stop_reason"] = stop_info.get("stop_reason")
         payload["truncated"] = bool(stop_info.get("truncated"))
@@ -720,7 +743,7 @@ async def chat_stream(
 
             # Save assistant message
             try:
-                assistant_meta = _build_assistant_meta(ctx, request)
+                assistant_meta = _build_assistant_meta(ctx, request, full_response or "")
                 assistant_msg = MessageModel(
                     conversation_id=conv_id,
                     role="assistant",

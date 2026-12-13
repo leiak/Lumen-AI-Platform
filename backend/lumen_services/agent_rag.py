@@ -24,10 +24,11 @@ from __future__ import annotations
 import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from lumen_schemas.citations import CITATION_SNIPPET_CHARS
 from lumen_core.embedding_call_context import (
     EmbeddingCallContext,
     get_embedding_context,
@@ -150,9 +151,33 @@ def _render_context_markdown(
     (``Q&A: <category>``) so the LLM can tell a hand-curated
     Q&A hit from a generic document chunk. The category falls
     back to "未分类" if the entry was created without one.
+
+    P2-2:每段前面加了 ``[知识#N]`` 引用号 —— 模型回答里带这个号,
+    前端就能点开溯源(引用契约,lesson 07)。原来的 ``[Source: ...]``
+    标签保持不变,只是前面多了个引用号。
+    """
+    text, _ = _render_context_markdown_with_citations(chunks, kbs, kb_id_to_name)
+    return text
+
+
+def _render_context_markdown_with_citations(
+    chunks: List[Any],
+    kbs: List[KnowledgeBase],
+    kb_id_to_name: Dict[int, str],
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """渲染 KB 上下文 **并**产出引用清单。
+
+    Args:
+        chunks: RRF 融合后的 chunk 列表。
+        kbs: 本轮参与的 KB。
+        kb_id_to_name: kb_id → KB 名。
+
+    Returns:
+        ``(markdown, citations)`` —— citations 里每条带 ``citation_id``
+        (``知识#N``)、``ref_id``(chunk id)、``title``、``snippet``。
     """
     if not chunks:
-        return ""
+        return "", []
     n_kbs = len(
         {
             (c.get("metadata") or {}).get("kb_id")
@@ -164,9 +189,11 @@ def _render_context_markdown(
     lines = [
         "## Knowledge Context",
         f"The following context was retrieved from {n_kbs} knowledge base(s):",
+        "引用哪一段就在回答里标注对应编号(例如 [知识#1]),便于溯源。",
         "",
     ]
-    for chunk in chunks:
+    citations: List[Dict[str, Any]] = []
+    for idx, chunk in enumerate(chunks, 1):
         # 从 chunk metadata 取 kb_id 和 doc info
         meta = chunk.get("metadata") or {}
         kb_id = meta.get("kb_id")
@@ -182,22 +209,35 @@ def _render_context_markdown(
         if meta.get("source_type") == "faq":
             category = meta.get("question_category") or "未分类"
             q_preview = (meta.get("question_preview") or "").strip() or "(no question)"
-            lines.append(
-                f"[Source: {kb_name} | Q&A: {category}] {q_preview}"
-            )
+            source_label = f"[Source: {kb_name} | Q&A: {category}] {q_preview}"
+            title = f"{kb_name} · Q&A:{category}"
         else:
             doc_filename = (
                 meta.get("filename") or meta.get("source") or "Unknown Document"
             )
             chunk_idx = meta.get("chunk_index", "?")
-            lines.append(
+            source_label = (
                 f"[Source: {kb_name} | Document: {doc_filename} | Chunk #{chunk_idx}]"
             )
-        lines.append(chunk["text"])
+            title = f"{kb_name} · {doc_filename}"
+        # P2-2:引用号 —— 正文里的标记就是它,前端按这个精确匹配。
+        citation_id = f"知识#{idx}"
+        lines.append(f"[{citation_id}] {source_label}")
+        chunk_text = chunk.get("text") or ""
+        lines.append(chunk_text)
+        citations.append(
+            {
+                "citation_id": citation_id,
+                "kind": "knowledge",
+                "ref_id": str(chunk.get("id") or ""),
+                "title": title,
+                "snippet": chunk_text[:CITATION_SNIPPET_CHARS],
+            }
+        )
         lines.append("")
         lines.append("---")
         lines.append("")
-    return "\n".join(lines).rstrip()
+    return "\n".join(lines).rstrip(), citations
 
 
 def build_agent_kb_context(
@@ -216,10 +256,33 @@ def build_agent_kb_context(
     from the remaining accessible KBs. ``user is None`` keeps the
     pre-M38.2 behaviour (widget visitor / cron / fixture) of "see
     everything" for backwards compatibility.
+
+    P2-2:需要引用清单(给前端溯源)请用
+    :func:`build_agent_kb_context_with_citations`;这里只返回正文。
+    """
+    text, _ = build_agent_kb_context_with_citations(
+        agent_id, query, db, user=user
+    )
+    return text
+
+
+def build_agent_kb_context_with_citations(
+    agent_id: int,
+    query: str,
+    db: Session,
+    user: Optional[User] = None,
+) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+    """同 :func:`build_agent_kb_context`,但**同时**返回引用清单。
+
+    P2-2(引用契约):模型回答里带 ``[知识#N]`` 就能反查回这一段原文 ——
+    前端点开角标要显示的就是清单里的 ``snippet``。
+
+    Returns:
+        ``(markdown, citations)``;没有可用 KB 时是 ``(None, [])``。
     """
     agent = db.get(Agent, agent_id)
     if agent is None:
-        return None
+        return None, []
 
     cfg = agent.kb_retrieval_config or {"top_k": 3, "rrf_k": 30}
     if cfg is None:
@@ -234,7 +297,7 @@ def build_agent_kb_context(
         if b.knowledge_base and b.knowledge_base.status == "active"
     ]
     if not active_kbs:
-        return None
+        return None, []
 
     # M38.2.x v2: per-KB RBAC 过滤。``user is None`` 走 graceful open
     # (widget visitor / cron / 老 fixture 不传 user 不破)。
@@ -248,7 +311,7 @@ def build_agent_kb_context(
             if svc.check(db, user, "kb.read", kb.workspace_id)
         ]
         if not active_kbs:
-            return None
+            return None, []
 
     # M27: install an EmbeddingCallContext if the caller hasn't already.
     # The /chat/stream endpoint installs one (with the trace_id from the
@@ -317,13 +380,15 @@ def build_agent_kb_context(
             reset_embedding_context(own_token)
 
     if not per_kb_chunks:
-        return None
+        return None, []
 
     # RRF 融合
     fused = _rrf_fuse(per_kb_chunks, rrf_k=rrf_k, top_n=10)
     if not fused:
-        return None
+        return None, []
 
-    # 拼 markdown
+    # 拼 markdown + 引用清单
     kb_id_to_name = {kb.id: kb.name for kb in active_kbs}
-    return _render_context_markdown(fused, active_kbs, kb_id_to_name)
+    return _render_context_markdown_with_citations(
+        fused, active_kbs, kb_id_to_name
+    )

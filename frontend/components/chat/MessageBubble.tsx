@@ -13,10 +13,14 @@ import {
   DownOutlined,
 } from "@ant-design/icons";
 import { Markdown } from "./Markdown";
-import { Citations } from "./Citations";
+import { Citations, CitationPreviewModal } from "./Citations";
 import { AttachmentChip } from "./AttachmentChip";
 import { AgentStepsPanel } from "./AgentStepsPanel";
-import { extractAgentSteps, extractStopInfo } from "@/lib/chat-sse-utils";
+import {
+  extractAgentSteps,
+  extractCitations,
+  extractStopInfo,
+} from "@/lib/chat-sse-utils";
 import type { Message, CitationSource } from "@/types/chat";
 // markdownToDocx is loaded lazily inside handleExportWord to keep the
 // chat page initial bundle slim (the docx library is ~600KB).
@@ -94,21 +98,17 @@ function parseThinkingContent(content: string): ParsedContent {
 }
 
 /**
- * Pull citations from the message metadata. The backend (and any
- * RAG layer) can attach a `sources` array to the message's
- * metadata; the UI will render it without further plumbing.
+ * Pull citations from the message metadata.
+ *
+ * P2-2:优先用 `metadata.citations` —— 后端把记忆 / 知识库 / 联网搜索
+ * 合并成了一份**统一**引用清单,正文里的角标(`[记忆#550]`)按
+ * `citation_id` 跟它对上。老消息只有 `metadata.sources`(P2-2 之前
+ * 只有联网搜索),退回它。
+ *
+ * 详见 `extractCitations`。
  */
 function extractSources(message: Message): CitationSource[] {
-  const meta = message.metadata;
-  if (!meta || typeof meta !== "object") return [];
-  const raw =
-    (meta as Record<string, any>).sources ||
-    (meta as Record<string, any>).citations ||
-    [];
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (s) => s && (s.title || s.name || s.snippet || s.content || s.url),
-  );
+  return extractCitations(message);
 }
 
 /**
@@ -213,6 +213,10 @@ export function MessageBubble({ message }: MessageBubbleProps) {
   const [exporting, setExporting] = useState<
     null | "word" | "pdf" | "markdown"
   >(null);
+  // P2-2:当前打开溯源弹窗的引用 —— 正文角标和下方角标列表共用。
+  const [previewCitation, setPreviewCitation] = useState<CitationSource | null>(
+    null,
+  );
 
   if (message.role === "user") {
     const attachments = extractAttachments(message);
@@ -427,7 +431,11 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           }}
         >
           <MarkdownBoundary content={answer}>
-            <Markdown content={answer} />
+            <Markdown
+              content={answer}
+              citations={sources}
+              onCitationClick={setPreviewCitation}
+            />
           </MarkdownBoundary>
         </div>
       )}
@@ -460,7 +468,10 @@ export function MessageBubble({ message }: MessageBubbleProps) {
         <div className="chat-bubble__actions">
           {sources.length > 0 && (
             <div className="chat-bubble__actions-row">
-              <Citations sources={sources} />
+              <Citations
+                sources={sources}
+                onPreview={setPreviewCitation}
+              />
             </div>
           )}
           <div className="chat-bubble__actions-row">
@@ -535,6 +546,12 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           </div>
         </div>
       )}
+
+      {/* P2-2:引用溯源弹窗 —— 正文角标和下方角标列表共用 */}
+      <CitationPreviewModal
+        citation={previewCitation}
+        onClose={() => setPreviewCitation(null)}
+      />
     </div>
   );
 }

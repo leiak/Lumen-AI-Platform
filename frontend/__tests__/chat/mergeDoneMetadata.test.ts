@@ -9,7 +9,7 @@
  * it and test it directly.
  */
 import { describe, it, expect } from "vitest";
-import { mergeDoneMetadata } from "@/lib/chat-sse-utils";
+import { mergeDoneMetadata, extractCitations } from "@/lib/chat-sse-utils";
 import type { Message } from "@/types/chat";
 
 const baseMsg: Message = {
@@ -61,5 +61,74 @@ describe("mergeDoneMetadata", () => {
     });
     expect(out).not.toBe(baseMsg);
     expect(baseMsg.metadata).toBeUndefined(); // unchanged
+  });
+
+  // P2-2:统一引用清单 + 正文里解析出的引用标记。
+  it("attaches citations and citation_markers when present", () => {
+    const citations = [
+      {
+        citation_id: "记忆#550",
+        kind: "memory",
+        title: "记忆 · fact",
+        snippet: "本店本月销售额 120 万",
+      },
+    ];
+    const out = mergeDoneMetadata(baseMsg, {
+      content: "", done: true, conversation_id: 1,
+      citations,
+      citation_markers: ["记忆#550"],
+    });
+    expect(out.metadata?.citations).toEqual(citations);
+    expect(out.metadata?.citation_markers).toEqual(["记忆#550"]);
+  });
+
+  it("does not clobber citations with an absent citations field", () => {
+    const msg: Message = {
+      ...baseMsg,
+      metadata: { citations: [{ citation_id: "知识#1" }] },
+    };
+    const out = mergeDoneMetadata(msg, {
+      content: "", done: true, conversation_id: 1, search_status: "ok",
+    });
+    expect(out.metadata?.citations).toEqual([{ citation_id: "知识#1" }]);
+  });
+});
+
+describe("extractCitations", () => {
+  it("优先读统一的 citations 清单", () => {
+    const msg: Message = {
+      ...baseMsg,
+      metadata: {
+        citations: [{ citation_id: "记忆#550", title: "记忆 · fact" }],
+        sources: [{ title: "旧来源" }],
+      },
+    };
+    const out = extractCitations(msg);
+    expect(out).toHaveLength(1);
+    expect(out[0].citation_id).toBe("记忆#550");
+  });
+
+  it("没有 citations 时退回老的 sources", () => {
+    const msg: Message = {
+      ...baseMsg,
+      metadata: { sources: [{ title: "旧来源", url: "https://a" }] },
+    };
+    const out = extractCitations(msg);
+    expect(out).toHaveLength(1);
+    expect(out[0].title).toBe("旧来源");
+  });
+
+  it("空壳条目被过滤掉", () => {
+    const msg: Message = {
+      ...baseMsg,
+      metadata: { citations: [{ foo: "bar" }, { title: "有标题" }] },
+    };
+    const out = extractCitations(msg);
+    expect(out).toHaveLength(1);
+    expect(out[0].title).toBe("有标题");
+  });
+
+  it("没有 metadata 时返回空数组", () => {
+    expect(extractCitations(baseMsg)).toEqual([]);
   });
 });

@@ -89,6 +89,17 @@ export interface CitationSource {
   content?: string;
   /** Relevance score from retrieval (0-1). */
   score?: number;
+  /**
+   * P2-2:统一引用标记 —— 正文里出现的那个角标(如 `记忆#550`)。
+   *
+   * 后端三种来源(记忆 / 知识库 / 联网)共用这一套命名空间,前端按它
+   * 把正文里的角标和引用清单精确对上。
+   */
+  citation_id?: string;
+  /** P2-2:来源类型 —— `memory` / `knowledge` / `web`。 */
+  kind?: string;
+  /** P2-2:原始来源 id(memory block id / chunk id / URL)。 */
+  ref_id?: string;
   /** Free-form extra metadata. */
   [key: string]: any;
 }

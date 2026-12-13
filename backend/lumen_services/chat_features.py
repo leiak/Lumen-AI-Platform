@@ -22,7 +22,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from lumen_schemas.chat import AttachmentRef, ChatRequest, Message as MessageSchema
-from lumen_services.agent_rag import build_agent_kb_context
+from lumen_schemas.citations import (
+    CITATION_SNIPPET_CHARS,
+    Citation,
+    CitationKind,
+)
+from lumen_services.agent_rag import build_agent_kb_context_with_citations
 from lumen_services.agent_security import (
     SOURCE_GUARDRAIL_PROMPT,
     SOURCE_RETRIEVED_FILE,
@@ -75,6 +80,12 @@ class PreparedContext(BaseModel):
     # P2-1b: 本轮注入的记忆引用(block_id / 标签 / 作用域 / 分数)——
     # 引用契约的落地:模型回答里带的 [记忆#<block_id>] 对应这里的一条。
     memory_citations: List[Dict[str, Any]] = Field(default_factory=list)
+    # P2-2: **统一**引用清单(记忆 / 知识库 / 联网搜索)。
+    #
+    # 每条带 ``citation_id``(正文里出现的那个标记,如 ``记忆#12``)、
+    # ``kind``、``title``、``snippet`` —— 前端按 citation_id 把正文里的
+    # 角标和这里对上,点开就能看到原文片段。
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
 
     class Config:
         arbitrary_types_allowed = True
@@ -197,8 +208,10 @@ class ChatFeatureService:
         # before the user message (per spec §6.2 position decision).
         # M38.2.x v2: 透传 self.user 做 per-KB ``kb.read`` 过滤。
         # P1-4:知识库片段打 retrieved_file 标签。
+        # P2-2:每段带 [知识#N] 引用号,模型回答里带上就能溯源。
+        kb_citations: List[Dict[str, Any]] = []
         if agent_id is not None:
-            kb_context = build_agent_kb_context(
+            kb_context, kb_citations = build_agent_kb_context_with_citations(
                 agent_id, request.message, self.db, user=self.user,  # type: ignore[arg-type]
             )
             if kb_context:
@@ -228,10 +241,20 @@ class ChatFeatureService:
             # "system" history entries are dropped — we only inject our own
         messages.append(HumanMessage(content=request.message))
 
+        # P2-2:统一引用清单 —— 记忆 + 知识库 + 联网搜索。
+        # 前端按 citation_id 把正文里的角标和这里对上。
+        citations: List[Dict[str, Any]] = []
+        citations.extend(
+            Citation.from_memory(c).model_dump() for c in memory_ctx.citations
+        )
+        citations.extend(kb_citations)
+        citations.extend(self._build_web_citations(sources))
+
         return PreparedContext(
             messages=messages, sources=sources, search_status=search_status,
             tools=tools, skill_names=skill_names,
             memory_citations=list(memory_ctx.citations),
+            citations=citations,
         )
 
     # —— 记忆(P2-1b)——
@@ -316,10 +339,36 @@ class ChatFeatureService:
     def _render_search_results(results: List[SearchResult]) -> str:
         if not results:
             return ""
-        lines = ["联网搜索结果(供参考,回答时用 [1] [2] 等编号引用):", ""]
+        # P2-2:编号统一到引用契约的命名空间 —— 正文里的标记要和
+        # citations 里的 citation_id 完全一致,前端才能对上。
+        lines = [
+            "联网搜索结果(供参考,引用哪一条就在回答里标注对应编号,"
+            "例如 [网页#1]):",
+            "",
+        ]
         for i, r in enumerate(results, 1):
-            lines.append(f"[{i}] {r.title}")
+            lines.append(f"[网页#{i}] {r.title}")
             lines.append(f"    URL: {r.url}")
             lines.append(f"    摘要: {r.snippet}")
             lines.append("")
         return "\n".join(lines)
+
+    @staticmethod
+    def _build_web_citations(results: List[SearchResult]) -> List[Dict[str, Any]]:
+        """联网搜索结果 → 统一引用清单。
+
+        编号跟 :meth:`_render_search_results` 一致(``网页#N``)。
+        """
+        citations: List[Dict[str, Any]] = []
+        for i, r in enumerate(results, 1):
+            citations.append(
+                {
+                    "citation_id": f"网页#{i}",
+                    "kind": CitationKind.WEB,
+                    "ref_id": r.url,
+                    "title": r.title,
+                    "snippet": (r.snippet or "")[:CITATION_SNIPPET_CHARS],
+                    "url": r.url,
+                }
+            )
+        return citations

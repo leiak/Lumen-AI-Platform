@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from sqlalchemy.orm import Session
 
+from lumen_schemas import citations as citations_schema
 from lumen_services.memory_blocks import (
     DEFAULT_RECALL_KEEP,
     DEFAULT_TOP_K,
@@ -63,6 +64,12 @@ MAX_SNIPPET_CHARS = 500
 #: top_k=5 × 500 字 = 2500 字,加上抬头还在预算内;这个上限是兜底,
 #: 防止将来把 top_k 调大时无声地把 prompt 撑爆。
 MAX_TOTAL_CHARS = 4000
+
+#: 引用清单里每条记忆带的原文摘要长度(字符)—— P2-2 前端溯源用。
+#:
+#: 比注入的 snippet 短:引用清单会进 assistant message 的 msg_metadata,
+#: 要跟着消息一直存着,不能太胖。
+CITATION_SNIPPET_CHARS = citations_schema.CITATION_SNIPPET_CHARS
 
 
 @dataclass
@@ -239,12 +246,15 @@ def build_memory_context(
 
     citations: List[Dict[str, Any]] = []
     for score, block_id, scope, hit in selected:
+        snippet = (getattr(hit.block, "content", "") or "")[:CITATION_SNIPPET_CHARS]
         citations.append(
             {
                 "block_id": block_id,
                 "label": hit.block.label,
                 "scope": scope,
                 "score": round(float(score), 4),
+                # P2-2:前端溯源要看到原文片段,不能只有一个 id。
+                "snippet": snippet,
             }
         )
 

@@ -11,7 +11,7 @@
  * These helpers turn that event stream into the `agent_steps` array
  * rendered by the "执行过程" panel.
  */
-import type { AgentStep, Message } from "@/types/chat";
+import type { AgentStep, CitationSource, Message } from "@/types/chat";
 
 export interface DoneEvent {
   content: string;
@@ -31,6 +31,15 @@ export interface DoneEvent {
   stop_reason?: string;
   /** True when the turn was cut short (budget / no progress). */
   truncated?: boolean;
+  /**
+   * P2-2:统一引用清单 —— 记忆 / 知识库 / 联网搜索合并成一份。
+   *
+   * 每条带 `citation_id`(正文里出现的那个标记,如 `记忆#550`),
+   * 前端按它把正文角标和引用清单对上,点开角标就能溯源。
+   */
+  citations?: CitationSource[];
+  /** P2-2:从正文里解析出的引用标记(去重保序)。 */
+  citation_markers?: string[];
 }
 
 /** One transparency event as it arrives on the wire. */
@@ -85,7 +94,16 @@ export function mergeDoneMetadata(message: Message, ev: DoneEvent): Message {
   const hasSources = ev.sources !== undefined;
   const hasSkills = ev.skills !== undefined;
   const hasStopReason = ev.stop_reason !== undefined;
-  if (!hasSearchStatus && !hasSources && !hasSkills && !hasStopReason) {
+  const hasCitations = ev.citations !== undefined;
+  const hasCitationMarkers = ev.citation_markers !== undefined;
+  if (
+    !hasSearchStatus &&
+    !hasSources &&
+    !hasSkills &&
+    !hasStopReason &&
+    !hasCitations &&
+    !hasCitationMarkers
+  ) {
     return message;
   }
   return {
@@ -98,8 +116,35 @@ export function mergeDoneMetadata(message: Message, ev: DoneEvent): Message {
       ...(hasStopReason
         ? { stop_reason: ev.stop_reason, truncated: ev.truncated === true }
         : {}),
+      // P2-2:统一引用清单 + 正文里的引用标记。
+      ...(hasCitations ? { citations: ev.citations } : {}),
+      ...(hasCitationMarkers ? { citation_markers: ev.citation_markers } : {}),
     },
   };
+}
+
+/**
+ * 读一条消息上的引用清单(P2-2)。
+ *
+ * 优先用 `metadata.citations`(统一清单:记忆 / 知识库 / 联网);
+ * 没有就退回老的 `metadata.sources`(P2-2 之前的消息只有它)。
+ *
+ * 过滤掉既没有标题也没有片段的空壳条目 —— 它们点开是空弹窗。
+ */
+export function extractCitations(message: Message): CitationSource[] {
+  const meta = message.metadata;
+  if (!meta || typeof meta !== "object") return [];
+  const raw = meta as Record<string, any>;
+  const list = Array.isArray(raw.citations)
+    ? raw.citations
+    : Array.isArray(raw.sources)
+      ? raw.sources
+      : [];
+  return list.filter(
+    (c) =>
+      c &&
+      (c.title || c.name || c.snippet || c.content || c.url || c.citation_id),
+  ) as CitationSource[];
 }
 
 /**

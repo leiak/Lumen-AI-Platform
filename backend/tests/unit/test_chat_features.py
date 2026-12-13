@@ -52,7 +52,9 @@ class TestRenderSearchResults:
             SearchResult(title="T2", url="https://b", snippet="S2"),
         ]
         text = feats._render_search_results(results)
-        assert "[1]" in text and "[2]" in text
+        # P2-2:编号统一到引用契约的命名空间(网页#N)——
+        # 正文里的标记必须和 citations 里的 citation_id 完全一致。
+        assert "[网页#1]" in text and "[网页#2]" in text
         assert "https://a" in text and "https://b" in text
         assert "T1" in text and "S1" in text
         assert "联网搜索结果" in text
@@ -178,7 +180,7 @@ class TestPrepare:
         assert "内容来源约定" in sys_msgs[0].content
         # Verify order: attachments first, search second, thinking third
         assert "BODY" in sys_msgs[1].content
-        assert "T" in sys_msgs[2].content and "[1]" in sys_msgs[2].content
+        assert "T" in sys_msgs[2].content and "[网页#1]" in sys_msgs[2].content
         assert "深度思考" in sys_msgs[3].content
 
     def test_prepare_includes_kb_context_when_agent_id_provided(self, feats, monkeypatch):
@@ -186,10 +188,22 @@ class TestPrepare:
         from lumen_services.chat_features import ChatFeatureService
         from lumen_schemas.chat import ChatRequest
 
-        # Mock build_agent_kb_context 返固定字符串
+        # Mock build_agent_kb_context_with_citations 返固定字符串 + 引用清单。
+        # P2-2:KB 片段现在也走统一引用契约,所以要 patch 带引用的那个入口。
         monkeypatch.setattr(
-            "lumen_services.chat_features.build_agent_kb_context",
-            lambda agent_id, query, db, user=None: "## Knowledge Context\n[Source: Test KB]\ntest content",
+            "lumen_services.chat_features.build_agent_kb_context_with_citations",
+            lambda agent_id, query, db, user=None: (
+                "## Knowledge Context\n[知识#1] [Source: Test KB]\ntest content",
+                [
+                    {
+                        "citation_id": "知识#1",
+                        "kind": "knowledge",
+                        "ref_id": "chunk-1",
+                        "title": "Test KB",
+                        "snippet": "test content",
+                    }
+                ],
+            ),
         )
 
         service = ChatFeatureService(db=None, tenant_id=1)
@@ -207,6 +221,8 @@ class TestPrepare:
         assert len(sys_messages) >= 1
         assert "Knowledge Context" in sys_messages[-1].content
         assert "[Source: Test KB]" in sys_messages[-1].content
+        # P2-2:统一引用清单里有这条 KB 引用
+        assert any(c["citation_id"] == "知识#1" for c in ctx.citations)
 
     def test_skills_inject_first(self, feats):
         """Skills (layer 0) are prepended as the FIRST SystemMessage in
