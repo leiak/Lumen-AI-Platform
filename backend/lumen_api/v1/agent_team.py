@@ -305,6 +305,9 @@ def _node_to_sse_payload(node_name: str, state_delta: dict, trace_id: str) -> di
     (would include ``workers_by_id`` etc, too large for SSE frames).
     """
     base = {"step": node_name, "trace_id": trace_id}
+    # LangGraph 对"空更新"的节点(如 plan_review 返回 {})会把 update 发成
+    # ``None`` 而不是 ``{}`` —— 直接 .keys() 会炸 AttributeError。
+    state_delta = state_delta or {}
     if node_name == "load_context":
         return {
             **base,
