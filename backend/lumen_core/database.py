@@ -2590,6 +2590,38 @@ def ensure_eval_runs_table() -> None:
     Base.metadata.create_all(bind=engine)
 
 
+def ensure_agent_memory_blocks_table() -> None:
+    """P2-1: create the ``agent_memory_blocks`` table (tiered agent memory).
+
+    镜像 ``ensure_eval_datasets_table`` 的套路 —— 裸
+    ``Base.metadata.create_all(bind=engine)``(不传 ``tables=[...]``),
+    这样 FK 解析器能看到所有被引用的父表。``create_all`` 本身幂等:
+    已存在的表不会重复建,重跑是 no-op。
+
+    Schema notes(per ``lumen_models/memory_block.py``):
+
+    - ``scope`` + ``scope_key`` 定位记忆的作用域(agent / user /
+      task_class / session)。**跨 scope 检索是合规事故**,所以检索
+      必须同时给这两个条件。
+    - ``block_type`` 三层:``core``(永远可见)/ ``recall``(会话历史派生,
+      可检索)/ ``archival``(任意事实,可检索)。
+    - ``slot_key`` 用 MySQL "多个 NULL 互不相同" 的特性做条件唯一:
+      core 行 ``slot_key = label`` → 同一 (tenant, scope, scope_key,
+      label, version) 唯一;recall / archival 行 ``slot_key IS NULL``
+      → 可以自由追加。配合 ``superseded_by`` 形成版本链。
+    - ``invalidated_at`` / ``invalidated_reason``:矛盾时 invalidate 不
+      delete,行留着可审计。
+    - ``session_id`` / ``turn_id``:lesson 07 的引用契约 —— archival 记录
+      必须带来源引用。
+
+    回归测试:``backend/tests/unit/test_database_migrations.py`` 里跑两遍,
+    第二遍不许抛。
+    """
+    from lumen_models.tenant import Tenant  # noqa: F401
+    from lumen_models.memory_block import AgentMemoryBlock  # noqa: F401
+    Base.metadata.create_all(bind=engine)
+
+
 def ensure_multimodal_embedding_configs_table() -> None:
     """M38.4: create ``multimodal_embedding_configs`` table if missing.
 

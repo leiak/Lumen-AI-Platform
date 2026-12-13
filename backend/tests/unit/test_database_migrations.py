@@ -473,3 +473,73 @@ def test_ensure_content_items_tables_is_idempotent_and_has_orm_indexes():
             assert idx_name in present, (
                 f"{table} 缺少索引 {idx_name}(ensure_content_items_tables 应补齐)"
             )
+
+
+def test_ensure_agent_memory_blocks_table_is_idempotent():
+    """P2-1: 分层记忆块表的建表迁移必须幂等。
+
+    ``Base.metadata.create_all`` 对已存在的表是 no-op,但这个测试锁住
+    两件事:
+
+    1. 跑两遍不抛(1061 Duplicate key / 1060 Duplicate column 那一类);
+    2. 表真的建出来了 —— ``agent_memory_blocks`` 带着 scope / block_type
+       / 版本链 / 失效标记这几组列,以及"条件唯一"那个 unique index。
+
+    条件唯一(index ``uq_amb_slot_version``)是整个 core 版本链的地基:
+    core 行 ``slot_key`` 非空 → 同一 (tenant, scope, scope_key, label,
+    version) 唯一;recall / archival 行 ``slot_key`` 为 NULL → MySQL 允许
+    多行。索引没了,core 块就会出现两条同 label 的生效行。
+    """
+    from lumen_core.database import (
+        ensure_agent_memory_blocks_table,
+        engine,
+    )
+    from sqlalchemy import text as sa_text
+
+    ensure_agent_memory_blocks_table()
+    # 第二遍必须成功。
+    ensure_agent_memory_blocks_table()
+
+    with engine.connect() as conn:
+        cols = {
+            r[0]
+            for r in conn.execute(
+                sa_text(
+                    "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                    "WHERE TABLE_SCHEMA = DATABASE() "
+                    "AND TABLE_NAME = 'agent_memory_blocks'"
+                )
+            ).fetchall()
+        }
+        idx_names = {
+            r[0]
+            for r in conn.execute(
+                sa_text(
+                    "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS "
+                    "WHERE TABLE_SCHEMA = DATABASE() "
+                    "AND TABLE_NAME = 'agent_memory_blocks'"
+                )
+            ).fetchall()
+        }
+
+    assert cols, "agent_memory_blocks 表没建出来"
+    for expected in (
+        "scope",
+        "scope_key",
+        "block_type",
+        "label",
+        "content",
+        "version",
+        "slot_key",
+        "superseded_by",
+        "invalidated_at",
+        "session_id",
+        "turn_id",
+        "content_ref",
+        "importance",
+    ):
+        assert expected in cols, f"agent_memory_blocks 缺列 {expected}"
+
+    assert "uq_amb_slot_version" in idx_names, (
+        "条件唯一索引 uq_amb_slot_version 缺失 —— core 版本链会写出重复生效行"
+    )
