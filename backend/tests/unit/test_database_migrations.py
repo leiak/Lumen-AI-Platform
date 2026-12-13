@@ -692,3 +692,60 @@ def test_ensure_skill_versions_table_is_idempotent():
     assert "uq_skill_versions_skill_version" in _indexes("skill_versions"), (
         "唯一索引 uq_skill_versions_skill_version 缺失 —— 同一版本会写出多行快照"
     )
+
+
+def test_ensure_skill_dependencies_table_is_idempotent():
+    """P2-4: 技能依赖边表的建表迁移必须幂等。
+
+    跑两遍不抛,并且 ``skill_dependencies`` 真的建出来了:依赖边 +
+    版本钉住。
+
+    唯一索引 ``uq_skill_dependency_edge`` 是地基:同一对 (父, 子) 只有
+    一条边(重复声明 = 改钉子,不是加第二条边)。
+    """
+    from lumen_core.database import (
+        ensure_skill_dependencies_table,
+        engine,
+    )
+    from sqlalchemy import text as sa_text
+
+    ensure_skill_dependencies_table()
+    # 第二遍必须成功。
+    ensure_skill_dependencies_table()
+
+    def _columns(table: str) -> set:
+        with engine.connect() as conn:
+            return {
+                r[0]
+                for r in conn.execute(
+                    sa_text(
+                        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = :t"
+                    ),
+                    {"t": table},
+                ).fetchall()
+            }
+
+    def _indexes(table: str) -> set:
+        with engine.connect() as conn:
+            return {
+                r[0]
+                for r in conn.execute(
+                    sa_text(
+                        "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = :t"
+                    ),
+                    {"t": table},
+                ).fetchall()
+            }
+
+    dep_cols = _columns("skill_dependencies")
+    assert dep_cols, "skill_dependencies 表没建出来"
+    for expected in ("skill_id", "depends_on_skill_id", "pinned_version"):
+        assert expected in dep_cols, f"skill_dependencies 缺列 {expected}"
+
+    assert "uq_skill_dependency_edge" in _indexes("skill_dependencies"), (
+        "唯一索引 uq_skill_dependency_edge 缺失 —— 同一对依赖会写出多条边"
+    )

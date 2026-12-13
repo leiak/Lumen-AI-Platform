@@ -155,6 +155,7 @@ def db():
 def skill(db):
     """建一个测试技能,结束清掉。"""
     from lumen_models.skill import Skill
+    from lumen_models.skill_dependency import SkillDependency
     from lumen_models.skill_version import SkillVersion
 
     suffix = uuid.uuid4().hex[:8]
@@ -175,6 +176,12 @@ def skill(db):
     db.query(SkillVersion).filter(SkillVersion.skill_id == skill_id).delete(
         synchronize_session=False
     )
+    db.query(SkillDependency).filter(SkillDependency.skill_id == skill_id).delete(
+        synchronize_session=False
+    )
+    db.query(SkillDependency).filter(
+        SkillDependency.depends_on_skill_id == skill_id
+    ).delete(synchronize_session=False)
     db.query(Skill).filter(Skill.id == skill_id).delete(synchronize_session=False)
     db.commit()
 

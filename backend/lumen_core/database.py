@@ -2678,6 +2678,25 @@ def ensure_skill_versions_table() -> None:
     Base.metadata.create_all(bind=engine)
 
 
+def ensure_skill_dependencies_table() -> None:
+    """P2-4: create the ``skill_dependencies`` table (skill dependency edges).
+
+    依赖边 + 版本钉住。唯一索引 ``uq_skill_dependency_edge`` 保证同一对
+    (父, 子) 只有一条边(重复声明 = 改钉子,不是加第二条边)。
+
+    同样是裸 ``Base.metadata.create_all(bind=engine)``,让 FK 解析器能
+    看到 ``skills`` 父表;``create_all`` 自带 ``CREATE TABLE IF NOT
+    EXISTS``,重跑是 no-op。
+
+    回归测试:``backend/tests/unit/test_database_migrations.py`` 里跑两遍,
+    第二遍不许抛。
+    """
+    from lumen_models.tenant import Tenant  # noqa: F401
+    from lumen_models.skill import Skill  # noqa: F401
+    from lumen_models.skill_dependency import SkillDependency  # noqa: F401
+    Base.metadata.create_all(bind=engine)
+
+
 def ensure_multimodal_embedding_configs_table() -> None:
     """M38.4: create ``multimodal_embedding_configs`` table if missing.
 

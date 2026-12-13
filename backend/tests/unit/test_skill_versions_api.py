@@ -1,12 +1,16 @@
-"""P2-4: 技能版本化 API。
+"""P2-4: 技能版本化 API + 依赖先行的注入顺序。
 
-覆盖建技能 / 改内容 / 查历史 / 回滚 / 删技能 / 市场重装同步:
+覆盖两条链路:
 
-- 改内容必须**推进版本号**并留下历史快照;
-- 回滚必须写成**新版本**(历史不删);
-- 市场重装**不再静默覆盖** —— 旧内容留在历史里。
+1. **API** —— 建技能 / 改内容 / 查历史 / 回滚 / 声明依赖 / 删依赖;
+   改内容必须**推进版本号**并留下历史快照,回滚必须写成**新版本**。
 
-API 层走 dev DB + TestClient(bearer auth 用 ``dependency_overrides``)。
+2. **注入顺序** —— ``SkillRunner.get_active_skills`` 注入的技能必须
+   **依赖先行**(课程 lesson 10 Voyager 的 ``Skill.topo_order()``):
+   被依赖的技能排在依赖它的技能**前面**。
+
+API 层走 dev DB + TestClient(bearer auth 用 ``dependency_overrides``),
+注入层直接调 service。
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from lumen_core.database import SessionLocal
 from lumen_models.skill import Skill
+from lumen_models.skill_dependency import SkillDependency
 from lumen_models.skill_version import SkillVersion
 
 
@@ -85,6 +90,12 @@ def tenant_skills(tmp_user):
         db.query(SkillVersion).filter(SkillVersion.skill_id.in_(ids)).delete(
             synchronize_session=False
         )
+        db.query(SkillDependency).filter(
+            SkillDependency.skill_id.in_(ids)
+        ).delete(synchronize_session=False)
+        db.query(SkillDependency).filter(
+            SkillDependency.depends_on_skill_id.in_(ids)
+        ).delete(synchronize_session=False)
         db.query(Skill).filter(Skill.id.in_(ids)).delete(synchronize_session=False)
         db.commit()
         db.close()
@@ -242,6 +253,9 @@ def test_删除技能连带清掉版本历史(client, auth, tmp_user):
             db.query(SkillVersion).filter(
                 SkillVersion.skill_id == skill_id
             ).delete(synchronize_session=False)
+            db.query(SkillDependency).filter(
+                SkillDependency.skill_id == skill_id
+            ).delete(synchronize_session=False)
             db.query(Skill).filter(Skill.id == skill_id).delete(
                 synchronize_session=False
             )
@@ -341,6 +355,9 @@ def test_市场重装不静默覆盖_留历史并推进版本(client, auth, tmp_
         if skill_id:
             db.query(SkillVersion).filter(
                 SkillVersion.skill_id == skill_id
+            ).delete(synchronize_session=False)
+            db.query(SkillDependency).filter(
+                SkillDependency.skill_id == skill_id
             ).delete(synchronize_session=False)
             db.query(Skill).filter(Skill.id == skill_id).delete(
                 synchronize_session=False

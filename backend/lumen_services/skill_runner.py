@@ -18,6 +18,7 @@ from lumen_models.skill import Skill
 from lumen_models.skill_marketplace import InstalledSkill, SkillMarketplace
 from lumen_services.skill_executors import get_executor
 from lumen_services.skill_executors.prompt import PromptExecutor
+from lumen_services.skill_dependencies import resolve_order
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,11 @@ class SkillRunner:
             .all()
         )
 
+        # P2-4: 依赖先行的注入顺序 —— 拓扑排序把"我依赖的技能"排在前面
+        # (课程 lesson 10 Voyager 的 Skill.topo_order)。成环时退回主键序
+        # 并告警(resolve_order 内部处理),不让注入整条链路挂掉。
+        rows_with_skill = _order_by_dependencies(db, rows_with_skill)
+
         prompts: List[RenderedSkill] = []
         tools: List[BaseTool] = []
 
@@ -213,6 +219,36 @@ def _dispatch_one(
             "(type=%s): %s",
             market.id, market.type, e,
         )
+
+
+def _order_by_dependencies(db: Session, rows: list) -> list:
+    """按依赖拓扑序重排技能行 —— **依赖先行**。
+
+    P2-4(课程 lesson 10 Voyager):被依赖的技能要排在依赖它的技能**前面**,
+    这样 LLM 先读到前置约定,再读到主技能。
+
+    排序是**稳定**的:没有依赖关系的技能之间保持原来的主键序。
+
+    Args:
+        db: 数据库会话。
+        rows: ``(SkillMarketplace, skill_pk, skill_content)`` 行列表。
+
+    Returns:
+        重排后的行列表。
+    """
+    if len(rows) < 2:
+        return rows
+    pks = [row[1] for row in rows]
+    try:
+        order = resolve_order(db, pks)
+    except Exception as exc:  # noqa: BLE001 —— 排序失败不该拖垮整条注入链路
+        logger.warning(
+            "get_active_skills: 依赖排序失败,退回原序 (skills=%s): %s",
+            pks, exc,
+        )
+        return rows
+    rank = {pk: index for index, pk in enumerate(order)}
+    return sorted(rows, key=lambda row: rank.get(row[1], len(rank)))
 
 
 @dataclass

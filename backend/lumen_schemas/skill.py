@@ -98,7 +98,7 @@ class CompositeTypeConfig(BaseModel):
     steps: list = Field(...)  # list of {skill_id, input_mapping}
 
 
-# === P2-4: 技能版本化 schemas ===
+# === P2-4: 技能版本化 + 依赖边 schemas ===
 
 
 class SkillVersionResponse(BaseModel):
@@ -128,6 +128,36 @@ class SkillVersionResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class SkillDependencyResponse(BaseModel):
+    """一条技能依赖边。
+
+    Attributes:
+        skill_id: 依赖方(父技能)id。
+        depends_on_skill_id: 前置技能(子技能)id。
+        pinned_version: 父技能钉住的前置版本(可空 = 没钉)。
+        current_version: 前置技能的**当前**版本。
+        stale: 钉子是否陈旧(钉的版本 ≠ 前置当前版本)。
+    """
+
+    skill_id: int
+    depends_on_skill_id: int
+    pinned_version: Optional[str] = None
+    current_version: Optional[str] = None
+    stale: bool = False
+
+
+class SkillDependencyCreate(BaseModel):
+    """声明依赖边的请求体。
+
+    Attributes:
+        depends_on_skill_id: 前置技能 id。
+        pinned_version: 显式钉住的前置版本;不传则钉住前置**当前**版本。
+    """
+
+    depends_on_skill_id: int
+    pinned_version: Optional[str] = None
 
 
 class SkillRollbackRequest(BaseModel):

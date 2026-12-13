@@ -92,8 +92,9 @@ from lumen_core.database import (
     ensure_agent_memory_blocks_table,
     # P2-3: 情节记忆表(agent_reflections + agent_reflection_counters)
     ensure_agent_reflections_tables,
-    # P2-4: 技能版本化(skill_versions 历史表)
+    # P2-4: 技能版本化(skill_versions 历史表 + skill_dependencies 依赖边)
     ensure_skill_versions_table,
+    ensure_skill_dependencies_table,
     # Phase 1 Group A 1.5 (2026-09-03): failed_tasks DLQ table
     ensure_failed_tasks_table,
     # Phase 1 Group A 3.4 (2026-09-04): UNIQUE × soft-delete 冲突修复。
@@ -613,6 +614,7 @@ def _run_ensure_migrations() -> None:
         ensure_agent_memory_blocks_table,
         ensure_agent_reflections_tables,
         ensure_skill_versions_table,
+        ensure_skill_dependencies_table,
         ensure_failed_tasks_table,
         ensure_users_unique_dedup,
         ensure_model_configs_unique_dedup,
@@ -742,9 +744,10 @@ def _run_ensure_migrations() -> None:
     # P2-3: 情节记忆表(agent_reflections + agent_reflection_counters)——
     # 教训按**试次计数**过期,不是按墙钟(课程 lesson 03 hard reject)。
     ensure_agent_reflections_tables()
-    # P2-4: 技能版本化表(skill_versions)——
-    # 技能内容变更留历史快照,可查可回滚。
+    # P2-4: 技能版本化表(skill_versions + skill_dependencies)——
+    # 技能内容变更留历史快照,依赖边可排"依赖先行"的注入顺序。
     ensure_skill_versions_table()
+    ensure_skill_dependencies_table()
     # Phase 1 Group A 1.5 (2026-09-03): failed_tasks DLQ 表 — admin
     # 通过 /admin/tasks/failed 查 / 重派 / ack 失败任务
     ensure_failed_tasks_table()
