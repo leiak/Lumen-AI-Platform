@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from . import auth, knowledge, agent, agent_team, workflow, workflow_template, mcp, users, chat, roles, skills, memory, models, notifications, settings, dashboard, document, skill_market, electron_ws, nlp, vision, logs, screen, workflow_nodes, admin_skills, export
+from . import auth, knowledge, agent, agent_team, agent_team_runs, workflow, workflow_template, mcp, users, chat, roles, skills, memory, models, notifications, settings, dashboard, document, skill_market, electron_ws, nlp, vision, logs, screen, workflow_nodes, admin_skills, export
 from . import image_generation  # M22 /api/v1/image-generation/* (Task 11)
 from . import external as external_public  # public /external/* widget routes (Task 7)
 from . import external_apps  # admin /external-apps/* routes (placeholder, Task 16 fills in CRUD)
@@ -12,6 +12,7 @@ router.include_router(auth.router)
 router.include_router(knowledge.router)
 router.include_router(agent.router)
 router.include_router(agent_team.router)
+router.include_router(agent_team_runs.router)  # /agent-teams/{tid}/runs (M39 P2-5)
 router.include_router(workflow.router)
 router.include_router(workflow_template.router)
 router.include_router(mcp.router)

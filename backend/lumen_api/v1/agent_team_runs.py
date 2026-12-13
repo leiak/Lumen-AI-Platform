@@ -1,0 +1,271 @@
+"""HTTP routes for the M39 ``/runs`` surface — persisted team runs + HiTL.
+
+这一组 endpoint 是 M39 deprecation 后的**主路径**;``/agent-teams/{id}/chat``
+与 ``/chat/stream`` 已在 sunset 日历上(2027-01-31),原因写在
+``lumen_api/deprecation.py`` 的 registry 里。
+
+    POST /agent-teams/{tid}/runs                        建 run 记录
+    GET  /agent-teams/{tid}/runs                        run 列表
+    GET  /agent-teams/{tid}/runs/{rid}                  run 详情
+    GET  /agent-teams/{tid}/runs/{rid}/stream           SSE 执行流(主入口)
+    POST /agent-teams/{tid}/runs/{rid}/resume           HiTL 决策
+    GET  /agent-teams/{tid}/runs/{rid}/checkpoints      checkpoint 列表
+    GET  /agent-teams/{tid}/runs/{rid}/checkpoints/{cid} 单 checkpoint
+
+为什么 POST /runs 与 GET /runs/{rid}/stream 是两个 endpoint:HiTL 中断
+之后前端要能**重新订阅**流(决策提交 → 再连一次 stream)。一个 SSE 连接
+只干一件事,POST 回 JSON、stream 走 SSE。
+"""
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
+
+from lumen_api.v1.agent_team import _verify_team
+from lumen_api.v1.auth import get_current_user
+from lumen_core.database import get_db
+from lumen_models.agent_team_run import AgentRun
+from lumen_models.user import User
+from lumen_schemas.agent_team_run import (
+    AgentRunCreate,
+    AgentRunResponse,
+    AgentRunResumeRequest,
+    CheckpointSummary,
+)
+from lumen_schemas.common import PaginatedResponse, SingleResponse
+from lumen_services.agents.runner import (
+    CheckpointUnavailableError,
+    RunNotFoundError,
+    TeamRunError,
+    TeamRunner,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/agent-teams", tags=["agent-teams"])
+
+
+def _to_response(run: AgentRun) -> AgentRunResponse:
+    """ORM AgentRun → wire 形状。``interrupt_payload`` 原样透传(JSON 列)。"""
+    return AgentRunResponse(
+        id=run.id,
+        team_id=run.team_id,
+        conversation_id=run.conversation_id,
+        user_id=run.user_id,
+        status=run.status,
+        thread_id=run.thread_id,
+        checkpoint_ns=run.checkpoint_ns or "",
+        latest_checkpoint_id=run.latest_checkpoint_id,
+        interrupt_payload=run.interrupt_payload,
+        final_answer=run.final_answer,
+        msg_metadata=run.msg_metadata,
+        token_count=run.token_count or 0,
+        latency_ms=run.latency_ms or 0,
+        error_message=run.error_message,
+        awaiting_since_at=run.awaiting_since_at,
+        created_at=run.created_at,
+        updated_at=run.updated_at,
+    )
+
+
+def _http_error(exc: TeamRunError) -> HTTPException:
+    """facade 异常 → HTTPException(404 / 409 / 503 ...)。"""
+    return HTTPException(status_code=exc.status_code, detail=str(exc))
+
+
+@router.post(
+    "/{team_id}/runs",
+    response_model=SingleResponse[AgentRunResponse],
+    status_code=201,
+)
+async def create_run(
+    team_id: int,
+    data: AgentRunCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """建一次团队 run 的记录,返回 ``run_id`` / ``thread_id`` / ``status``。
+
+    **这一步不执行图** —— 执行在 ``GET /runs/{rid}/stream``。这样 HiTL
+    之后前端能重新订阅流(一个 SSE 连接只干一件事)。
+    """
+    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    try:
+        run = runner.start(
+            team_id=team_id,
+            message=data.message,
+            conversation_id=data.conversation_id,
+            route_policy=data.route_policy,
+            member_ids=data.member_ids,
+            enable_hil=data.enable_hil,
+        )
+    except TeamRunError as exc:
+        raise _http_error(exc)
+    return SingleResponse(data=_to_response(run))
+
+
+@router.get(
+    "/{team_id}/runs",
+    response_model=PaginatedResponse[AgentRunResponse],
+)
+async def list_runs(
+    team_id: int,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    status: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """列团队下的 run(倒序)。"""
+    _verify_team(team_id, current_user, db)
+    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    rows, total = runner.list_runs(
+        team_id, page=page, page_size=page_size, status=status
+    )
+    return PaginatedResponse(
+        data=[_to_response(r) for r in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get(
+    "/{team_id}/runs/{run_id}",
+    response_model=SingleResponse[AgentRunResponse],
+)
+async def get_run(
+    team_id: int,
+    run_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """run 详情(含 HiTL payload)。前端轮询用这个拿最新状态。"""
+    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    try:
+        run = runner.get_run(run_id, team_id=team_id)
+    except TeamRunError as exc:
+        raise _http_error(exc)
+    return SingleResponse(data=_to_response(run))
+
+
+@router.get("/{team_id}/runs/{run_id}/stream")
+async def stream_run(
+    team_id: int,
+    run_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """SSE 执行流 —— run 的主入口。
+
+    事件:``run_started`` / ``node_start`` / ``node_end`` / ``interrupt`` /
+    ``run_done`` / ``error``。
+
+    中断(HiTL)时流会**正常关闭**(不是异常)—— 前端拿到 ``interrupt``
+    事件后渲染审批控件,提交决策后重新订阅本端点续跑。
+    """
+    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+
+    async def generate():
+        try:
+            async for event in runner.stream(run_id):
+                data = event.get("data") or {}
+                yield (
+                    f"event: {event.get('event')}\n"
+                    f"data: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+                )
+        except RunNotFoundError as exc:
+            yield (
+                "event: error\n"
+                f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+            )
+        except CheckpointUnavailableError as exc:
+            yield (
+                "event: error\n"
+                f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("run %s stream failed", run_id)
+            yield (
+                "event: error\n"
+                f"data: {json.dumps({'error': f'{type(exc).__name__}: {exc}'}, ensure_ascii=False)}\n\n"
+            )
+
+    return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+@router.post(
+    "/{team_id}/runs/{run_id}/resume",
+    response_model=SingleResponse[AgentRunResponse],
+)
+async def resume_run(
+    team_id: int,
+    run_id: int,
+    data: AgentRunResumeRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """提交 HiTL 决策,把 run 从"等待审批"放回 running。
+
+    决策落到 ``AgentRun.interrupt_payload['decision']`` —— LangGraph 的
+    静态中断不会把 resume 值交给节点,只能走 DB。
+
+    返回后前端重新订阅 ``GET /runs/{rid}/stream`` 续跑。
+    """
+    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    try:
+        run = runner.resume(
+            run_id,
+            data.action,
+            data.payload,
+            team_id=team_id,
+        )
+    except TeamRunError as exc:
+        raise _http_error(exc)
+    return SingleResponse(data=_to_response(run))
+
+
+@router.get(
+    "/{team_id}/runs/{run_id}/checkpoints",
+    response_model=SingleResponse[List[CheckpointSummary]],
+)
+async def list_checkpoints(
+    team_id: int,
+    run_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """列 run 的 LangGraph checkpoint(新 → 旧)—— 时间旅行面板的数据源。"""
+    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    try:
+        runner.get_run(run_id, team_id=team_id)
+        items = runner.list_checkpoints(run_id)
+    except TeamRunError as exc:
+        raise _http_error(exc)
+    return SingleResponse(data=items)
+
+
+@router.get(
+    "/{team_id}/runs/{run_id}/checkpoints/{checkpoint_id}",
+    response_model=SingleResponse[Dict[str, Any]],
+)
+async def get_checkpoint(
+    team_id: int,
+    run_id: int,
+    checkpoint_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """单个 checkpoint 的完整内容(含 state 快照)。"""
+    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    try:
+        runner.get_run(run_id, team_id=team_id)
+        payload = runner.get_checkpoint(run_id, checkpoint_id)
+    except TeamRunError as exc:
+        raise _http_error(exc)
+    return SingleResponse(data=payload)
