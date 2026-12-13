@@ -7,14 +7,17 @@ Spec 决策见 docs-internal/superpowers/specs/2026-09-29-multi-agent-team-upgra
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
-from typing import Optional
+import time
+from typing import Optional, Sequence
 
 from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg_pool import ConnectionPool
 
 from lumen_core.config import settings
+from lumen_core.metrics import team_checkpoint_write_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +37,49 @@ def _redact_url(url: str) -> str:
         user, _ = userinfo.split(":", 1)
         return f"{scheme}://{user}:***@{hostpart}"
     return url
+
+
+class TimedPostgresSaver(PostgresSaver):
+    """PostgresSaver + checkpoint 写入耗时埋点(M39 T1.17 指标)。
+
+    为什么是**子类**而不是代理对象:``langgraph.pregel`` 到处做
+    ``isinstance(checkpointer, BaseCheckpointSaver)`` 判断(见
+    ``langgraph/pregel/main.py``),``__getattr__`` 代理会被判假,图直接
+    当成"没有 checkpointer"。
+
+    埋点覆盖两类写入:``put``(checkpoint 本体,一次 3 张表的 INSERT)和
+    ``put_writes``(节点的中间写)。两者都进
+    ``lumen_team_checkpoint_write_seconds`` histogram —— PG 慢时这个
+    直方图会先于业务指标报警。
+    """
+
+    def put(self, config, checkpoint, metadata, new_versions):
+        started = time.perf_counter()
+        try:
+            return super().put(config, checkpoint, metadata, new_versions)
+        finally:
+            _observe_checkpoint_write(started)
+
+    def put_writes(
+        self,
+        config,
+        writes: Sequence[tuple[str, object]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
+        started = time.perf_counter()
+        try:
+            super().put_writes(config, writes, task_id, task_path)
+        finally:
+            _observe_checkpoint_write(started)
+
+
+def _observe_checkpoint_write(started: float) -> None:
+    """记录一次 checkpoint 写入耗时(指标失败不能影响主流程)。"""
+    try:
+        team_checkpoint_write_seconds.observe(time.perf_counter() - started)
+    except Exception:  # noqa: BLE001
+        logger.debug("checkpoint write metric failed", exc_info=True)
 
 
 class CheckpointerService:
@@ -81,7 +127,7 @@ class CheckpointerService:
                         # PostgresSaver.__init__ 抛错,pool 还有引用可走
                         # finally 显式 close,不会泄漏 socket / fd。
                         cls._pool = pool
-                        cls._saver = PostgresSaver(pool)
+                        cls._saver = TimedPostgresSaver(pool)
                     except Exception:
                         # 清理半构造状态,不让下次 get() 看到 stale 引用
                         cls._pool = None
@@ -152,3 +198,32 @@ class CheckpointerService:
                 )
             cls._pool = None
         cls._saver = None
+
+
+async def checkpointer_health_loop(
+    shutdown: asyncio.Event,
+    interval: float = 30.0,
+) -> None:
+    """每 ``interval`` 秒更新 ``lumen_postgres_health`` Gauge。
+
+    lifespan 后台任务(只在 ``LANGGRAPH_CHECKPOINT_ENABLED=true`` 时启)。
+    Gauge 语义:1 = PG 通,0 = 不通。Prometheus 抓的是 last value,值不变
+    = 上一帧 healthy;Alertmanager 规则 ``lumen_postgres_health == 0``
+    持续 N 分钟才告警,避免瞬时抖动误报。
+
+    ``CheckpointerService.health()`` 是阻塞的 PG round-trip,放到
+    ``asyncio.to_thread`` 里跑,不占事件循环。
+    """
+    from lumen_core.metrics import postgres_health
+
+    while not shutdown.is_set():
+        try:
+            healthy = await asyncio.to_thread(CheckpointerService.health)
+            postgres_health.set(1 if healthy else 0)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("checkpointer health loop error: %s", exc)
+            postgres_health.set(0)
+        try:
+            await asyncio.wait_for(shutdown.wait(), timeout=interval)
+        except asyncio.TimeoutError:
+            continue

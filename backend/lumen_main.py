@@ -406,6 +406,8 @@ class LifespanState:
     celery_queue_monitor_shutdown: Optional["asyncio.Event"] = None
     slo_budget_calculator_task: Optional["asyncio.Task"] = None
     slo_budget_calculator_shutdown: Optional["asyncio.Event"] = None
+    checkpointer_health_task: Optional["asyncio.Task"] = None
+    checkpointer_health_shutdown: Optional["asyncio.Event"] = None
 
 
 async def _shutdown(state: LifespanState) -> None:
@@ -467,6 +469,25 @@ async def _shutdown(state: LifespanState) -> None:
             import logging as _shutdown_logger
             _shutdown_logger.getLogger(__name__).warning(
                 "slo_budget_calculator shutdown error: %s", e,
+            )
+    # M39 T1.17 (2026-12-13):checkpointer PG 健康探测循环优雅退出。
+    # 同 celery_queue_monitor 套路 —— Event + wait_for 5s + cancel。
+    # 必须早于 CheckpointerService.close():循环里还在做 PG round-trip,
+    # pool 先关就会刷一串 health check failed warning。
+    if state.checkpointer_health_task is not None and state.checkpointer_health_shutdown is not None:
+        state.checkpointer_health_shutdown.set()
+        try:
+            await asyncio.wait_for(state.checkpointer_health_task, timeout=5.0)
+        except asyncio.TimeoutError:
+            state.checkpointer_health_task.cancel()
+            import logging as _shutdown_logger
+            _shutdown_logger.getLogger(__name__).warning(
+                "checkpointer_health_loop didn't exit in 5s; cancelled"
+            )
+        except Exception as e:  # noqa: BLE001
+            import logging as _shutdown_logger
+            _shutdown_logger.getLogger(__name__).warning(
+                "checkpointer_health_loop shutdown error: %s", e,
             )
     # Phase 1 Group B 4.4 Day 5 (2026-09-06): OTel BatchSpanProcessor 强制 flush。
     # BatchSpanProcessor 默认 5s flush 间隔 —— uvicorn 收 SIGTERM 立刻退出
@@ -915,6 +936,32 @@ async def _lifespan(app: FastAPI):
     # close 释放半构造 pool,下次重启是干净的初始化。
     if settings.LANGGRAPH_CHECKPOINT_ENABLED:
         CheckpointerService.setup()
+        # M39 T1.17 (2026-12-13):起 PG 健康探测循环,每 30s 更新
+        # ``lumen_postgres_health`` Gauge(1=通 / 0=不通)。
+        # Alertmanager 规则 ``lumen_postgres_unhealthy`` 靠它告警 ——
+        # PG 挂了但没人在 30s 内发现的话,resume 会一路 503。
+        from lumen_core.checkpointer import checkpointer_health_loop
+
+        state.checkpointer_health_shutdown = asyncio.Event()
+        state.checkpointer_health_task = asyncio.create_task(
+            checkpointer_health_loop(state.checkpointer_health_shutdown),
+            name="lumen.checkpointer_health",
+        )
+        import logging as _lifespan_logger
+
+        _lifespan_logger.getLogger(__name__).info(
+            "checkpointer_health_loop started (interval=30s)",
+        )
+    else:
+        # 功能未启用 —— Gauge 保持默认 0 会被 ``== 0`` 规则误判成"PG 挂了"。
+        # 这里显式置 1:Gauge 语义是"checkpoint 这条路可用",未启用 = 不走
+        # 这条路 = 没有故障。
+        try:
+            from lumen_core.metrics import postgres_health
+
+            postgres_health.set(1)
+        except Exception:  # noqa: BLE001
+            pass
 
     # Phase 0 Unit 2 (2026-09-02):标记 startup 跑完。
     # 必须在所有 ensure_* / scheduler 启动之后才 flip,否则 readiness
@@ -1036,6 +1083,8 @@ async def ready():
       - Ollama(GET /api/tags,async httpx)
       - Elasticsearch(cluster.health,尊重 ES_ENABLED 开关 — 关时返
         skipped=True 不阻塞,避免 FAISS-only 部署被 ES 拖死)
+      - Postgres(M39 T1.17:LangGraph CheckpointerService round-trip ——
+        只在 LANGGRAPH_CHECKPOINT_ENABLED=true 时探,关时 skipped=True)
 
     任一 probe 返回 {"ok": False} → 整体 degraded → 503。K8s readinessProbe
     据此摘流量。各 probe 内部 try/except,永远不会向上抛异常。
@@ -1052,12 +1101,13 @@ async def ready():
     # 并行跑 5 个 probe。return_exceptions=True 防御性兜底:即使 probe
     # helper 自己有 bug 抛异常,readiness 也不会让其他 probe 的结果丢掉。
     # 正常路径下各 probe 已 swallow exception,这里其实不会拿到 exception。
-    mysql_r, redis_r, storage_r, ollama_r, es_r = await asyncio.gather(
+    mysql_r, redis_r, storage_r, ollama_r, es_r, pg_r = await asyncio.gather(
         _probe_mysql(),
         _probe_redis(),
         _probe_storage(),
         _probe_ollama(),
         _probe_elasticsearch(),
+        _probe_postgres(),
         return_exceptions=True,
     )
 
@@ -1074,6 +1124,7 @@ async def ready():
         "storage": _coerce(storage_r),
         "ollama": _coerce(ollama_r),
         "elasticsearch": _coerce(es_r),
+        "postgres": _coerce(pg_r),
     }
     overall_ok = all(c["ok"] for c in checks.values())
     payload = {
@@ -1113,6 +1164,30 @@ async def _probe_mysql() -> dict:
         from lumen_core.database import engine
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
+    try:
+        await asyncio.wait_for(asyncio.to_thread(_sync), timeout=_PROBE_TIMEOUT_S)
+        return {"ok": True}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:120]}
+
+
+async def _probe_postgres() -> dict:
+    """Postgres probe:LangGraph CheckpointerService 的 PG round-trip。
+
+    只在 ``LANGGRAPH_CHECKPOINT_ENABLED=true`` 时探 —— 功能没开就不该
+    让 readiness 503(部署形态不同:有的环境故意不开 checkpointer)。
+    关时返 ``{"ok": True, "skipped": True}``,与 ES 的 skipped 语义一致。
+    """
+    from lumen_core.config import settings as _settings
+
+    if not _settings.LANGGRAPH_CHECKPOINT_ENABLED:
+        return {"ok": True, "skipped": True}
+
+    def _sync() -> bool:
+        from lumen_core.checkpointer import CheckpointerService
+
+        return CheckpointerService.health()
+
     try:
         await asyncio.wait_for(asyncio.to_thread(_sync), timeout=_PROBE_TIMEOUT_S)
         return {"ok": True}
