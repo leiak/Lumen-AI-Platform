@@ -303,50 +303,18 @@ def _node_to_sse_payload(node_name: str, state_delta: dict, trace_id: str) -> di
 
     Keep keys small + serializable; never include the whole state
     (would include ``workers_by_id`` etc, too large for SSE frames).
+
+    P2-5: 投影逻辑搬到 ``state_graph.node_summary`` —— legacy
+    ``/chat/stream`` 与新的 ``/runs/{rid}/stream`` 共用同一份,两边
+    "执行过程"折叠区展示同样的字段。
     """
-    base = {"step": node_name, "trace_id": trace_id}
-    # LangGraph 对"空更新"的节点(如 plan_review 返回 {})会把 update 发成
-    # ``None`` 而不是 ``{}`` —— 直接 .keys() 会炸 AttributeError。
-    state_delta = state_delta or {}
-    if node_name == "load_context":
-        return {
-            **base,
-            "conversation_id": state_delta.get("conversation", {}).get("id"),
-            "workers_count": len(state_delta.get("workers_by_id", {})),
-        }
-    if node_name == "decide_routing":
-        return {
-            **base,
-            "policy": state_delta.get("policy"),
-            "chosen_count": len(state_delta.get("chosen_member_ids", [])),
-            "manager_reasoning": state_delta.get("manager_reasoning"),
-        }
-    if node_name == "run_worker":
-        outputs = state_delta.get("worker_outputs", [])
-        if outputs:
-            wo = outputs[0]
-            response = wo.get("response", "")
-            return {
-                **base,
-                "member_id": wo.get("member_id"),
-                "agent_id": wo.get("agent_id"),
-                "agent_name": wo.get("agent_name"),
-                "response_preview": response[:200],
-            }
-        return {**base, "error": "run_worker emitted no outputs"}
-    if node_name == "aggregate":
-        return {
-            **base,
-            "final_answer_preview": (state_delta.get("final_answer") or "")[:200],
-        }
-    if node_name == "persist":
-        return {
-            **base,
-            "conversation_id": state_delta.get("conversation_id"),
-            "routing_decision": state_delta.get("routing_decision"),
-            "final_answer": state_delta.get("final_answer"),
-        }
-    return {**base, "delta_keys": list(state_delta.keys())}
+    from lumen_services.agents.state_graph import node_summary
+
+    return {
+        "step": node_name,
+        "trace_id": trace_id,
+        **node_summary(node_name, state_delta),
+    }
 
 
 # M39: /chat/stream also on the sunset calendar — see /chat above for

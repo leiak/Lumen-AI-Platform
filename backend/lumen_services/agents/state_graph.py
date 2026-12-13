@@ -38,7 +38,10 @@ from lumen_models.chat import Conversation, Message
 from lumen_services.agent_service import AgentService
 from lumen_services.agent_security import SOURCE_RETRIEVED_FILE, tag_content
 from lumen_services.agents.manager import ManagerDecider, select_workers_by_policy
-from lumen_services.agents.team import DEFAULT_AGGREGATOR_PROMPT
+from lumen_services.agents.team import (
+    DEFAULT_AGGREGATOR_PROMPT,
+    resolve_team_conversation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,10 @@ class TeamRunState(TypedDict, total=False):
     request_conversation_id: Optional[int]
     request_member_ids: Optional[List[int]]
     request_route_policy: Optional[str]
+    # P2-5: 本次 run 的 AgentRun.id。给了 → load_context / persist 写的
+    # message 挂上 run_id(``messages.run_id`` FK),前端能把一条 run 的
+    # 消息串起来;没给(legacy /chat 路径)→ 不挂。
+    run_id: Optional[int]
 
     # --- loaded (load_context) ---
     team: Dict[str, Any]
@@ -133,6 +140,53 @@ def _conv_to_dict(conv: Conversation) -> Dict[str, Any]:
     }
 
 
+def node_summary(node_name: str, state_delta: Optional[dict]) -> Dict[str, Any]:
+    """Project a graph node's state delta to a small SSE-friendly summary.
+
+    纯函数(无 DB / 无 LLM),legacy ``/chat/stream`` 与 P2-5 的
+    ``/runs/{rid}/stream`` 共用同一份投影 —— 两边的"执行过程"折叠区
+    展示同样的字段,前端能复用一套渲染逻辑。
+
+    注意 ``state_delta`` 可能是 ``None``:LangGraph 对"空更新"的节点
+    (比如 ``plan_review`` 返回 ``{}``)会把 update 发成 ``None`` 而不是
+    ``{}``,直接 ``.keys()`` 会炸 AttributeError。
+    """
+    delta = state_delta or {}
+    if node_name == "load_context":
+        return {
+            "conversation_id": (delta.get("conversation") or {}).get("id"),
+            "workers_count": len(delta.get("workers_by_id") or {}),
+        }
+    if node_name == "decide_routing":
+        return {
+            "policy": delta.get("policy"),
+            "chosen_count": len(delta.get("chosen_member_ids") or []),
+            "manager_reasoning": delta.get("manager_reasoning"),
+        }
+    if node_name == "run_worker":
+        outputs = delta.get("worker_outputs") or []
+        if outputs:
+            wo = outputs[0]
+            return {
+                "member_id": wo.get("member_id"),
+                "agent_id": wo.get("agent_id"),
+                "agent_name": wo.get("agent_name"),
+                "response_preview": (wo.get("response") or "")[:200],
+            }
+        return {"error": "run_worker emitted no outputs"}
+    if node_name == "aggregate":
+        return {
+            "final_answer_preview": (delta.get("final_answer") or "")[:200],
+        }
+    if node_name == "persist":
+        return {
+            "conversation_id": delta.get("conversation_id"),
+            "routing_decision": delta.get("routing_decision"),
+            "final_answer": delta.get("final_answer"),
+        }
+    return {"delta_keys": list(delta.keys())}
+
+
 # ---------------------------------------------------------------------------
 # Node functions
 # ---------------------------------------------------------------------------
@@ -161,31 +215,22 @@ def load_context(state: TeamRunState, config: RunnableConfig) -> dict:
         raise ValueError("Team not found or inactive")
 
     # --- resolve / create team conversation ---
-    conv_id = state.get("request_conversation_id")
-    if conv_id is None:
-        conv = Conversation(
-            title=state["user_message"][:50] or "新对话",
-            user_id=state["user_id"],
-            tenant_id=state["tenant_id"],
-            team_id=state["team_id"],
-        )
-        db.add(conv)
-        db.commit()
-        db.refresh(conv)
-    else:
-        conv = db.query(Conversation).filter(
-            Conversation.id == conv_id,
-            Conversation.tenant_id == state["tenant_id"],
-            Conversation.user_id == state["user_id"],
-            Conversation.team_id == state["team_id"],
-            Conversation.deleted_at.is_(None),
-        ).first()
-        if conv is None:
-            raise ValueError("Conversation not found or not bound to this team")
+    # P2-5: 解析逻辑收敛到 ``resolve_team_conversation`` —— ``TeamRunner``
+    # 也调它(run 记录要 NOT NULL 的 conversation_id),两份 ownership 过滤
+    # 条件必须完全一致,否则会出现"run 挂 A 对话、message 写 B 对话"。
+    conv = resolve_team_conversation(
+        db,
+        team_id=state["team_id"],
+        tenant_id=state["tenant_id"],
+        user_id=state["user_id"],
+        conversation_id=state.get("request_conversation_id"),
+        title_seed=(state["user_message"] or "")[:50],
+    )
 
     # --- persist user message ---
     user_msg = Message(
         conversation_id=conv.id, role="user", content=state["user_message"],
+        run_id=state.get("run_id"),
     )
     db.add(user_msg)
     db.commit()
@@ -259,22 +304,58 @@ def load_context(state: TeamRunState, config: RunnableConfig) -> dict:
     }
 
 
-def plan_review(state: TeamRunState) -> dict:
-    """Virtual node — its sole purpose is to make LangGraph pause after decide_routing.
+def plan_review(state: TeamRunState, config: RunnableConfig) -> dict:
+    """Virtual node — HiTL 的"计划审批"落点。
 
-    Body does nothing; ``interrupt_before=["plan_review"]`` (set in
-    ``build_team_graph.compile``) is what actually halts execution. The
-    frontend receives the interrupt, shows the user the manager's plan
-    (chosen workers + reasoning), and resumes via
-    ``Command(resume=<approval>)`` which lets the graph skip this node
-    and proceed to ``run_worker`` fan-out.
+    **中断**由 ``interrupt_before=["plan_review"]``(在 ``build_team_graph``
+    .compile 里)驱动 —— 静态中断,只在挂了 checkpointer 时才启用(见
+    ``build_team_graph``)。没有持久化就没有 resume,中断只会让图静默停在
+    半路。
 
-    No-op return: state is unchanged, no DB side effects, no LLM calls.
+    **消费决策**是这个节点的活:静态中断(``interrupt_before``)不会把
+    ``Command(resume=...)`` 的值交给节点 —— LangGraph 只是把被中断的节点
+    **重新执行一遍**,resume 值无处可读。所以用户决策只能走 DB:
+    ``POST /runs/{rid}/resume`` 把 decision 写进
+    ``AgentRun.interrupt_payload['decision']``,本节点在这里读回来。
 
-    注意:中断**只在挂了 checkpointer 时**才启用(见 ``build_team_graph``)——
-    没有持久化就没有 resume,中断只会让图静默停在半路。
+    决策形态:
+      - ``approve``  → 不改 state,继续跑 worker;
+      - ``modify``   → 改 ``chosen_member_ids``(重选 worker)+
+        ``aggregator_prompt_override``(换聚合 prompt);
+      - ``reject``   → resume 端点直接把 run 置 cancelled,图不再续跑,
+        本节点不会被执行。
+
+    注意 ``chosen_member_ids`` 必须改在这里而不是在 resume 端点 —— 扇出
+    的条件边 ``route_to_workers`` 是在**本节点之后**才求值的,只有节点
+    返回的 state 改动能影响它。
     """
-    return {}
+    run_id = state.get("run_id")
+    if not run_id:
+        return {}
+    db = _get_db(config)
+    from lumen_models.agent_team_run import AgentRun
+
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if run is None:
+        return {}
+    payload = run.interrupt_payload or {}
+    decision = payload.get("decision") or {}
+    if decision.get("action") != "modify":
+        return {}
+
+    updates: Dict[str, Any] = {}
+    workers = decision.get("workers")
+    if workers:
+        # 只接受 team 里真实存在的 member —— 前端可以传任意 id,不能让脏
+        # id 进扇出(会在 run_worker 里 KeyError)。
+        valid = set(state.get("workers_by_id", {}).keys())
+        picked = [int(w) for w in workers if int(w) in valid]
+        if picked:
+            updates["chosen_member_ids"] = picked
+    agg_prompt = decision.get("aggregator_prompt")
+    if agg_prompt:
+        updates["aggregator_prompt_override"] = agg_prompt
+    return updates
 
 
 def decide_routing(state: TeamRunState, config: RunnableConfig) -> dict:
@@ -544,13 +625,21 @@ def persist(state: TeamRunState, config: RunnableConfig) -> dict:
         role="assistant",
         content=final_answer,
         msg_metadata=json.dumps(assistant_meta, ensure_ascii=False),
+        # P2-5: 挂上 run_id,前端能把"一次 run 产生的 user + assistant
+        # 消息"串起来(``messages.run_id`` FK → ``agent_team_runs.id``)。
+        run_id=state.get("run_id"),
     )
     db.add(assistant_msg)
     # Force updated_at bump so list ordering reflects the latest turn
     # even if no other Conversation field changed.
+    # P2-5: 同时回写 ``last_run_id`` —— 对话列表能显示"最近一次 run 的
+    # 状态"(running / awaiting_plan / completed)。
     db.query(Conversation).filter(
         Conversation.id == state["conversation"]["id"]
-    ).update({Conversation.updated_at: datetime.utcnow()})
+    ).update({
+        Conversation.updated_at: datetime.utcnow(),
+        Conversation.last_run_id: state.get("run_id"),
+    })
     db.commit()
 
     return {

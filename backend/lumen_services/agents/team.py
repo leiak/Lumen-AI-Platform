@@ -70,6 +70,60 @@ DEFAULT_AGGREGATOR_PROMPT = (
 )
 
 
+def resolve_team_conversation(
+    db: Session,
+    *,
+    team_id: int,
+    tenant_id: int,
+    user_id: int,
+    conversation_id: Optional[int],
+    title_seed: str,
+) -> Conversation:
+    """Find or create the Conversation row for one team turn.
+
+    ``conversation_id is None`` → 新建一条 team-scoped conversation;
+    给了 id → 按 (id, tenant, user, team) 四元组查,查不到抛 ValueError
+    (调用方映射成 400 / 404)。
+
+    这段逻辑有**两个**调用方,必须共用一份:
+
+    - ``state_graph.load_context`` —— 图里 resolve/建对话;
+    - ``TeamRunner.start`` —— P2-5 的 run 记录需要 ``conversation_id``
+      (``agent_team_runs.conversation_id`` 是 NOT NULL),所以 run 记录
+      必须在图启动**之前**就知道对话 id。两边各写一份迟早会漂移 —— 一旦
+      ownership 过滤条件不一致,就会出现"run 挂在 A 对话上、message 写到
+      B 对话上"的错位。
+    """
+    if conversation_id is None:
+        conv = Conversation(
+            title=title_seed or "新对话",
+            user_id=user_id,
+            tenant_id=tenant_id,
+            team_id=team_id,
+        )
+        db.add(conv)
+        db.commit()
+        db.refresh(conv)
+        return conv
+
+    conv = (
+        db.query(Conversation)
+        .filter(
+            Conversation.id == conversation_id,
+            Conversation.tenant_id == tenant_id,
+            Conversation.user_id == user_id,
+            Conversation.team_id == team_id,
+            Conversation.deleted_at.is_(None),
+        )
+        .first()
+    )
+    if conv is None:
+        raise ValueError(
+            "Conversation not found or not bound to this team"
+        )
+    return conv
+
+
 @dataclass
 class TeamRunResult:
     final_answer: str
@@ -345,42 +399,20 @@ class TeamService:
         conversation_id: Optional[int],
         title_seed: str,
     ) -> Conversation:
-        """Find or create the Conversation row for this turn.
+        """Deprecated alias — 见模块级 ``resolve_team_conversation``。
 
-        When ``conversation_id`` is None, create a new team-scoped
-        conversation. When provided, look it up under
-        (id, tenant, user, team) — the 4-tuple enforces ownership and
-        the team binding in one query. A miss is raised as ValueError
-        so the endpoint layer can map it to a 400.
+        P2-5 之后对话解析收敛到模块级函数(``state_graph.load_context`` 与
+        ``TeamRunner.start`` 共用同一份 ownership 过滤条件),这个方法保留
+        只是为了不打断外部调用方。
         """
-        if conversation_id is None:
-            conv = Conversation(
-                title=title_seed or "新对话",
-                user_id=user_id,
-                tenant_id=tenant_id,
-                team_id=team_id,
-            )
-            db.add(conv)
-            db.commit()
-            db.refresh(conv)
-            return conv
-
-        conv = (
-            db.query(Conversation)
-            .filter(
-                Conversation.id == conversation_id,
-                Conversation.tenant_id == tenant_id,
-                Conversation.user_id == user_id,
-                Conversation.team_id == team_id,
-                Conversation.deleted_at.is_(None),
-            )
-            .first()
+        return resolve_team_conversation(
+            db,
+            team_id=team_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            conversation_id=conversation_id,
+            title_seed=title_seed,
         )
-        if conv is None:
-            raise ValueError(
-                "Conversation not found or not bound to this team"
-            )
-        return conv
 
     # ------------------------------------------------------------------
     # Internals
