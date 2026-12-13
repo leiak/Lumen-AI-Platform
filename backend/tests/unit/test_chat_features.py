@@ -107,8 +107,13 @@ class TestPrepare:
             ]),
         )
         from langchain_core.messages import SystemMessage, HumanMessage
+        # P1-4:附件内容前面多了一条"来源约定"system message,附件本身
+        # 带 retrieved_file 标签。
         assert isinstance(ctx.messages[0], SystemMessage)
-        assert "BODY" in ctx.messages[0].content
+        assert "内容来源约定" in ctx.messages[0].content
+        assert isinstance(ctx.messages[1], SystemMessage)
+        assert "BODY" in ctx.messages[1].content
+        assert 'source="retrieved_file"' in ctx.messages[1].content
         assert isinstance(ctx.messages[-1], HumanMessage)
         assert ctx.messages[-1].content == "hi"
 
@@ -123,8 +128,10 @@ class TestPrepare:
         )
         from langchain_core.messages import SystemMessage
         sys_msgs = [m for m in ctx.messages if isinstance(m, SystemMessage)]
-        assert len(sys_msgs) == 1
-        assert "T" in sys_msgs[0].content
+        # P1-4:来源约定 + 带 retrieved_web 标签的检索结果
+        assert len(sys_msgs) == 2
+        assert "T" in sys_msgs[1].content
+        assert 'source="retrieved_web"' in sys_msgs[1].content
         assert len(ctx.sources) == 1
         assert ctx.sources[0].title == "T"
 
@@ -165,11 +172,14 @@ class TestPrepare:
         )
         from langchain_core.messages import SystemMessage
         sys_msgs = [m for m in ctx.messages if isinstance(m, SystemMessage)]
-        assert len(sys_msgs) == 3
+        # P1-4:最前面多一条"来源约定",之后仍是
+        # 附件 → 检索 → 深度思考
+        assert len(sys_msgs) == 4
+        assert "内容来源约定" in sys_msgs[0].content
         # Verify order: attachments first, search second, thinking third
-        assert "BODY" in sys_msgs[0].content
-        assert "T" in sys_msgs[1].content and "[1]" in sys_msgs[1].content
-        assert "深度思考" in sys_msgs[2].content
+        assert "BODY" in sys_msgs[1].content
+        assert "T" in sys_msgs[2].content and "[1]" in sys_msgs[2].content
+        assert "深度思考" in sys_msgs[3].content
 
     def test_prepare_includes_kb_context_when_agent_id_provided(self, feats, monkeypatch):
         """M21: agent_id 传入时,prepare 把 KB context 塞进 system message 末尾。"""

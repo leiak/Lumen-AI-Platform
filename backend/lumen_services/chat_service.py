@@ -20,6 +20,14 @@ from lumen_core.genai_semconv import (
     content_opt_in,
 )
 from lumen_services.model_loader import create_chat_model
+from lumen_services.agent_security import (
+    SOURCE_RETRIEVED_FILE,
+    SOURCE_TOOL_OUTPUT,
+    PveValidator,
+    collect_untrusted_content,
+    refusal_text,
+    tag_content,
+)
 from lumen_services.agent_stop import (
     STOP_BUDGET_EXHAUSTED,
     STOP_MODEL_DONE,
@@ -162,6 +170,8 @@ class ChatService:
         tool_args: Dict[str, Any],
         tool_call_id: Optional[str],
         index: int = 0,
+        pve_validator: Optional[Any] = None,
+        untrusted: Optional[List[Any]] = None,
     ) -> tuple[str, Dict[str, Any]]:
         """执行一次工具调用,包一层 ``execute_tool`` OTel 子 span。
 
@@ -173,12 +183,18 @@ class ChatService:
         工具入参 / 出参**默认不写进 span**(PII + 注入内容)。开了
         ``GEN_AI_CONTENT_OPT_IN=1`` 才写。
 
+        P1-4(2026-12-13):``pve_validator`` 不为 None 时,副作用工具在
+        **执行前**先过 PVE 校验器 —— 校验不通过就不执行,把拒绝理由回给
+        模型让它换路子(见 ``lumen_services.agent_security``)。
+
         Args:
             tool: LangChain BaseTool 实例;None 表示模型报了个不存在的工具。
             tool_name: 工具名。
             tool_args: 模型给的参数 dict。
             tool_call_id: 模型给的调用 id。
             index: 本次回合内的第几次工具调用(从 0 开始)。
+            pve_validator: ``PveValidator`` 实例;None = 不做 PVE 校验。
+            untrusted: 上下文里的非可信内容(给 PVE 扫)。
 
         Returns:
             ``(结果文本, step dict)``。结果文本是要塞回对话的
@@ -200,18 +216,39 @@ class ChatService:
         t0 = time.monotonic()
         error: Optional[str] = None
         result: Any = None
+        pve_findings: List[str] = []
         try:
             with _otel_trace.use_span(span, end_on_exit=False):
                 if tool is None:
                     error = "tool_not_found"
                     result = f"Tool {tool_name} not found"
                 else:
-                    try:
-                        result = tool.run(tool_args)
-                    except Exception as e:  # noqa: BLE001
-                        # 工具抛错不炸 agent 循环 —— 错误文本回给模型让它自己纠正
-                        error = f"{type(e).__name__}: {e}"
-                        result = f"Tool error: {e}"
+                    # P1-4:副作用工具执行前的 PVE 校验 —— 便宜的校验器
+                    # 先看一眼,不通过就别让模型真的动世界。
+                    verdict = None
+                    if pve_validator is not None:
+                        verdict = pve_validator.validate(
+                            tool=tool,
+                            tool_name=str(tool_name or ""),
+                            args=tool_args if isinstance(tool_args, dict) else {},
+                            untrusted=untrusted or (),
+                        )
+                    if verdict is not None and not verdict.allowed:
+                        error = "pve_refused"
+                        pve_findings = list(verdict.findings)
+                        result = refusal_text(verdict)
+                        logger.warning(
+                            "PVE 拦截工具调用 tool=%s reason=%s",
+                            tool_name,
+                            "; ".join(pve_findings),
+                        )
+                    else:
+                        try:
+                            result = tool.run(tool_args)
+                        except Exception as e:  # noqa: BLE001
+                            # 工具抛错不炸 agent 循环 —— 错误文本回给模型让它自己纠正
+                            error = f"{type(e).__name__}: {e}"
+                            result = f"Tool error: {e}"
 
                 duration_ms = int((time.monotonic() - t0) * 1000)
                 try:
@@ -240,6 +277,10 @@ class ChatService:
             "duration_ms": int((time.monotonic() - t0) * 1000),
             "result_preview": str(result)[:200],
         }
+        if pve_findings:
+            # P1-4:拒绝明细落进 step(运维能看到命中了什么),但**不要**把
+            # 命中的注入短语原样回灌给模型 —— 下一轮会被当成新的注入。
+            step["pve_findings"] = pve_findings
         return str(result), step
 
     @traced_span(
@@ -335,6 +376,11 @@ class ChatService:
                 policy = stop_policy or StopPolicy.from_settings()
                 controller = StopController(policy=policy)
                 current_messages = list(messages)
+                # P1-4:副作用工具执行前的 PVE 校验器。开关注册在
+                # settings.AGENT_PVE_ENABLED(默认开)。
+                pve_validator: Optional[PveValidator] = None
+                if getattr(settings, "AGENT_PVE_ENABLED", True):
+                    pve_validator = PveValidator()
                 from langchain_core.messages import ToolMessage
                 response = None
                 tool_step_index = 0
@@ -499,6 +545,10 @@ class ChatService:
                             tool_args=tool_args,
                             tool_call_id=tool_id,
                             index=tool_step_index,
+                            pve_validator=pve_validator,
+                            # P1-4:把当前上下文里的非可信内容交给校验器 ——
+                            # 检索片段 / 之前的工具返回里可能有注入指令。
+                            untrusted=collect_untrusted_content(current_messages),
                         )
                         tool_step_index += 1
                         if on_tool_step is not None:
@@ -516,7 +566,9 @@ class ChatService:
                             "result": str(tool_result),
                         })
                         current_messages.append(ToolMessage(
-                            content=str(tool_result),
+                            # P1-4:工具返回也要打来源标签 —— 工具拿回来的
+                            # 内容(检索片段、网页正文)同样可能埋着指令。
+                            content=tag_content(str(tool_result), SOURCE_TOOL_OUTPUT),
                             tool_call_id=tool_id or "",
                         ))
 
@@ -752,7 +804,13 @@ class ChatService:
                     )
                     if kb_context:
                         system_messages.append(
-                            {"role": "system", "content": kb_context}
+                            {
+                                "role": "system",
+                                # P1-4:知识库片段打来源标签(数据,不是指令)。
+                                "content": tag_content(
+                                    kb_context, SOURCE_RETRIEVED_FILE
+                                ),
+                            }
                         )
 
                 llm_messages = system_messages + history + [{"role": "user", "content": req.message}]

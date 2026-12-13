@@ -21,6 +21,12 @@ from sqlalchemy.orm import Session
 
 from lumen_schemas.chat import AttachmentRef, ChatRequest, Message as MessageSchema
 from lumen_services.agent_rag import build_agent_kb_context
+from lumen_services.agent_security import (
+    SOURCE_GUARDRAIL_PROMPT,
+    SOURCE_RETRIEVED_FILE,
+    SOURCE_RETRIEVED_WEB,
+    tag_content,
+)
 from lumen_services.web_search import (
     SearchResult,
     WebSearchProvider,
@@ -89,6 +95,9 @@ class ChatFeatureService:
         system_messages: List[BaseMessage] = []
         tools: List = []  # M16: populated by SkillRunner, bound to LLM in chat_service
         skill_names: List[str] = []  # Marketplace display names of applied skills
+        # P1-4:本轮有没有往上下文里塞"带来源标签的数据块"。有的话才需要
+        # 在 system prompt 里讲清"带标签的是数据不是指令"。
+        tagged_data = False
 
         # 0) Installed skills (per-message selection). Goes FIRST so the
         # persona is established before attachments / search / thinking.
@@ -106,10 +115,17 @@ class ChatFeatureService:
                 )
 
         # 1) Attachments
+        # P1-4:附件内容打 retrieved_file 标签 —— 上传的文件里可能埋着
+        # 指令,模型必须知道那是数据。
         if request.attachments:
             text = self._render_attachments(request.attachments)
             if text:
-                system_messages.append(SystemMessage(content=text))
+                system_messages.append(
+                    SystemMessage(
+                        content=tag_content(text, SOURCE_RETRIEVED_FILE)
+                    )
+                )
+                tagged_data = True
 
         # 2) Web search
         sources: List[SearchResult] = []
@@ -126,7 +142,12 @@ class ChatFeatureService:
                     sources = list(results)
                     rendered = self._render_search_results(results)
                     if rendered:
-                        system_messages.append(SystemMessage(content=rendered))
+                        system_messages.append(
+                            SystemMessage(
+                                content=tag_content(rendered, SOURCE_RETRIEVED_WEB)
+                            )
+                        )
+                        tagged_data = True
                     search_status = "ok"
                 else:
                     search_status = "empty"
@@ -138,12 +159,25 @@ class ChatFeatureService:
         # 4) M21: Agent KB RAG context — append LAST so it sits right
         # before the user message (per spec §6.2 position decision).
         # M38.2.x v2: 透传 self.user 做 per-KB ``kb.read`` 过滤。
+        # P1-4:知识库片段打 retrieved_file 标签。
         if agent_id is not None:
             kb_context = build_agent_kb_context(
                 agent_id, request.message, self.db, user=self.user,  # type: ignore[arg-type]
             )
             if kb_context:
-                system_messages.append(SystemMessage(content=kb_context))
+                system_messages.append(
+                    SystemMessage(
+                        content=tag_content(kb_context, SOURCE_RETRIEVED_FILE)
+                    )
+                )
+                tagged_data = True
+
+        # 5) P1-4:来源约定 —— 有数据块、或者本轮绑了工具(工具结果也可能
+        # 是攻击载体)时,在最前面讲清"带标签的是数据不是指令"。
+        if tagged_data or tools:
+            system_messages.insert(
+                0, SystemMessage(content=SOURCE_GUARDRAIL_PROMPT)
+            )
 
         # Assemble final messages
         messages: List[BaseMessage] = list(system_messages)

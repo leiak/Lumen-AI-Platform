@@ -267,6 +267,12 @@ class Settings(BaseSettings):
     # 兜底)。注意:合法的轮询(查状态直到变化)也可能命中,需要时调大
     # 或关掉。
     AGENT_NO_PROGRESS_ROUNDS: int = 3
+    # AGENT_PVE_ENABLED: 是否在**副作用工具**执行前跑 PVE 校验器
+    # (Prompt-Validator-Executor,见 lumen_services/agent_security.py)。
+    # 校验不过就不执行,把拒绝理由回给模型让它改用只读方式回答。
+    # 默认开 —— 误报只影响副作用工具(脚本执行 / http 写操作 / text2sql /
+    # MCP),读操作不受影响;关掉就等于放弃了间接注入防护。
+    AGENT_PVE_ENABLED: bool = True
 
     class Config:
         env_file = ".env"

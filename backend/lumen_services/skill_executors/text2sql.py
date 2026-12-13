@@ -147,4 +147,8 @@ class Text2SqlExecutor(BaseSkillExecutor):
                 or "智能问数:自然语言转 SQL,查 ai_platform 库的业务数据"
             ),
             args_schema=Text2SqlInput,
+            # P1-4:text2sql 会拿模型生成的 SQL 真跑在租户数据源上,
+            # 而引擎只把 SQL 锚到 SELECT/WITH —— 后面跟什么不保证。
+            # 所以按"有破坏面"处理,执行前过 PVE 校验器。
+            metadata={"side_effecting": True, "skill_type": "text2sql"},
         )

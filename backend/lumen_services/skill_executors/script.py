@@ -163,5 +163,8 @@ class ScriptExecutor(BaseSkillExecutor):
             name=f"skill_{skill.id}_script",
             description=str(skill.description or skill.name or f"Run script for skill {skill.id}"),
             args_schema=input_model,
+            # P1-4:脚本就是任意代码执行 —— 永远算有破坏面,PVE 校验器
+            # 会在执行前拦一道。
+            metadata={"side_effecting": True, "skill_type": "script"},
         )
         return tool

@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from lumen_models.skill_marketplace import SkillMarketplace
 from lumen_schemas.skill import HttpTypeConfig
 from lumen_services.skill_executors.base import BaseSkillExecutor
+from lumen_services.agent_security import HTTP_WRITE_METHODS
 from lumen_core.sandbox.http_caller import HttpCaller
 from lumen_core.skill_errors import SkillSecurityError, SkillExecutionError
 
@@ -113,5 +114,13 @@ class HttpExecutor(BaseSkillExecutor):
             name=f"skill_{skill.id}_http",
             description=str(skill.description or skill.name or f"HTTP call for skill {skill.id}"),
             args_schema=input_model,
+            # P1-4:自己声明有没有破坏面 —— 写方法(POST/PUT/PATCH/DELETE)
+            # 才有,PVE 校验器只拦这类;GET 是只读的,不该被误伤。
+            metadata={
+                "side_effecting": (cfg.method or "GET").upper()
+                in HTTP_WRITE_METHODS,
+                "skill_type": "http",
+                "http_method": (cfg.method or "GET").upper(),
+            },
         )
         return tool

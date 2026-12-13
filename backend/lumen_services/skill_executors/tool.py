@@ -60,4 +60,7 @@ class ToolExecutor(BaseSkillExecutor):
             name=f"skill_{skill.id}_mcp",
             description=skill.description or f"MCP tool for skill {skill.id}",
             args_schema=input_model,
+            # P1-4:MCP 工具的能力我们不知道(外部 server 自己决定)——
+            # 按"有破坏面"保守处理。
+            metadata={"side_effecting": True, "skill_type": "mcp"},
         )

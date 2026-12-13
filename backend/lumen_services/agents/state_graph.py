@@ -31,6 +31,7 @@ from lumen_core.llm_call_context import LLMCallContext, set_call_context, reset_
 from lumen_models.agent import Agent
 from lumen_models.chat import Conversation, Message
 from lumen_services.agent_service import AgentService
+from lumen_services.agent_security import SOURCE_RETRIEVED_FILE, tag_content
 from lumen_services.agents.manager import ManagerDecider, select_workers_by_policy
 from lumen_services.agents.team import DEFAULT_AGGREGATOR_PROMPT
 
@@ -210,8 +211,12 @@ def load_context(state: TeamRunState, config: RunnableConfig) -> dict:
     manager_kb_context = build_agent_kb_context(
         manager.id, state["user_message"], db,
     )
+    # P1-4:知识库片段打来源标签 —— 数据,不是指令。
     manager_kb_history_entry: List[Dict[str, str]] = (
-        [{"role": "system", "content": manager_kb_context}]
+        [{
+            "role": "system",
+            "content": tag_content(manager_kb_context, SOURCE_RETRIEVED_FILE),
+        }]
         if manager_kb_context else []
     )
 
