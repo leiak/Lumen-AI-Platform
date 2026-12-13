@@ -1,19 +1,21 @@
 """Chat feature preprocessing pipeline.
 
-Sits in front of ChatService.stream_chat_messages. Layers four optional
+Sits in front of ChatService.stream_chat_messages. Layers optional
 system prompts onto the messages list before the LLM sees it:
 
     1. Skills (if any)             — installed per-tenant skills
     2. Attachments (if any)         — user-uploaded file contents
     3. Web search results (if on)  — top-5 from the configured provider
     4. Deep thinking (if on)       — system prompt asking for <think> blocks
+    5. Memory (P2-1b)              — core 常驻 + recall/archival 召回
+    6. Agent KB RAG (M21)          — bound knowledge-base chunks
 
 Each layer is independent and degrades silently on failure.
 """
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
@@ -24,9 +26,13 @@ from lumen_services.agent_rag import build_agent_kb_context
 from lumen_services.agent_security import (
     SOURCE_GUARDRAIL_PROMPT,
     SOURCE_RETRIEVED_FILE,
+    SOURCE_RETRIEVED_MEMORY,
     SOURCE_RETRIEVED_WEB,
     tag_content,
 )
+from lumen_services.memory_blocks import DEFAULT_TOP_K
+from lumen_services.memory_context import MemoryContext, build_memory_context
+from lumen_models.memory_block import MemoryScope
 from lumen_services.web_search import (
     SearchResult,
     WebSearchProvider,
@@ -66,6 +72,9 @@ class PreparedContext(BaseModel):
     # Names of installed marketplace skills applied to this request,
     # in the same order as the skill_ids in the request.
     skill_names: List[str] = Field(default_factory=list)
+    # P2-1b: 本轮注入的记忆引用(block_id / 标签 / 作用域 / 分数)——
+    # 引用契约的落地:模型回答里带的 [记忆#<block_id>] 对应这里的一条。
+    memory_citations: List[Dict[str, Any]] = Field(default_factory=list)
 
     class Config:
         arbitrary_types_allowed = True
@@ -91,6 +100,7 @@ class ChatFeatureService:
         request: ChatRequest,
         *,  # M21: keyword-only
         agent_id: Optional[int] = None,
+        conversation_id: Optional[int] = None,
     ) -> PreparedContext:
         system_messages: List[BaseMessage] = []
         tools: List = []  # M16: populated by SkillRunner, bound to LLM in chat_service
@@ -113,6 +123,18 @@ class ChatFeatureService:
                 system_messages.append(
                     SystemMessage(content=self._render_skill_block(prompts))
                 )
+
+        # 0.5) P2-1b:常驻记忆(core 层)—— 永远可见。
+        #
+        # 为什么 core 不打 source tag:core 是租户配置的 persona / 任务约束,
+        # 信任级别等同 agent 自己的 system prompt。要是给它打上
+        # ``retrieved_memory`` 标签,P1-4 的来源约定会把它降级成"数据不是
+        # 指令",persona 就形同虚设了。召回层(recall / archival)才是数据。
+        memory_ctx = self._build_memory(
+            request, agent_id=agent_id, conversation_id=conversation_id
+        )
+        if memory_ctx.core_text:
+            system_messages.append(SystemMessage(content=memory_ctx.core_text))
 
         # 1) Attachments
         # P1-4:附件内容打 retrieved_file 标签 —— 上传的文件里可能埋着
@@ -156,7 +178,22 @@ class ChatFeatureService:
         if request.enable_thinking:
             system_messages.append(SystemMessage(content=THINKING_SYSTEM_PROMPT))
 
-        # 4) M21: Agent KB RAG context — append LAST so it sits right
+        # 4) P2-1b:召回记忆(recall / archival 层)—— 按本轮提问检索。
+        #
+        # 这层**打 retrieved_memory 标签**:内容可能是从对话里沉淀下来的,
+        # 也可能被人投毒,和附件 / 联网结果同级的"不可信数据"。
+        # 每条带 [记忆#<block_id>] 引用号(lesson 07 引用契约)。
+        if memory_ctx.retrieved_text:
+            system_messages.append(
+                SystemMessage(
+                    content=tag_content(
+                        memory_ctx.retrieved_text, SOURCE_RETRIEVED_MEMORY
+                    )
+                )
+            )
+            tagged_data = True
+
+        # 5) M21: Agent KB RAG context — append LAST so it sits right
         # before the user message (per spec §6.2 position decision).
         # M38.2.x v2: 透传 self.user 做 per-KB ``kb.read`` 过滤。
         # P1-4:知识库片段打 retrieved_file 标签。
@@ -172,7 +209,7 @@ class ChatFeatureService:
                 )
                 tagged_data = True
 
-        # 5) P1-4:来源约定 —— 有数据块、或者本轮绑了工具(工具结果也可能
+        # 6) P1-4:来源约定 —— 有数据块、或者本轮绑了工具(工具结果也可能
         # 是攻击载体)时,在最前面讲清"带标签的是数据不是指令"。
         if tagged_data or tools:
             system_messages.insert(
@@ -194,7 +231,57 @@ class ChatFeatureService:
         return PreparedContext(
             messages=messages, sources=sources, search_status=search_status,
             tools=tools, skill_names=skill_names,
+            memory_citations=list(memory_ctx.citations),
         )
+
+    # —— 记忆(P2-1b)——
+
+    def _build_memory(
+        self,
+        request: ChatRequest,
+        *,
+        agent_id: Optional[int],
+        conversation_id: Optional[int],
+    ) -> MemoryContext:
+        """按**显式作用域**装配本轮的记忆上下文。
+
+        作用域从上下文里推出来,每个都是显式过滤过的(lesson 09:跨 scope
+        检索没有显式过滤 = scope 泄漏事故):
+
+        - ``agent``    —— 本轮绑定的智能体;
+        - ``user``     —— 当前登录用户(游客 / 未登录没有这一层);
+        - ``session``  —— 当前会话。
+
+        ``task_class`` 作用域留空 —— 它是租户内按任务类共享的记忆,没有
+        天然的"本轮属于哪个任务类"的判据,不能瞎猜。
+
+        任何异常都降级成"没有记忆" —— 记忆是增强,不是聊天的前提。
+        """
+        if self.db is None:
+            # 没有 DB 会话(widget visitor / 纯单测)—— 没有记忆可读。
+            return MemoryContext()
+
+        scopes: List[tuple[str, str]] = []
+        if agent_id is not None:
+            scopes.append((MemoryScope.AGENT, str(agent_id)))
+        if self.user is not None:
+            scopes.append((MemoryScope.USER, str(self.user.id)))
+        if conversation_id is not None:
+            scopes.append((MemoryScope.SESSION, str(conversation_id)))
+        if not scopes:
+            return MemoryContext()
+
+        try:
+            return build_memory_context(
+                self.db,
+                tenant_id=self.tenant_id,
+                scopes=scopes,
+                query=request.message,
+                top_k=DEFAULT_TOP_K,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("记忆上下文装配失败,本轮跳过记忆: %s", e)
+            return MemoryContext()
 
     # —— Internal helpers (public for unit testing) ——
 

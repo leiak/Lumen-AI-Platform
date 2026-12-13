@@ -84,6 +84,10 @@ def _build_assistant_meta(ctx, request: ChatRequest) -> dict:
         meta["sources"] = [asdict(s) for s in ctx.sources]
     if ctx.skill_names:
         meta["skills"] = ctx.skill_names
+    # P2-1b:记忆引用(引用契约)—— 模型回答里的 [记忆#<block_id>] 对应这里
+    # 的一条,前端据此溯源到具体记忆块。
+    if getattr(ctx, "memory_citations", None):
+        meta["memory_citations"] = ctx.memory_citations
     return meta
 
 
@@ -114,6 +118,8 @@ def _build_done_event(
         payload["sources"] = assistant_meta["sources"]
     if assistant_meta.get("skills"):
         payload["skills"] = assistant_meta["skills"]
+    if assistant_meta.get("memory_citations"):
+        payload["memory_citations"] = assistant_meta["memory_citations"]
     if stop_info:
         payload["stop_reason"] = stop_info.get("stop_reason")
         payload["truncated"] = bool(stop_info.get("truncated"))
@@ -502,7 +508,14 @@ async def chat_stream(
                 # at the top of this function (see M14 logic) — passing it
                 # through here is the single switch for /chat/stream KB
                 # injection. None is also fine (no agent bound -> no KB).
-                ctx = feats.prepare(history, request, agent_id=request.agent_id)
+                ctx = feats.prepare(
+                    history,
+                    request,
+                    agent_id=request.agent_id,
+                    # P2-1b:会话作用域的记忆靠 conversation_id 定位 ——
+                    # 少了它,session scope 的记忆永远读不到。
+                    conversation_id=conv_id,
+                )
 
                 # Persist attachment metadata (name/size/mime only — NOT content_text)
                 if request.attachments:

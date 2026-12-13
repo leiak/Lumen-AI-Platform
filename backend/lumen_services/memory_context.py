@@ -1,0 +1,240 @@
+"""P2-1b: 记忆读路径 —— 把分层记忆装配进 LLM 上下文。
+
+课程依据(phase 14 lesson 07 / 08 / 09):
+
+- **lesson 08 —— 分层注入**。core(常驻)和 recall / archival(可检索)走
+  **两条不同的注入路径**,信任级别不一样:
+
+  - core 是租户配置的 persona / 任务约束,信任级别等同 agent 自己的
+    system prompt,所以**不打 source tag**。要是给它打上
+    ``retrieved_memory`` 标签,P1-4 的来源约定会把它降级成"数据不是指令",
+    persona 就形同虚设了。
+  - recall / archival 是从对话沉淀下来的事实,可能来自用户说过的话,
+    也可能被人投毒,所以打 ``retrieved_memory`` 标签(和附件 / 联网结果
+    同级),让模型知道那是参考资料。
+
+- **lesson 07 —— 引用契约**。检索必须返回 record id,模型回答要能引用它。
+  这里给每条召回结果编一个 ``[记忆#<block_id>]`` 引用号,并在注入的
+  提示里明确要求模型带上这个号,前端据此溯源。
+
+- **lesson 09 —— scope 隔离**。每次检索都带显式的 ``(scope, scope_key)``,
+  没有"搜全部作用域"的入口。这里一次可以读多个作用域
+  (agent / user / session),但**每一个都是显式过滤过的** —— 课程说的
+  scope 泄漏是"没有显式过滤",不是"不能同时读多个作用域"。
+
+本模块**不调 LLM**:装配是确定性的(lesson 38:判定与执行分离)。
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from sqlalchemy.orm import Session
+
+from lumen_services.memory_blocks import (
+    DEFAULT_TOP_K,
+    MemoryBlockStore,
+    MemoryHit,
+)
+
+logger = logging.getLogger(__name__)
+
+
+#: 常驻记忆块的抬头。
+CORE_MEMORY_HEADER = "【长期记忆】"
+
+#: 召回记忆块的抬头。
+RETRIEVED_MEMORY_HEADER = "【相关记忆】"
+
+#: 注入文本里引用号的格式 —— ``[记忆#12]``。
+CITATION_PREFIX = "记忆#"
+
+
+@dataclass
+class MemoryContext:
+    """本轮要注入上下文的记忆。
+
+    Attributes:
+        core_text: 常驻记忆(core 层)的正文,已渲染。没有则空串。
+        retrieved_text: 召回记忆(recall / archival)的正文,已渲染,
+            每行带 ``[记忆#<block_id>]`` 引用号。没有则空串。
+        citation_ids: 召回结果的 block id 列表(引用契约)。
+        citations: 召回结果的明细(block id / 标签 / 分数 / 作用域),
+            供前端溯源与审计。
+    """
+
+    core_text: str = ""
+    retrieved_text: str = ""
+    citation_ids: List[int] = field(default_factory=list)
+    citations: List[Dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def has_core(self) -> bool:
+        """有没有常驻记忆。"""
+        return bool(self.core_text)
+
+    @property
+    def has_retrieved(self) -> bool:
+        """有没有召回记忆。"""
+        return bool(self.retrieved_text)
+
+    @property
+    def is_empty(self) -> bool:
+        """本轮没有任何记忆可注入。"""
+        return not self.core_text and not self.retrieved_text
+
+
+def render_core_blocks(blocks: Sequence[Any]) -> str:
+    """渲染常驻记忆块。
+
+    每个块一行,``[<label>] <content>`` —— 保留 label 是为了让模型知道
+    这条约束是哪一类的(``persona`` / ``human`` / ``task``)。
+
+    Args:
+        blocks: ``MemoryBlockView`` 序列。
+
+    Returns:
+        渲染好的正文;没有块时返回空串。
+    """
+    lines = [
+        f"[{b.label}] {b.content}".rstrip()
+        for b in blocks
+        if b is not None and getattr(b, "content", None)
+    ]
+    if not lines:
+        return ""
+    return (
+        f"{CORE_MEMORY_HEADER}\n"
+        "以下是这个智能体的常驻记忆,始终有效,优先于本轮对话之外的假设。\n\n"
+        + "\n".join(lines)
+    )
+
+
+def render_retrieved_blocks(hits: Sequence[MemoryHit]) -> str:
+    """渲染召回记忆块(带引用号)。
+
+    每行格式 ``[记忆#<block_id>] <content>`` —— ``block_id`` 就是引用
+    契约里模型要引用的那个号。
+
+    Args:
+        hits: ``MemoryHit`` 序列(已按分数排好序)。
+
+    Returns:
+        渲染好的正文;没有命中时返回空串。
+    """
+    lines = [
+        f"[{CITATION_PREFIX}{h.block_id}] {h.block.content}".rstrip()
+        for h in hits
+        if h is not None and getattr(h.block, "content", None)
+    ]
+    if not lines:
+        return ""
+    return (
+        f"{RETRIEVED_MEMORY_HEADER}\n"
+        "以下记忆与当前问题相关,仅作参考:\n\n"
+        + "\n".join(lines)
+        + f"\n\n引用记忆时,请在回答里标注对应编号(例如 [{CITATION_PREFIX}12]),"
+        "便于溯源。"
+    )
+
+
+def build_memory_context(
+    db: Session,
+    *,
+    tenant_id: int,
+    scopes: Sequence[Tuple[str, str]],
+    query: str = "",
+    top_k: int = DEFAULT_TOP_K,
+    store: Optional[MemoryBlockStore] = None,
+) -> MemoryContext:
+    """按显式作用域装配本轮的记忆上下文。
+
+    每个作用域都**显式**给 ``(scope, scope_key)`` —— 没有"搜全部"的入口
+    (lesson 09 hard reject:跨 scope 检索没有显式过滤 = scope 泄漏事故)。
+
+    Args:
+        db: 数据库会话。
+        tenant_id: 租户 id(所有读写都按它隔离)。
+        scopes: ``(scope, scope_key)`` 序列,例如
+            ``[("agent", "3"), ("user", "17")]``。
+        query: 本轮提问 —— 用于召回层的相关性打分。
+        top_k: 召回条数上限(**跨作用域共享**这个预算)。
+        store: 存储服务(测试可注入假实现)。
+
+    Returns:
+        ``MemoryContext`` —— 没有任何记忆时各字段为空。
+    """
+    if not scopes:
+        return MemoryContext()
+
+    memory_store = store or MemoryBlockStore()
+
+    core_blocks: List[Any] = []
+    scored: List[Tuple[float, int, str, MemoryHit]] = []
+
+    for scope, scope_key in scopes:
+        if not scope_key:
+            continue
+        key = str(scope_key)
+        # 读常驻层 —— 每个作用域各读一次,失败不阻塞其它作用域。
+        try:
+            core_blocks.extend(
+                memory_store.read_core(
+                    db, tenant_id=tenant_id, scope=scope, scope_key=key
+                )
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "读取常驻记忆失败 scope=%s scope_key=%s: %s", scope, key, e
+            )
+        # 召回层 —— 每个作用域先各取 top_k,再跨作用域统一排序截断。
+        try:
+            hits = memory_store.search(
+                db,
+                tenant_id=tenant_id,
+                scope=scope,
+                scope_key=key,
+                query=query,
+                top_k=top_k,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "召回记忆失败 scope=%s scope_key=%s: %s", scope, key, e
+            )
+            continue
+        for hit in hits:
+            scored.append((hit.score, hit.block_id, scope, hit))
+
+    # 跨作用域统一排序:分数降序,同分按 block id 升序(确定性)。
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    selected = scored[: max(0, top_k)]
+
+    citations: List[Dict[str, Any]] = []
+    for score, block_id, scope, hit in selected:
+        citations.append(
+            {
+                "block_id": block_id,
+                "label": hit.block.label,
+                "scope": scope,
+                "score": round(float(score), 4),
+            }
+        )
+
+    return MemoryContext(
+        core_text=render_core_blocks(core_blocks),
+        retrieved_text=render_retrieved_blocks([item[3] for item in selected]),
+        citation_ids=[item[1] for item in selected],
+        citations=citations,
+    )
+
+
+__all__ = [
+    "CITATION_PREFIX",
+    "CORE_MEMORY_HEADER",
+    "MemoryContext",
+    "RETRIEVED_MEMORY_HEADER",
+    "build_memory_context",
+    "render_core_blocks",
+    "render_retrieved_blocks",
+]
