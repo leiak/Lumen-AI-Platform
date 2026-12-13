@@ -397,6 +397,10 @@ async def chat_stream(
         except Exception:  # noqa: BLE001
             logger.debug("情节记忆收集器初始化失败; ignored", exc_info=True)
 
+        # P2-3c:聊天服务(收尾时用来构造 LLM 自反思器)。定义在 try 外面,
+        # 保证 finally 里一定拿得到 —— 哪怕构造本身失败了。
+        service: Optional[Any] = None
+
         try:
             service = ChatService()
             agent_service = AgentService()
@@ -841,6 +845,17 @@ async def chat_stream(
                 try:
                     from lumen_services.reflection_buffer import record_run_reflection
 
+                    # P2-3c:可选的 LLM 自反思器(默认关)。它只是把
+                    # "生成正文"这一步换成模型 —— 质量门不变,不合格照样
+                    # 回退到确定性模板。
+                    _reflector = None
+                    try:
+                        from lumen_services.reflection_llm import build_reflector
+
+                        _reflector = build_reflector(service)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("LLM 自反思器构造失败; 用确定性模板", exc_info=True)
+
                     _stop = _stop_info or {}
                     _reflection_result = record_run_reflection(
                         db,
@@ -853,6 +868,9 @@ async def chat_stream(
                             stop_reason=_stop.get("stop_reason"),
                             tool_rounds=_stop.get("tool_rounds"),
                             llm_error=_llm_error,
+                        ),
+                        reflector=(
+                            _reflector.reflect if _reflector is not None else None
                         ),
                     )
                     if _reflection_result is not None and not _reflection_result.accepted:

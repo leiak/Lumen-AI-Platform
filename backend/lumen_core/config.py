@@ -298,6 +298,27 @@ class Settings(BaseSettings):
     # 一条摘要项。
     AGENT_REFLECTION_PROMPT_ITEMS: int = 6
 
+    # --- P2-3c LLM 自反思器(可选,2026-12-13) ---
+    # AGENT_REFLECTION_LLM_ENABLED: 是否用**模型**把一次失败翻译成一条
+    # 教训(课程 phase 14 lesson 03 的 Self-Reflector)。
+    #
+    # 默认**关**:确定性模板已经满足课程要求的形状("failed to do X
+    # because Y; next time, Z"),零延迟、零成本、行为可复现。LLM 版本
+    # 多一次调用,而且输出有随机性 —— 反思会直接拼进后续 prompt,
+    # 不确定性会被持续放大。
+    AGENT_REFLECTION_LLM_ENABLED: bool = False
+    # AGENT_REFLECTION_LLM_MODEL: 自反思器用的模型名;留空就沿用
+    # agent 的模型(另起一个 temperature=0 的实例)。
+    AGENT_REFLECTION_LLM_MODEL: str = ""
+    # AGENT_REFLECTION_LLM_TEMPERATURE: 自反思温度。反思要**可复现**,
+    # 所以压到 0。
+    AGENT_REFLECTION_LLM_TEMPERATURE: float = 0.0
+    # AGENT_REFLECTION_LLM_TIMEOUT_S: 单次自反思调用的超时(秒)——
+    # 自反思跑在收尾路径上,不能拖住用户的流式响应。
+    AGENT_REFLECTION_LLM_TIMEOUT_S: float = 15.0
+    # AGENT_REFLECTION_LLM_MAX_CHARS: 自反思输出的字符上限。
+    AGENT_REFLECTION_LLM_MAX_CHARS: int = 500
+
     class Config:
         env_file = ".env"
         # M39 nitpick 2026-10-04 C4 follow-up: 删除 ``ALGORITHM`` 字段后,

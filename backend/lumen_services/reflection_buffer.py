@@ -45,7 +45,16 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    cast,
+)
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -237,6 +246,55 @@ def redact_secrets(text: str) -> str:
     return out
 
 
+def has_cause_marker(text: str) -> bool:
+    """文本里有没有"因为 / 由于 / 原因是"这类**因果标记**。
+
+    教训必须说清"为什么失败" —— 没有因果就没有可复现的教训。
+    """
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in _CAUSE_MARKERS)
+
+
+def find_next_marker_index(text: str) -> int:
+    """"下次 / 以后 / 改为 …"这类**下次动作标记**的最早位置;没有返回 -1。"""
+    lowered = (text or "").lower()
+    best = -1
+    for marker in _NEXT_MARKERS:
+        idx = lowered.find(marker)
+        if idx >= 0 and (best < 0 or idx < best):
+            best = idx
+    return best
+
+
+def has_next_action(text: str) -> bool:
+    """文本里有没有"下次怎么做"的动作标记(且那一段不太短)。
+
+    "下次"三个字本身不算 —— 后面得跟一个能执行的动作
+    (长度 ≥ ``MIN_NEXT_STEP_CHARS``)。
+    """
+    stripped = (text or "").strip()
+    idx = find_next_marker_index(stripped)
+    if idx < 0:
+        return False
+    return len(stripped[idx:]) >= MIN_NEXT_STEP_CHARS
+
+
+def is_vague_only(text: str) -> bool:
+    """是不是**只有空泛话**(命中空泛词、又没有具体动作)。
+
+    课程 hard reject 的典型样本:"be more careful next time"。
+    """
+    lowered = (text or "").lower()
+    if not any(marker in lowered for marker in _VAGUE_MARKERS):
+        return False
+    concrete = [
+        m
+        for m in _NEXT_MARKERS
+        if m not in ("下次", "以后", "接下来", "下一次", "今后")
+    ]
+    return not any(m in lowered for m in concrete)
+
+
 def is_actionable(text: str) -> bool:
     """这条教训是不是**可执行**的。
 
@@ -264,31 +322,12 @@ def is_actionable(text: str) -> bool:
     if len(stripped) < MIN_REFLECTION_CHARS:
         return False
 
-    lowered = stripped.lower()
-    if not any(marker in lowered for marker in _CAUSE_MARKERS):
+    if not has_cause_marker(stripped):
         return False
-
-    next_at = -1
-    for marker in _NEXT_MARKERS:
-        idx = lowered.find(marker)
-        if idx >= 0 and (next_at < 0 or idx < next_at):
-            next_at = idx
-    if next_at < 0:
+    if not has_next_action(stripped):
         return False
-
-    tail = stripped[next_at:]
-    if len(tail) < MIN_NEXT_STEP_CHARS:
+    if is_vague_only(stripped):
         return False
-
-    # 纯空泛短语:命中空泛词、又没有具体动作 → 不可执行。
-    if any(marker in lowered for marker in _VAGUE_MARKERS):
-        concrete = [
-            m
-            for m in _NEXT_MARKERS
-            if m not in ("下次", "以后", "接下来", "下一次", "今后")
-        ]
-        if not any(m in lowered for m in concrete):
-            return False
     return True
 
 
@@ -623,8 +662,13 @@ def build_reflection(signal: FailureSignal) -> str:
         )
 
     if kind == FailureKind.NO_PROGRESS:
+        cause = (
+            f"工具 {tool} 连续多轮调用没有带来任何新进展"
+            if tool
+            else "连续多轮工具调用没有带来任何新进展"
+        )
         return (
-            "本次任务没能完成,因为连续多轮工具调用没有带来任何新进展;"
+            f"本次任务没能完成,因为{cause};"
             "下次换一条路径(换工具、缩小范围,或先向用户澄清),不要重复同样的调用。"
         )
 
@@ -636,6 +680,161 @@ def build_reflection(signal: FailureSignal) -> str:
         )
 
     return ""
+
+
+# ---------------------------------------------------------------------------
+# 纯函数:反思决策(不碰 DB)
+# ---------------------------------------------------------------------------
+
+#: 拒绝原因码 → 人可读说明(写路径和离线评测共用一份)。
+_REJECTION_MESSAGES: Dict[str, str] = {
+    CaptureReason.EMPTY: "教训内容为空",
+    CaptureReason.CONTAINS_SECRET: "教训里含密钥 / 凭据 / PII,已拒收(未落库)",
+    CaptureReason.NOT_ACTIONABLE: "教训不可执行(缺因果或缺具体下一步动作),已拒收",
+    CaptureReason.NOT_USER_SPECIFIC: "只有用户特有偏好才允许写到 user 作用域",
+}
+
+
+def check_reflection_content(
+    text: str,
+    *,
+    scope: str = ReflectionScope.TASK_CLASS,
+    secret_source: Optional[str] = None,
+) -> Optional[str]:
+    """反思内容的确定性质量门 —— **纯函数**,不碰 DB,可离线评测。
+
+    判定顺序跟写路径一致(空 → 密钥 → 可执行 → 用户特有)。全部是确定性
+    检查,**不调 LLM**(lesson 38:判定与执行分离)。
+
+    Args:
+        text: 教训正文(会被 strip)。
+        scope: 目标作用域 —— ``user`` 作用域额外要求"用户特有偏好"。
+        secret_source: 另行扫描密钥的原文;默认扫 ``text`` 自身。写路径
+            会把**截断前**的原文传进来 —— 截断可能把密钥切成半截,让它
+            躲过模式匹配。
+
+    Returns:
+        None = 通过;否则返回拒绝原因码(``CaptureReason`` 常量)。
+    """
+    body = (text or "").strip()
+    if not body:
+        return CaptureReason.EMPTY
+    scan = secret_source if secret_source is not None else body
+    if contains_secret(scan or ""):
+        return CaptureReason.CONTAINS_SECRET
+    if not is_actionable(body):
+        return CaptureReason.NOT_ACTIONABLE
+    if scope == ReflectionScope.USER and not is_user_specific(body):
+        return CaptureReason.NOT_USER_SPECIFIC
+    return None
+
+
+@dataclass(frozen=True)
+class ReflectionDecision:
+    """一次反思的**纯函数**结论(不落库)。
+
+    Attributes:
+        accepted: 是否通过全部质量门。
+        reason: 原因码(见 ``CaptureReason``)。
+        content: 通过时的教训正文(已截断到 ``MAX_REFLECTION_CHARS``)。
+        failure_kind: 这次失败的类型。
+        message: 人可读的中文说明。
+    """
+
+    accepted: bool
+    reason: str
+    content: str = ""
+    failure_kind: str = ""
+    message: str = ""
+
+
+def evaluate_reflection(
+    signal: FailureSignal,
+    *,
+    content: Optional[str] = None,
+    scope: str = ReflectionScope.TASK_CLASS,
+) -> ReflectionDecision:
+    """失败信号 → 反思结论(**纯函数**,不碰 DB)。
+
+    这是反思策略的**唯一真相源** —— 运行时写路径(``capture_run_failure``)
+    和 P2-3c 的离线评测(``lumen_services.eval.reflection_metrics``)都调它。
+    策略改了,评测立刻跟着变 —— 不会出现"评测的是一套策略、线上跑的是
+    另一套"。
+
+    流程:
+
+    1. 外部故障(网络 / 上游 5xx / 限流)→ 直接拒(课程 hard reject);
+    2. 生成正文:默认走确定性模板;``content`` 非空时用它(LLM 自反思器
+       的输出);
+    3. 过内容质量门(``check_reflection_content``);
+    4. LLM 自反思器的输出没过门 → **回退**到确定性模板再试一次。
+
+    Args:
+        signal: 失败信号。
+        content: 已生成好的正文;不给就用确定性模板生成。
+        scope: 目标作用域。
+
+    Returns:
+        ``ReflectionDecision``。
+    """
+    if is_external_failure(signal.kind, signal.error or ""):
+        return ReflectionDecision(
+            accepted=False,
+            reason=CaptureReason.EXTERNAL_FAILURE,
+            failure_kind=signal.kind,
+            message="外部故障(网络 / 上游报错),按课程要求不反思",
+        )
+
+    generated = content if content is not None else build_reflection(signal)
+    decision = _gate(generated, scope=scope, failure_kind=signal.kind)
+    if not decision.accepted and content is not None:
+        # 自反思器的输出没过门 → 回退到确定性模板(它是兜底,必须能用)。
+        decision = _gate(
+            build_reflection(signal), scope=scope, failure_kind=signal.kind
+        )
+        if decision.accepted:
+            decision = ReflectionDecision(
+                accepted=True,
+                reason=CaptureReason.OK,
+                content=decision.content,
+                failure_kind=decision.failure_kind,
+                message="自反思输出未通过质量门,已回退到确定性模板",
+            )
+    return decision
+
+
+def _gate(
+    text: str,
+    *,
+    scope: str,
+    failure_kind: str = "",
+) -> ReflectionDecision:
+    """正文 → 质量门结论(截断 → 扫描密钥 → 查可执行性)。"""
+    raw = (text or "").strip()
+    if not raw:
+        return ReflectionDecision(
+            accepted=False,
+            reason=CaptureReason.EMPTY,
+            failure_kind=failure_kind,
+            message=_REJECTION_MESSAGES[CaptureReason.EMPTY],
+        )
+    body = raw[:MAX_REFLECTION_CHARS]
+    reason = check_reflection_content(body, scope=scope, secret_source=raw)
+    if reason is not None:
+        return ReflectionDecision(
+            accepted=False,
+            reason=reason,
+            content=body,
+            failure_kind=failure_kind,
+            message=_REJECTION_MESSAGES.get(reason, "教训未通过质量门"),
+        )
+    return ReflectionDecision(
+        accepted=True,
+        reason=CaptureReason.OK,
+        content=body,
+        failure_kind=failure_kind,
+        message="教训通过质量门",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -826,35 +1025,23 @@ class ReflectionBuffer:
                 ),
             )
 
-        text = (content or "").strip()
-        if not text:
+        raw = (content or "").strip()
+        if not raw:
             return CaptureResult(
                 accepted=False,
                 reason=CaptureReason.EMPTY,
-                message="教训内容为空",
+                message=_REJECTION_MESSAGES[CaptureReason.EMPTY],
             )
-        if len(text) > MAX_REFLECTION_CHARS:
-            text = text[:MAX_REFLECTION_CHARS]
+        text = raw[:MAX_REFLECTION_CHARS]
 
-        if contains_secret(text):
+        # 质量门 —— 密钥扫**截断前的原文**(截断可能把密钥切成半截),
+        # 其余判定用截断后的正文(跟最终落库的内容一致)。
+        reason = check_reflection_content(text, scope=scope, secret_source=raw)
+        if reason is not None:
             return CaptureResult(
                 accepted=False,
-                reason=CaptureReason.CONTAINS_SECRET,
-                message="教训里含密钥 / 凭据 / PII,已拒收(未落库)",
-            )
-
-        if not is_actionable(text):
-            return CaptureResult(
-                accepted=False,
-                reason=CaptureReason.NOT_ACTIONABLE,
-                message="教训不可执行(缺因果或缺具体下一步动作),已拒收",
-            )
-
-        if scope == ReflectionScope.USER and not is_user_specific(text):
-            return CaptureResult(
-                accepted=False,
-                reason=CaptureReason.NOT_USER_SPECIFIC,
-                message="只有用户特有偏好才允许写到 user 作用域",
+                reason=reason,
+                message=_REJECTION_MESSAGES.get(reason, "教训未通过质量门"),
             )
 
         key = str(scope_key)
@@ -1256,15 +1443,19 @@ def capture_run_failure(
     user_id: Optional[int] = None,
     scope: str = ReflectionScope.TASK_CLASS,
     scope_key: Optional[str] = None,
+    reflector: Optional[Callable[[FailureSignal], Optional[str]]] = None,
 ) -> CaptureResult:
     """回合失败 → 总结一条教训写进情节记忆。
 
     流程:
 
     1. 从结局里挑一条根因(``select_failure_signal``);
-    2. 外部故障(网络 / 上游 5xx)直接丢 —— 课程 hard reject;
-    3. 用确定性模板生成教训(``build_reflection``);
-    4. 过质量门写进缓冲区(``ReflectionBuffer.capture``)。
+    2. 用确定性模板(或可选的 LLM 自反思器)生成正文;
+    3. 过质量门(外部故障 / 密钥 / 不可执行 → 拒);
+    4. 写进缓冲区(``ReflectionBuffer.capture``)。
+
+    质量门判定在纯函数 ``evaluate_reflection`` 里 —— 运行时和离线评测
+    共用同一份策略。
 
     Args:
         db: 数据库会话。
@@ -1278,6 +1469,8 @@ def capture_run_failure(
         user_id: 相关用户 id。
         scope: 写入作用域;默认 task_class(**不自动升级**)。
         scope_key: 作用域标识;默认取 ``task_class``。
+        reflector: 可选的 LLM 自反思器 —— 入参是失败信号,返回正文;
+            返回空串 / None 就用确定性模板。它输出不合格时会自动回退。
 
     Returns:
         ``CaptureResult``;没失败时 ``accepted=False`` /
@@ -1291,15 +1484,23 @@ def capture_run_failure(
             message="这一回合没有可反思的失败",
         )
 
-    # 外部故障不反思 —— 跟 agent 行为无关,记了只会污染缓冲区。
-    if is_external_failure(signal.kind, signal.error or ""):
+    content: Optional[str] = None
+    if reflector is not None:
+        try:
+            content = reflector(signal)
+        except Exception:  # noqa: BLE001
+            # 自反思器炸了不能连累主链路 —— 退回确定性模板。
+            logger.warning("LLM 自反思器调用失败,退回确定性模板", exc_info=True)
+            content = None
+
+    decision = evaluate_reflection(signal, content=content, scope=scope)
+    if not decision.accepted:
         return CaptureResult(
             accepted=False,
-            reason=CaptureReason.EXTERNAL_FAILURE,
-            message="外部故障(网络 / 上游报错),按课程要求不反思",
+            reason=decision.reason,
+            message=decision.message,
         )
 
-    content = build_reflection(signal)
     key = scope_key or task_class
     return ReflectionBuffer().capture(
         db,
@@ -1307,7 +1508,7 @@ def capture_run_failure(
         scope=scope,
         scope_key=key,
         task_class=task_class,
-        content=content,
+        content=decision.content,
         failure_kind=signal.kind,
         trial_id=trial_id,
         trial_seq=trial_seq,
@@ -1394,6 +1595,7 @@ def record_run_reflection(
     user_id: Optional[int] = None,
     task_class: Optional[str] = None,
     trial_id: Optional[str] = None,
+    reflector: Optional[Callable[[FailureSignal], Optional[str]]] = None,
 ) -> Optional[CaptureResult]:
     """回合结束后:记一次试次,并在有失败时总结一条教训。
 
@@ -1409,6 +1611,7 @@ def record_run_reflection(
         user_id: 当前用户 id。
         task_class: 显式指定的任务类名。
         trial_id: 来源试次标识(``agent_runs.run_id``)。
+        reflector: 可选的 LLM 自反思器(见 ``capture_run_failure``)。
 
     Returns:
         捕获结果;开关关掉 / 没有任务类时返回 None。
@@ -1442,6 +1645,7 @@ def record_run_reflection(
         user_id=user_id,
         scope=ReflectionScope.TASK_CLASS,
         scope_key=key,
+        reflector=reflector,
     )
 
 
@@ -1460,6 +1664,7 @@ __all__ = [
     "MIN_REFLECTION_CHARS",
     "NEAR_DUPLICATE_THRESHOLD",
     "ReflectionBuffer",
+    "ReflectionDecision",
     "ReflectionRecord",
     "ReflectionScope",
     "ReflectionSettings",
@@ -1467,8 +1672,14 @@ __all__ = [
     "RunFailureCollector",
     "build_reflection",
     "capture_run_failure",
+    "check_reflection_content",
     "contains_secret",
+    "evaluate_reflection",
+    "find_next_marker_index",
+    "has_cause_marker",
+    "has_next_action",
     "is_actionable",
+    "is_vague_only",
     "is_external_failure",
     "is_user_specific",
     "redact_secrets",
