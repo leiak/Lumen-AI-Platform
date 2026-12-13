@@ -2622,6 +2622,37 @@ def ensure_agent_memory_blocks_table() -> None:
     Base.metadata.create_all(bind=engine)
 
 
+def ensure_agent_reflections_tables() -> None:
+    """P2-3: create the ``agent_reflections`` + ``agent_reflection_counters`` tables.
+
+    情节记忆(Reflexion 的 episodic memory)—— 一次任务失败后总结出的教训,
+    按**试次计数**过期(课程 lesson 03 hard reject:不能按墙钟过期,那样
+    没法离线重放)。
+
+    Schema notes(per ``lumen_models/reflection.py``):
+
+    - ``agent_reflections`` —— 一行一条教训。``scope`` + ``scope_key``
+      定位作用域(task_class / user;agent 作用域不允许自动写入);
+      ``trial_seq`` 是写下这条教训时的作用域内试次序号,``ttl_trials``
+      是它还能活多少次试次。
+    - ``agent_reflection_counters`` —— 作用域内的试次计数器,每跑完一次
+      任务 +1。TTL 的"当前试次"从这里读。
+
+    同样是裸 ``Base.metadata.create_all(bind=engine)``(不传 ``tables=``),
+    让 FK 解析器能看到父表;``create_all`` 自带 ``CREATE TABLE IF NOT
+    EXISTS``,重跑是 no-op。
+
+    回归测试:``backend/tests/unit/test_database_migrations.py`` 里跑两遍,
+    第二遍不许抛。
+    """
+    from lumen_models.tenant import Tenant  # noqa: F401
+    from lumen_models.reflection import (  # noqa: F401
+        AgentReflection,
+        AgentReflectionCounter,
+    )
+    Base.metadata.create_all(bind=engine)
+
+
 def ensure_multimodal_embedding_configs_table() -> None:
     """M38.4: create ``multimodal_embedding_configs`` table if missing.
 

@@ -90,6 +90,8 @@ from lumen_core.database import (
     ensure_workspace_member_permissions_table,
     # P2-1: 分层记忆块表(scope / block_type / 版本链)
     ensure_agent_memory_blocks_table,
+    # P2-3: 情节记忆表(agent_reflections + agent_reflection_counters)
+    ensure_agent_reflections_tables,
     # Phase 1 Group A 1.5 (2026-09-03): failed_tasks DLQ table
     ensure_failed_tasks_table,
     # Phase 1 Group A 3.4 (2026-09-04): UNIQUE × soft-delete 冲突修复。
@@ -607,6 +609,7 @@ def _run_ensure_migrations() -> None:
         ensure_eval_runs_table,
         ensure_workspace_member_permissions_table,
         ensure_agent_memory_blocks_table,
+        ensure_agent_reflections_tables,
         ensure_failed_tasks_table,
         ensure_users_unique_dedup,
         ensure_model_configs_unique_dedup,
@@ -733,6 +736,9 @@ def _run_ensure_migrations() -> None:
     # P2-1: 分层记忆块表(agent_memory_blocks)—— scope / block_type /
     # 版本链 / invalidate 不 delete
     ensure_agent_memory_blocks_table()
+    # P2-3: 情节记忆表(agent_reflections + agent_reflection_counters)——
+    # 教训按**试次计数**过期,不是按墙钟(课程 lesson 03 hard reject)。
+    ensure_agent_reflections_tables()
     # Phase 1 Group A 1.5 (2026-09-03): failed_tasks DLQ 表 — admin
     # 通过 /admin/tasks/failed 查 / 重派 / ack 失败任务
     ensure_failed_tasks_table()

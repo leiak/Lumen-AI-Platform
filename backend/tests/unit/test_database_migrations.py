@@ -543,3 +543,83 @@ def test_ensure_agent_memory_blocks_table_is_idempotent():
     assert "uq_amb_slot_version" in idx_names, (
         "条件唯一索引 uq_amb_slot_version 缺失 —— core 版本链会写出重复生效行"
     )
+
+
+def test_ensure_agent_reflections_tables_is_idempotent():
+    """P2-3: 情节记忆两张表的建表迁移必须幂等。
+
+    跑两遍不抛(1061 Duplicate key 那一类),并且两张表都真的建出来了:
+
+    - ``agent_reflections`` —— 一行一条教训,带着作用域(scope +
+      scope_key)、试次序号(trial_seq)、存活试次数(ttl_trials);
+    - ``agent_reflection_counters`` —— 作用域内的试次计数器,TTL 的
+      "当前试次"从这里读。
+
+    计数器上的唯一索引 ``uq_arc_scope`` 是地基:没有它,同一个作用域
+    会写出两行计数器,试次序号就会分叉,TTL 跟着算错。
+    """
+    from lumen_core.database import (
+        ensure_agent_reflections_tables,
+        engine,
+    )
+    from sqlalchemy import text as sa_text
+
+    ensure_agent_reflections_tables()
+    # 第二遍必须成功。
+    ensure_agent_reflections_tables()
+
+    def _columns(table: str) -> set:
+        with engine.connect() as conn:
+            return {
+                r[0]
+                for r in conn.execute(
+                    sa_text(
+                        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = :t"
+                    ),
+                    {"t": table},
+                ).fetchall()
+            }
+
+    def _indexes(table: str) -> set:
+        with engine.connect() as conn:
+            return {
+                r[0]
+                for r in conn.execute(
+                    sa_text(
+                        "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = :t"
+                    ),
+                    {"t": table},
+                ).fetchall()
+            }
+
+    cols = _columns("agent_reflections")
+    assert cols, "agent_reflections 表没建出来"
+    for expected in (
+        "scope",
+        "scope_key",
+        "task_class",
+        "trial_id",
+        "trial_seq",
+        "ttl_trials",
+        "content",
+        "failure_kind",
+        "evaluator_score",
+        "invalidated_at",
+        "invalidated_reason",
+    ):
+        assert expected in cols, f"agent_reflections 缺列 {expected}"
+
+    counter_cols = _columns("agent_reflection_counters")
+    assert counter_cols, "agent_reflection_counters 表没建出来"
+    for expected in ("scope", "scope_key", "trial_seq"):
+        assert expected in counter_cols, (
+            f"agent_reflection_counters 缺列 {expected}"
+        )
+
+    assert "uq_arc_scope" in _indexes("agent_reflection_counters"), (
+        "唯一索引 uq_arc_scope 缺失 —— 同一作用域会写出两行计数器,试次序号分叉"
+    )
