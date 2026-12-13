@@ -623,3 +623,72 @@ def test_ensure_agent_reflections_tables_is_idempotent():
     assert "uq_arc_scope" in _indexes("agent_reflection_counters"), (
         "唯一索引 uq_arc_scope 缺失 —— 同一作用域会写出两行计数器,试次序号分叉"
     )
+
+
+def test_ensure_skill_versions_table_is_idempotent():
+    """P2-4: 技能版本历史表的建表迁移必须幂等。
+
+    跑两遍不抛(1061 Duplicate key 那一类),并且表真的建出来了:
+    ``skill_versions`` —— 一行一个版本的**内容快照**(append-only),
+    带着 version / 正文字段 / change_note。
+
+    唯一索引 ``uq_skill_versions_skill_version`` 是地基:同一技能的同一
+    版本只能有一条,否则"幂等补基线快照"会写出重复行,回滚时不知道该取哪条。
+    """
+    from lumen_core.database import (
+        ensure_skill_versions_table,
+        engine,
+    )
+    from sqlalchemy import text as sa_text
+
+    ensure_skill_versions_table()
+    # 第二遍必须成功。
+    ensure_skill_versions_table()
+
+    def _columns(table: str) -> set:
+        with engine.connect() as conn:
+            return {
+                r[0]
+                for r in conn.execute(
+                    sa_text(
+                        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = :t"
+                    ),
+                    {"t": table},
+                ).fetchall()
+            }
+
+    def _indexes(table: str) -> set:
+        with engine.connect() as conn:
+            return {
+                r[0]
+                for r in conn.execute(
+                    sa_text(
+                        "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = :t"
+                    ),
+                    {"t": table},
+                ).fetchall()
+            }
+
+    version_cols = _columns("skill_versions")
+    assert version_cols, "skill_versions 表没建出来"
+    for expected in (
+        "skill_id",
+        "tenant_id",
+        "version",
+        "name",
+        "description",
+        "category",
+        "content",
+        "type",
+        "change_note",
+        "created_by",
+    ):
+        assert expected in version_cols, f"skill_versions 缺列 {expected}"
+
+    assert "uq_skill_versions_skill_version" in _indexes("skill_versions"), (
+        "唯一索引 uq_skill_versions_skill_version 缺失 —— 同一版本会写出多行快照"
+    )

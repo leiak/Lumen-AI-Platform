@@ -8,6 +8,10 @@ from lumen_models.user import User
 from lumen_schemas.common import SingleResponse, PaginatedResponse
 from lumen_models.skill_marketplace import SkillMarketplace, InstalledSkill
 from lumen_models.skill import Skill
+from lumen_services.skill_versions import (
+    advance_skill_version,
+    snapshot_skill_version,
+)
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/skills/market", tags=["skill-market"])
@@ -1241,10 +1245,38 @@ async def install_skill(
         )
         db.add(new_skill)
         db.flush()  # Get the ID
+        # P2-4: 初始版本留一条历史快照
+        snapshot_skill_version(
+            db,
+            new_skill,
+            change_note=f"从技能市场安装 v{marketplace_skill.version}",
+            created_by=current_user.id,
+        )
     else:
-        # Sync type/content in case marketplace updated since last install
-        new_skill.type = marketplace_skill.type
-        new_skill.content = marketplace_skill.content
+        # Sync type/content in case marketplace updated since last install.
+        # P2-4: **不静默覆盖** —— 先把旧内容存成历史快照,再改,最后推进
+        # 版本号(课程 lesson 10:父技能钉在 v1 不会神奇地升到 v3)。
+        synced = (
+            new_skill.type != marketplace_skill.type
+            or new_skill.content != marketplace_skill.content
+            or new_skill.description != marketplace_skill.description
+        )
+        if synced:
+            snapshot_skill_version(
+                db,
+                new_skill,
+                change_note="市场同步前快照",
+                created_by=current_user.id,
+            )
+            new_skill.type = marketplace_skill.type
+            new_skill.description = marketplace_skill.description
+            new_skill.content = marketplace_skill.content
+            advance_skill_version(
+                db,
+                new_skill,
+                change_note=f"从技能市场同步 v{marketplace_skill.version}",
+                created_by=current_user.id,
+            )
         new_skill.is_active = True
 
     # Create installed skill record

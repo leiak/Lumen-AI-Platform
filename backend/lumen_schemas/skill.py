@@ -98,6 +98,50 @@ class CompositeTypeConfig(BaseModel):
     steps: list = Field(...)  # list of {skill_id, input_mapping}
 
 
+# === P2-4: 技能版本化 schemas ===
+
+
+class SkillVersionResponse(BaseModel):
+    """技能的一个版本快照(历史表的一行)。
+
+    Attributes:
+        id: 历史行 id。
+        skill_id: 所属技能 id。
+        version: 版本号(如 ``1.2.0``)。
+        name / description / category / content / type: 该版本的正文快照。
+        change_note: 这次改了什么(自动写路径会填)。
+        created_by: 操作人 id。
+        created_at: 快照时间。
+    """
+
+    id: int
+    skill_id: int
+    version: str
+    name: str
+    description: Optional[str] = None
+    category: Optional[str] = None
+    content: Optional[str] = None
+    type: str = "prompt"
+    change_note: Optional[str] = None
+    created_by: Optional[int] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class SkillRollbackRequest(BaseModel):
+    """回滚请求体。
+
+    Attributes:
+        version: 要回滚到的历史版本号。
+        note: 变更说明(可空)。
+    """
+
+    version: str
+    note: Optional[str] = None
+
+
 # === M17: Admin form + test-run schemas ===
 
 class SkillUpsertRequest(BaseModel):

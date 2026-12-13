@@ -2653,6 +2653,31 @@ def ensure_agent_reflections_tables() -> None:
     Base.metadata.create_all(bind=engine)
 
 
+def ensure_skill_versions_table() -> None:
+    """P2-4: create the ``skill_versions`` table (skill version history).
+
+    技能版本化(课程 phase 14 lesson 10 —— Voyager):一行一个版本的
+    **内容快照**(append-only)。每次内容变更写一行,并把
+    ``skills.version`` 推进到新版本号。
+
+    唯一索引 ``uq_skill_versions_skill_version`` 是地基:同一个技能的
+    同一个版本只能有一条 —— 否则"幂等补基线快照"会写出重复行,回滚时
+    不知道该取哪条。
+
+    FK 指向 ``skills.id``,所以用裸
+    ``Base.metadata.create_all(bind=engine)``(不传 ``tables=[...]``),
+    让 FK 解析器能看到父表;``create_all`` 自带 ``CREATE TABLE IF NOT
+    EXISTS``,重跑是 no-op。
+
+    回归测试:``backend/tests/unit/test_database_migrations.py`` 里跑两遍,
+    第二遍不许抛。
+    """
+    from lumen_models.tenant import Tenant  # noqa: F401
+    from lumen_models.skill import Skill  # noqa: F401
+    from lumen_models.skill_version import SkillVersion  # noqa: F401
+    Base.metadata.create_all(bind=engine)
+
+
 def ensure_multimodal_embedding_configs_table() -> None:
     """M38.4: create ``multimodal_embedding_configs`` table if missing.
 
