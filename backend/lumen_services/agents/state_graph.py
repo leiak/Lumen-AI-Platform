@@ -31,6 +31,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 from typing_extensions import TypedDict
 
+from lumen_core.database import SessionLocal
 from lumen_core.llm_call_context import LLMCallContext, set_call_context, reset_call_context
 from lumen_models.agent import Agent
 from lumen_models.chat import Conversation, Message
@@ -367,7 +368,15 @@ def run_worker(state: TeamRunState, config: RunnableConfig) -> dict:
     Errors are caught and returned as a sentinel response so the graph
     does not abort on a single worker failure (mirrors current behavior).
     """
-    db = _get_db(config)
+    # P2-5: the ``Send`` fan-out branches run **concurrently** (LangGraph
+    # dispatches sync nodes to a thread pool). The request-scoped session in
+    # ``config['configurable']['db']`` is NOT thread-safe: two workers
+    # issuing queries on the same MySQL connection interleave their packets
+    # and the server aborts the connection ("Packet sequence number wrong"
+    # / InterfaceError), which then poisons the request session for every
+    # later node (``persist`` → PendingRollbackError → HTTP 500).
+    # Give each worker its own session so the fan-out is parallel-safe.
+    db = SessionLocal()
     member_id = state["chosen_member_id"]
     worker = state["workers_by_id"][member_id]
     agent = Agent(**worker["agent_dict"])
@@ -407,9 +416,17 @@ def run_worker(state: TeamRunState, config: RunnableConfig) -> dict:
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Worker %s failed: %s", agent.id, exc)
+            # 回滚 worker 自己的事务,别把错误状态带给后续节点
+            # (SQLAlchemy: 一次失败的查询会让 session 进入
+            #  "pending rollback" 状态,后续任何查询都直接抛错)。
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
             response_text = f"[worker error: {type(exc).__name__}: {exc}]"
     finally:
         reset_call_context(ctx_token)
+        db.close()
 
     return {
         "worker_outputs": [{
@@ -482,6 +499,12 @@ def aggregate(state: TeamRunState, config: RunnableConfig) -> dict:
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("Aggregation failed: %s", exc)
+            # 同 run_worker:失败后必须回滚,否则请求级 session 卡在
+            # "pending rollback",persist 节点会跟着抛 PendingRollbackError。
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
             # Fall back to naive concat so the user still gets an answer.
             final_answer = "\n\n".join(
                 f"[{wo['agent_name'] or wo['agent_id']}] {wo['response']}"

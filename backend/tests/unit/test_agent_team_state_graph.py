@@ -695,3 +695,84 @@ def test_无checkpointer时图跑到底产出final_answer(team_setup):
                 assert result["conversation_id"]
     finally:
         db.close()
+
+
+# ---------------------------------------------------------------------------
+# P2-5b — 并行 fan-out 的 session 隔离
+# ---------------------------------------------------------------------------
+
+def test_并行worker各自用独立session不复用请求级session(team_setup):
+    """回归:并行 fan-out 的 worker 不能共用请求级 session。
+
+    LangGraph 把 ``Send`` 分支**并发**执行(同步节点丢进线程池)。
+    如果每个 worker 都用注入的请求级 Session,同一个 MySQL 连接上就会
+    并发发包 → 服务端直接掐连接("Packet sequence number wrong" /
+    InterfaceError),请求级 session 跟着进 "pending rollback" 状态,
+    ``persist`` 节点再抛 PendingRollbackError → 整个请求 500。
+
+    断言:
+      - 两个 worker 拿到的是**两个不同的** session;
+      - 都不是注入的请求级 session;
+      - worker 结束后自己的 session 被 close(连接归还池);
+      - aggregate 仍在请求级 session 上跑(它是串行的,不受影响)。
+    """
+    from lumen_core.database import SessionLocal
+    from lumen_services.agents.state_graph import build_team_graph
+
+    db = SessionLocal()
+    made_sessions = []
+
+    def _fake_session_local():
+        s = MagicMock(name="worker_session")
+        made_sessions.append(s)
+        return s
+
+    try:
+        with patch(
+            "lumen_services.agents.state_graph.SessionLocal",
+            side_effect=_fake_session_local,
+        ):
+            with patch("lumen_services.agents.state_graph.AgentService") as MockSvc:
+                seen_dbs = []
+
+                def _chat(*, db, **kwargs):
+                    seen_dbs.append(db)
+                    return f"answer {len(seen_dbs)}"
+
+                mock_svc_instance = MagicMock()
+                mock_svc_instance.chat.side_effect = _chat
+                MockSvc.return_value = mock_svc_instance
+
+                with patch("lumen_services.agents.state_graph.ManagerDecider") as MockDecider:
+                    MockDecider.return_value.ask.return_value = MagicMock(
+                        chosen_agent_ids=[
+                            team_setup["worker_a"].id,
+                            team_setup["worker_b"].id,
+                        ],
+                        reasoning="both",
+                        aggregator_prompt=None,
+                    )
+
+                    g = build_team_graph()
+                    result = g.invoke(
+                        _initial_state(team_setup),
+                        config={"configurable": {"db": db}},
+                    )
+
+        assert len(result["worker_outputs"]) == 2
+        # 前两次调用是 worker(aggregate 在扇出全部结束后才跑)
+        worker_dbs = seen_dbs[:2]
+        assert len(worker_dbs) == 2, f"expected 2 worker calls, got {len(worker_dbs)}"
+        assert worker_dbs[0] is not worker_dbs[1], (
+            "两个 worker 拿到了同一个 session —— 并发发包会把 MySQL 连接打挂"
+        )
+        assert db not in worker_dbs, (
+            "worker 复用了请求级 session —— 并发下不安全"
+        )
+        # worker 结束后自己的 session 要 close,连接才能归还池
+        for s in made_sessions:
+            assert s.close.called, "worker session 没有 close,连接泄漏"
+        # aggregate 仍跑在请求级 session 上(串行节点,不受影响)
+        assert seen_dbs[2] is db
+    finally:
+        db.close()
