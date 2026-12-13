@@ -11,6 +11,36 @@
 
 两个文件都进 Git —— 标注改动可 review、可回滚,CI checkout 下来就能跑。
 
+## CI 门禁(P1-2)
+
+`.github/workflows/ci.yml` 里的 `agent-eval` job 会跑:
+
+```bash
+python -m scripts.run_agent_eval \
+  --dataset eval_datasets/agent/v1_baseline.json \
+  --baseline eval_datasets/agent/v1_baseline.baseline.json \
+  --strict-fingerprint --fail-on-regression
+```
+
+整条评测链只用标准库(不连 DB、不调 LLM),所以这个 job 不装 backend 依赖。
+
+### 门禁模式
+
+| 模式 | 行为 |
+| --- | --- |
+| `warn` | 有回退只发 annotation + 写进 job summary,不拦合并 |
+| `block` | 有回退 → job 失败 → 拦合并 |
+
+模式由 **repo 变量 `AGENT_EVAL_GATE`** 控制(默认 `warn`)。用户 2026-12-12
+拍板(D3):**先 warn 两周观察期,之后切 block**;回退判定阈值固定 5%。
+
+切 block 的操作:GitHub 仓库 → Settings → Secrets and variables → Actions
+→ Variables → 新建 `AGENT_EVAL_GATE` = `block`。
+
+> 注意:改了数据集(加用例 / 改标注 / 换轨迹)而没更新基线,指纹就对不上,
+> `--strict-fingerprint` 会失败。确认新行为是"新的正常"之后跑一次
+> `--update-baseline`。
+
 ## 怎么跑
 
 ```bash

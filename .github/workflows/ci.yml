@@ -102,6 +102,67 @@ jobs:
       - run: pip install pip-audit
       - run: pip-audit -r backend/requirements.txt || echo "::warning::pip-audit vulnerabilities detected"
 
+  # ---------- agent eval ---------- #
+
+  agent-eval:
+    name: agent eval gate (P1-2)
+    runs-on: ubuntu-latest
+    env:
+      # D3(2026-12-12 拍板):门禁先 warn 两周 —— 期间人工看趋势、攒基线;
+      # 两周后把 repo 变量 AGENT_EVAL_GATE 改成 block,回退 ≥5% 直接拦合并。
+      # 变量没配时默认 warn:门禁不能因为"变量没配"就默认拦人。
+      AGENT_EVAL_GATE: ${{ vars.AGENT_EVAL_GATE || 'warn' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # agent 评测是纯离线打分:读 JSON 数据集 → 按人工标注算指标 → 跟基线比。
+      # 不连 DB、不调 LLM,整条 import 链只用标准库,所以这个 job 不用装
+      # backend 依赖 —— 起得快,也不会被后端依赖升级连带弄挂。
+      - name: run agent eval
+        id: eval
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd backend
+          python -m scripts.run_agent_eval \
+            --dataset eval_datasets/agent/v1_baseline.json \
+            --baseline eval_datasets/agent/v1_baseline.baseline.json \
+            --strict-fingerprint \
+            --fail-on-regression \
+            --json-report agent-eval-report.json \
+            | tee agent-eval-report.md
+      - name: gate
+        run: |
+          if [ "${{ steps.eval.outcome }}" != "success" ]; then
+            echo "::error::agent 评测出现回退或数据集指纹不一致(详见 step summary)"
+            if [ "$AGENT_EVAL_GATE" = "block" ]; then
+              echo "门禁模式 = block → 本次提交被拦截"
+              exit 1
+            fi
+            echo "::warning::门禁模式 = warn(两周观察期)→ 这次不拦,但要看 summary"
+          else
+            echo "agent 评测通过"
+          fi
+      - name: summary
+        if: always()
+        run: |
+          {
+            echo "### Agent 评测(P1-2)"
+            echo
+            echo '门禁模式:`$AGENT_EVAL_GATE`'
+            echo
+            cat backend/agent-eval-report.md 2>/dev/null || echo "(没有生成报告文件)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-eval-report
+          path: |
+            backend/agent-eval-report.md
+            backend/agent-eval-report.json
+
   # ---------- frontend ---------- #
 
   frontend-typecheck:
