@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from lumen_services.eval.agent_metrics import HIGHER_IS_BETTER
 
@@ -115,6 +115,8 @@ def compare_with_baseline(
     *,
     threshold: float = DEFAULT_THRESHOLD,
     dataset_fingerprint: Optional[str] = None,
+    higher_is_better: Optional[Mapping[str, bool]] = None,
+    gate_metrics: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """拿当前指标跟基线对比。
 
@@ -123,6 +125,10 @@ def compare_with_baseline(
         baseline: ``build_baseline`` 产出的基线快照。
         threshold: 回退阈值(相对 5%)。
         dataset_fingerprint: 当前数据集的指纹 —— 用来判断基线是不是过期。
+        higher_is_better: 指标方向表;不给就用 agent 轨迹那套
+            (``agent_metrics.HIGHER_IS_BETTER``)。反思质量评测有自己的
+            方向表(``reflection_metrics.HIGHER_IS_BETTER``)。
+        gate_metrics: 参与门禁的指标名;不给就用 agent 轨迹那套。
 
     Returns:
         dict::
@@ -139,6 +145,9 @@ def compare_with_baseline(
               "summary": str,
             }
     """
+    directions = HIGHER_IS_BETTER if higher_is_better is None else higher_is_better
+    gated = tuple(GATE_METRICS if gate_metrics is None else gate_metrics)
+
     cur_metrics = dict(current.get("metrics") or {})
     base_metrics = dict(baseline.get("metrics") or {})
 
@@ -147,7 +156,7 @@ def compare_with_baseline(
     for name, base_value in base_metrics.items():
         base_val = float(base_value)
         cur_val = float(cur_metrics.get(name, 0.0))
-        higher = HIGHER_IS_BETTER.get(name, True)
+        higher = directions.get(name, True)
         relative = _relative_delta(cur_val, base_val)
         regressed = _is_regression(cur_val, base_val, higher, threshold)
         if regressed:
@@ -159,7 +168,7 @@ def compare_with_baseline(
             "relative_delta": relative,
             "direction": "max" if higher else "min",
             "regressed": regressed,
-            "gated": name in GATE_METRICS,
+            "gated": name in gated,
         }
 
     # --- 逐用例对比 ---
@@ -177,9 +186,9 @@ def compare_with_baseline(
         for name, base_val in base_case_metrics.items():
             base_v = float(base_val)
             cur_v = float(cur_case_metrics.get(name, 0.0))
-            higher = HIGHER_IS_BETTER.get(name, True)
+            higher = directions.get(name, True)
             reg = _is_regression(cur_v, base_v, higher, threshold)
-            if reg and name in GATE_METRICS:
+            if reg and name in gated:
                 case_regressed = True
             per_metric[name] = {
                 "baseline": base_v,
@@ -222,10 +231,22 @@ def render_report_markdown(
     dataset_name: str,
     aggregate_result: Dict[str, Any],
     comparison: Optional[Dict[str, Any]] = None,
+    *,
+    title: str = "Agent 评测报告",
+    higher_is_better: Optional[Mapping[str, bool]] = None,
 ) -> str:
-    """把指标 + 对比结果渲染成 Markdown 报告(给 CI 日志 / PR 评论用)。"""
+    """把指标 + 对比结果渲染成 Markdown 报告(给 CI 日志 / PR 评论用)。
+
+    Args:
+        dataset_name: 数据集名字(显示在标题里)。
+        aggregate_result: ``aggregate`` 的结果。
+        comparison: ``compare_with_baseline`` 的结果;不给就不渲染对比段。
+        title: 报告标题。
+        higher_is_better: 指标方向表;不给就用 agent 轨迹那套。
+    """
+    directions = HIGHER_IS_BETTER if higher_is_better is None else higher_is_better
     lines: List[str] = []
-    lines.append(f"# Agent 评测报告 — {dataset_name}")
+    lines.append(f"# {title} — {dataset_name}")
     lines.append("")
     metrics = dict(aggregate_result.get("metrics") or {})
     applicable = dict(aggregate_result.get("applicable") or {})
@@ -236,7 +257,7 @@ def render_report_markdown(
     lines.append("| 指标 | 当前 | 样本数 | 方向 |")
     lines.append("| --- | --- | --- | --- |")
     for name in sorted(metrics):
-        higher = HIGHER_IS_BETTER.get(name, True)
+        higher = directions.get(name, True)
         lines.append(
             f"| {name} | {metrics[name]:.4f} | {applicable.get(name, 0)} | "
             f"{'越大越好' if higher else '越小越好'} |"

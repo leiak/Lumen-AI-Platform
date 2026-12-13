@@ -163,6 +163,72 @@ jobs:
             backend/agent-eval-report.md
             backend/agent-eval-report.json
 
+  # ---------- reflection eval ---------- #
+
+  reflection-eval:
+    name: reflection eval gate (P2-3c)
+    runs-on: ubuntu-latest
+    env:
+      # 跟 agent-eval 一样先 warn 后 block(D3)。反思质量评测是"反思垃圾"
+      # 的兜底 —— 模板/质量门/自反思器改动后,教训质量掉了必须能拦下来。
+      REFLECTION_EVAL_GATE: ${{ vars.REFLECTION_EVAL_GATE || 'warn' }}
+      # 跟 backend-test 一样:DEBUG=True 时 secret hygiene 只 WARN,
+      # 不会因为占位密钥直接拒绝启动。
+      DEBUG: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      # 反思评测本身是纯计算(不连 DB、不调 LLM),但打分要复用运行时那份
+      # 反思策略(lumen_services.reflection_buffer),那条 import 链会拉
+      # sqlalchemy + ORM,所以这里得装 backend 依赖(跟 backend-test 一致)。
+      - name: Install backend deps
+        run: pip install -r backend/requirements.txt
+      - name: run reflection eval
+        id: eval
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd backend
+          python -m scripts.run_reflection_eval \
+            --dataset eval_datasets/reflection/v1.json \
+            --baseline eval_datasets/reflection/v1.baseline.json \
+            --strict-fingerprint \
+            --fail-on-regression \
+            --json-report reflection-eval-report.json \
+            | tee reflection-eval-report.md
+      - name: gate
+        run: |
+          if [ "${{ steps.eval.outcome }}" != "success" ]; then
+            echo "::error::反思质量评测出现回退或数据集指纹不一致(详见 step summary)"
+            if [ "$REFLECTION_EVAL_GATE" = "block" ]; then
+              echo "门禁模式 = block → 本次提交被拦截"
+              exit 1
+            fi
+            echo "::warning::门禁模式 = warn(观察期)→ 这次不拦,但要看 summary"
+          else
+            echo "反思质量评测通过"
+          fi
+      - name: summary
+        if: always()
+        run: |
+          {
+            echo "### 反思质量评测(P2-3c)"
+            echo
+            echo '门禁模式:`$REFLECTION_EVAL_GATE`'
+            echo
+            cat backend/reflection-eval-report.md 2>/dev/null || echo "(没有生成报告文件)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reflection-eval-report
+          path: |
+            backend/reflection-eval-report.md
+            backend/reflection-eval-report.json
+
   # ---------- frontend ---------- #
 
   frontend-typecheck:
