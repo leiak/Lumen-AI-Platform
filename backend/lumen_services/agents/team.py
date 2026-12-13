@@ -295,6 +295,9 @@ class TeamService:
         """
         from lumen_services.agents.state_graph import build_team_graph
 
+        # P2-5: 不传 checkpointer → 无 HiTL 中断,图一路跑到 END。
+        # legacy `/chat` 这条路径没有 run 记录、没有 resume 端点,中断
+        # 只会让图静默停在 plan_review(返回半截 state → KeyError)。
         graph = build_team_graph()
         initial_state: dict = {
             "team_id": team_id,

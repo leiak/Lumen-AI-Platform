@@ -9,7 +9,11 @@ the official LangGraph 1.0 multi-agent pattern:
 State is a TypedDict (JSON-serializable; ORM objects are model_dump()'d
 before entry). DB session is injected via config["configurable"]["db"]
 to keep the state pure (LangGraph state must be JSON-serializable for
-future checkpointer compatibility, even though we don't use one here).
+checkpointer compatibility).
+
+P2-5: ``build_team_graph(checkpointer=...)`` 接上 LangGraph checkpointer
+(PostgresSaver),HiTL 中断**只在挂了 checkpointer 时**才开启 —— 没有
+持久化就没有 resume,静态中断只会让图静默停在半路(返回半截 state)。
 See docs/superpowers/specs/2026-06-14-agent-team-state-graph-refactor-design.md
 for full design rationale.
 """
@@ -265,6 +269,9 @@ def plan_review(state: TeamRunState) -> dict:
     and proceed to ``run_worker`` fan-out.
 
     No-op return: state is unchanged, no DB side effects, no LLM calls.
+
+    注意:中断**只在挂了 checkpointer 时**才启用(见 ``build_team_graph``)——
+    没有持久化就没有 resume,中断只会让图静默停在半路。
     """
     return {}
 
@@ -566,18 +573,55 @@ def should_aggregate(state: TeamRunState) -> str:
     return "aggregate"
 
 
-def build_team_graph():
+def build_team_graph(
+    *,
+    checkpointer: Optional[Any] = None,
+    enable_hil: Optional[bool] = None,
+):
     """Construct and compile the multi-agent StateGraph.
 
     Returns a CompiledStateGraph ready for ``.invoke()`` or ``.stream()``.
 
-    T1.9: HiTL (Human-in-the-Loop) — pause after ``decide_routing`` so the
-    user can review the manager's plan before workers run. The graph
-    inserts a virtual ``plan_review`` node; the actual halt is driven by
-    ``interrupt_before=["plan_review", "aggregate"]``. The frontend
-    resumes via ``Command(resume=<approval>)`` which makes the graph
-    skip ``plan_review`` and continue with the worker fan-out.
+    **HiTL(计划审批 + 结果审批)只在挂了 checkpointer 时才开启**。
+
+    原因:LangGraph 的静态中断(``interrupt_before``)必须配合持久化才能
+    resume。没有 checkpointer 时,图会在中断点**静默停下**并返回**半截
+    state** —— 下游节点根本没跑,调用方拿到的是缺字段的 dict。
+
+    这不是理论问题:T1.9 给图加了 ``interrupt_before`` 但配套的
+    checkpointer(``/runs`` 那条线)还没落地,于是 legacy ``/chat`` 路径
+    直接 500(``KeyError: 'final_answer'``)—— 中断后的 state 里压根没有
+    ``aggregate`` / ``persist`` 写的字段。
+
+    所以默认语义是 ``enable_hil = (checkpointer is not None)``:
+
+    - **不传 checkpointer**(legacy ``/chat`` 路径)→ 无中断,图一路跑到
+      END,``final_answer`` / ``worker_outputs`` 齐全;
+    - **传了 checkpointer**(``/runs`` 路径)→ 开启中断,前端拿到
+      ``__interrupt__`` 后用 ``Command(resume=...)`` 续跑。
+
+    Args:
+        checkpointer: LangGraph checkpointer(P2-5 用 PostgresSaver)。
+            给了才会开启中断。
+        enable_hil: 显式覆盖。**必须同时给 checkpointer** —— 显式要求
+            中断却不给持久化,等于主动复现"静默半截 state"的坑,这里
+            直接抛错,让调用方在开发期就发现。
+
+    Returns:
+        CompiledStateGraph。
+
+    Raises:
+        ValueError: ``enable_hil=True`` 但没给 checkpointer。
     """
+    if enable_hil is None:
+        enable_hil = checkpointer is not None
+    if enable_hil and checkpointer is None:
+        raise ValueError(
+            "enable_hil=True 需要同时提供 checkpointer —— "
+            "没有持久化就没有 resume,静态中断会让图静默停在半路 "
+            "(返回半截 state,下游节点不执行)。"
+        )
+
     g = StateGraph(TeamRunState)
     g.add_node("load_context", load_context)
     g.add_node("decide_routing", decide_routing)
@@ -598,6 +642,9 @@ def build_team_graph():
     g.add_edge("persist", END)
 
     # T1.9: 中断点同时支持 plan_review(计划审批)+ aggregate(结果审批)
+    # P2-5: 中断**只在有 checkpointer 时**启用 —— 没有持久化就没有 resume。
+    interrupt_before = ["plan_review", "aggregate"] if enable_hil else []
     return g.compile(
-        interrupt_before=["plan_review", "aggregate"],
+        interrupt_before=interrupt_before,
+        checkpointer=checkpointer,
     )

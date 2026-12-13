@@ -601,15 +601,21 @@ def test_plan_review_node_present():
 
 
 def test_interrupt_before_both_phases():
-    """interrupt_before 同时含 plan_review(计划审批) + aggregate(结果审批)。
+    """挂了 checkpointer 时,interrupt_before 同时含 plan_review + aggregate。
 
     LangGraph 1.0.2 exposes the interrupt list as ``interrupt_before_nodes``
     (a ``list[str]`` on the compiled graph). The plan-spec sketch assumed
     it might be a ``set`` or live under ``g.builder`` — that varies by
     version. On 1.0.2 it's a top-level list, so we assert directly.
+
+    P2-5:中断**必须**配合 checkpointer(没有持久化就没有 resume),所以这里
+    用 ``InMemorySaver`` 当 checkpointer —— 只验证编译产物上的中断配置,
+    不碰真 PG。
     """
+    from langgraph.checkpoint.memory import InMemorySaver
+
     from lumen_services.agents.state_graph import build_team_graph
-    g = build_team_graph()
+    g = build_team_graph(checkpointer=InMemorySaver())
     interrupt_nodes = getattr(g, "interrupt_before_nodes", None)
     # 1.0.2 stores it as a list[str]; fall back gracefully if shape changes.
     assert interrupt_nodes is not None, (
@@ -622,3 +628,70 @@ def test_interrupt_before_both_phases():
     assert "aggregate" in interrupt_nodes, (
         f"aggregate missing from interrupt_before_nodes: {interrupt_nodes}"
     )
+
+
+def test_没有checkpointer就不中断():
+    """P2-5: 不给 checkpointer → **不挂中断**,图一路跑到 END。
+
+    这条是线上 500 的根因:T1.9 加了 ``interrupt_before`` 但配套的
+    checkpointer 还没落地,legacy ``/chat`` 路径的图在 plan_review 静默
+    停下,返回的 state 里没有 ``aggregate`` / ``persist`` 写的字段
+    (``KeyError: 'final_answer'``)。
+
+    没有持久化就没有 resume —— 中断只会让图停在半路,所以默认关闭。
+    """
+    from lumen_services.agents.state_graph import build_team_graph
+    g = build_team_graph()
+    interrupt_nodes = getattr(g, "interrupt_before_nodes", None)
+    assert interrupt_nodes == [], (
+        "没给 checkpointer 时不该挂中断 —— "
+        f"实际 interrupt_before_nodes={interrupt_nodes}"
+    )
+
+
+def test_显式要中断但没给checkpointer直接报错():
+    """显式 ``enable_hil=True`` 却没给 checkpointer → 报错(fail closed)。
+
+    不静默降级:与其让调用方拿到一个"看起来能跑、实际停在半路"的图,
+    不如在开发期就炸掉。
+    """
+    from lumen_services.agents.state_graph import build_team_graph
+    with pytest.raises(ValueError, match="checkpointer"):
+        build_team_graph(enable_hil=True)
+
+
+def test_无checkpointer时图跑到底产出final_answer(team_setup):
+    """回归:不带 checkpointer 的图必须跑到 END,``final_answer`` 齐全。
+
+    这是 P2-5a 修的那个线上 500 的**行为级**断言 —— 之前图停在
+    plan_review,``result["final_answer"]`` 直接 KeyError。
+    """
+    from lumen_core.database import SessionLocal
+    from lumen_services.agents.state_graph import build_team_graph
+
+    db = SessionLocal()
+    try:
+        with patch("lumen_services.agents.state_graph.AgentService") as MockSvc:
+            mock_svc_instance = MagicMock()
+            mock_svc_instance.chat.side_effect = ["A's answer", "Synthesized"]
+            MockSvc.return_value = mock_svc_instance
+
+            with patch("lumen_services.agents.state_graph.ManagerDecider") as MockDecider:
+                MockDecider.return_value.ask.return_value = MagicMock(
+                    chosen_agent_ids=[team_setup["worker_a"].id],
+                    reasoning="one",
+                    aggregator_prompt=None,
+                )
+
+                g = build_team_graph()
+                result = g.invoke(
+                    _initial_state(team_setup),
+                    config={"configurable": {"db": db}},
+                )
+
+                # 单 worker → 跳过 aggregate,worker 的回答就是最终答案
+                assert result["final_answer"] == "A's answer"
+                assert len(result["worker_outputs"]) == 1
+                assert result["conversation_id"]
+    finally:
+        db.close()

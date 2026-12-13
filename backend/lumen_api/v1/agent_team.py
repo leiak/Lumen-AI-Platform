@@ -381,6 +381,9 @@ async def team_chat_stream(
 
         trace_id = str(uuid.uuid4())
         try:
+            # P2-5: 不传 checkpointer → 无 HiTL 中断,流式跑完整张图。
+            # 这条 legacy SSE 路径没有 run 记录也没有 resume 端点,开了
+            # 中断流会在 plan_review 静默断掉(前端只收到前两个节点)。
             graph = build_team_graph()
             initial_state: dict = {
                 "team_id": team_id,
