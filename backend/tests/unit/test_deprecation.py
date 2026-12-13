@@ -393,3 +393,54 @@ def test_wf_resume_dependency_plus_middleware_compatible(deprecation_app):
     assert r.headers.get_list("Deprecation") == ["true"]
     assert len(r.headers.get_list("Sunset")) == 1
     assert len(r.headers.get_list("Link")) == 1
+
+
+# ---------------------------------------------------------------------------
+# Header 值必须是纯 ASCII(否则严格 UTF-8 的客户端直接解码失败)
+# ---------------------------------------------------------------------------
+
+
+def test_registry里的reason不含非ASCII字符():
+    """registry 的 reason 会原样进 header —— 里面不能有非 ASCII 字符。
+
+    背景:``§``(U+00A7)能被 latin-1 编码成单字节 0xA7,但客户端按 UTF-8
+    解码 header 时它是非法序列 → ``UnicodeDecodeError: 'utf-8' codec
+    can't decode byte 0xa7``。Starlette 自己的 TestClient 就是严格解码
+    的,所以这条链路上的端点测试会直接挂在解码上(而不是断言失败)。
+    """
+    for path, entry in DEPRECATED_ENDPOINTS.items():
+        reason = entry["reason"]
+        assert reason.isascii(), (
+            f"{path} 的 deprecation reason 含非 ASCII 字符,会让严格 UTF-8 "
+            f"的客户端解码 header 失败"
+        )
+
+
+def test_ascii折叠把排版符号换成ASCII():
+    """``_ascii_safe_header_value`` 的折叠表覆盖常见排版符号。"""
+    from lumen_api.deprecation import _ascii_safe_header_value
+
+    assert _ascii_safe_header_value("see §3").isascii()
+    assert "section" in _ascii_safe_header_value("see §3")
+    assert _ascii_safe_header_value("a — b").isascii()
+    assert _ascii_safe_header_value("a → b").isascii()
+    # 非 latin-1 的字符(中文)不能炸,统一折成 '?'
+    folded = _ascii_safe_header_value("中文 reason")
+    assert folded.isascii()
+    assert "?" in folded
+
+
+def test_build_headers产出的值全部可latin1编码():
+    """Starlette 用 latin-1 编码 header —— 值不可编码就会 500。"""
+    from lumen_api.deprecation import _build_headers
+
+    for path, entry in DEPRECATED_ENDPOINTS.items():
+        for name, value in _build_headers(entry).items():
+            try:
+                value.encode("latin-1")
+            except UnicodeEncodeError as exc:  # pragma: no cover
+                raise AssertionError(
+                    f"{path} 的 {name} header 值不可 latin-1 编码: {exc}"
+                )
+            # 且必须是 UTF-8 安全的(纯 ASCII 才能保证)
+            assert value.isascii(), f"{path} 的 {name} header 值不是纯 ASCII"

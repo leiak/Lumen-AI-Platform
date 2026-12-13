@@ -125,7 +125,7 @@ DEPRECATED_ENDPOINTS: Dict[str, Dict[str, str]] = {
         "reason": (
             "Legacy single-turn /complete endpoint removed in 2.1. "
             "Use POST /chat/messages for streaming multi-turn "
-            "conversations (see docs/modules/chat.md §3)."
+            "conversations (see docs/modules/chat.md section 3)."
         ),
         "sunset_date": SUNSET_DATE,
         "successor": "/chat/messages",
@@ -189,7 +189,7 @@ DEPRECATED_ENDPOINTS: Dict[str, Dict[str, str]] = {
             "old /chat returns a single combined response with no "
             "persisted run row; the new /runs flow returns a persisted "
             "run record that supports streaming, cancellation, and "
-            "resume (see docs/modules/agent-teams.md §M39)."
+            "resume (see docs/modules/agent-teams.md section M39)."
         ),
         "sunset_date": SUNSET_DATE,
         "successor": "/agent-teams/{team_id}/runs",
@@ -241,10 +241,52 @@ def _lookup_deprecated(request_path: str) -> Optional[Dict[str, str]]:
     return None
 
 
+# header 值必须是 **纯 ASCII**。原因有两层:
+#   1. Starlette 用 latin-1 编码响应 header —— 中文 / emoji 会直接抛
+#      UnicodeEncodeError,把响应打成 500;
+#   2. 就算 latin-1 能编码,客户端(httpx、浏览器、Starlette 自己的
+#      TestClient)按 **UTF-8** 解码 header —— '§'(U+00A7)编码成单字节
+#      0xA7,在 UTF-8 下是非法序列,严格解码的客户端直接
+#      UnicodeDecodeError('utf-8' codec can't decode byte 0xa7)。
+#
+# 所以这里把 registry 里写死的排版符号折成 ASCII 等价物。
+_HEADER_VALUE_FOLD: Dict[str, str] = {
+    "§": "section ",   # § — 章节号,registry 的 reason 里用来引文档
+    "—": "-",          # em dash
+    "–": "-",          # en dash
+    "→": "->",         # arrow
+    "←": "<-",
+    "‘": "'",
+    "’": "'",
+    "“": '"',
+    "”": '"',
+    "…": "...",
+    " ": " ",     # nbsp
+    "−": "-",          # minus sign
+}
+
+
+def _ascii_safe_header_value(value: str) -> str:
+    """把 header 值折成纯 ASCII。
+
+    先做显式字符替换(把排版符号换成 ASCII 等价物),再做一次
+    latin-1 round-trip 兜底 —— 任何漏网的非 latin-1 字符(中文等)
+    统一替换成 '?',保证 Starlette 编码 header 时不会抛
+    UnicodeEncodeError。
+    """
+    for src, dst in _HEADER_VALUE_FOLD.items():
+        value = value.replace(src, dst)
+    return value.encode("latin-1", errors="replace").decode("latin-1")
+
+
 def _build_headers(
     entry: Dict[str, str], sunset_date: Optional[str] = None
 ) -> Dict[str, str]:
-    """根据 registry entry 构造 RFC 8594 三件套 + 扩展 header。"""
+    """根据 registry entry 构造 RFC 8594 三件套 + 扩展 header。
+
+    header 值统一过 ``_ascii_safe_header_value`` —— 见那里的说明:
+    非 ASCII 的 header 值会让严格 UTF-8 的客户端直接解码失败。
+    """
     effective_sunset_date = sunset_date or entry["sunset_date"]
     headers: Dict[str, str] = {
         "Deprecation": "true",
@@ -255,7 +297,7 @@ def _build_headers(
         # RFC 8288: Link value 用尖括号包 URL,rel 属性引号。
         # 例: ``</api/v1/chat/messages>; rel="successor-version"``
         headers["Link"] = f'<{successor}>; rel="successor-version"'
-    headers["X-Lumen-Deprecation-Reason"] = entry["reason"]
+    headers["X-Lumen-Deprecation-Reason"] = _ascii_safe_header_value(entry["reason"])
     return headers
 
 
