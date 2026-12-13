@@ -45,7 +45,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, List, Optional, Sequence, Tuple, cast
+from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -86,6 +86,12 @@ LESSON_HEADER = "【以往教训】"
 
 #: 近似重复的判定阈值(课程:cosine > 0.9 或共享子串 ≥ 80%)。
 NEAR_DUPLICATE_THRESHOLD = 0.9
+
+#: 读取生效教训时最多扫多少行(热路径保护)。
+#:
+#: 一个作用域理论上能攒下成千上万行(每行一次失败)。按 ``trial_seq DESC``
+#: 排序取最新 N 行就够了 —— 活得久的教训必然是最新写入的那批。
+ACTIVE_SCAN_LIMIT = 500
 
 #: 失败类型 → 中文标签(压缩摘要里用)。
 FAILURE_KIND_LABELS: Dict[str, str] = {
@@ -467,6 +473,8 @@ class CaptureReason:
     DUPLICATE = "duplicate"
     SCOPE_NOT_ALLOWED = "scope_not_allowed"
     NOT_USER_SPECIFIC = "not_user_specific"
+    #: 这一回合压根没失败 —— 没有可反思的东西。
+    NO_FAILURE = "no_failure"
 
 
 # ---------------------------------------------------------------------------
@@ -959,7 +967,15 @@ class ReflectionBuffer:
                 db, tenant_id=tenant_id, scope=scope, scope_key=key
             )
 
-        rows = self._rows(db, tenant_id=tenant_id, scope=scope, scope_key=key)
+        rows = self._rows(
+            db,
+            tenant_id=tenant_id,
+            scope=scope,
+            scope_key=key,
+            # 热路径上限 —— 活得久的教训必然是最新写入的那批,取最新
+            # ACTIVE_SCAN_LIMIT 行足够覆盖。
+            limit=ACTIVE_SCAN_LIMIT,
+        )
         alive: List[ReflectionRecord] = []
         for row in rows:
             if row.invalidated_at is not None:
@@ -1047,8 +1063,16 @@ class ReflectionBuffer:
         tenant_id: int,
         scope: str,
         scope_key: str,
+        limit: Optional[int] = None,
     ) -> List[AgentReflection]:
-        """取某个作用域的全部教训行(含已失效的)。"""
+        """取某个作用域的教训行(含已失效的),按试次序号从新到旧。
+
+        Args:
+            limit: 最多取几行。**热路径要给上限** —— 一个作用域理论上
+                可以攒下成千上万行(每行一次失败),全捞出来既慢又占内存。
+                按 ``trial_seq DESC`` 排序,取最新的若干行就够了:活得
+                久的教训必然是新写入的那批。
+        """
         stmt = (
             select(AgentReflection)
             .where(
@@ -1058,10 +1082,371 @@ class ReflectionBuffer:
             )
             .order_by(AgentReflection.trial_seq.desc(), AgentReflection.id.desc())
         )
+        if limit is not None and limit >= 0:
+            stmt = stmt.limit(limit)
         return list(db.execute(stmt).scalars().all())
 
 
+# ---------------------------------------------------------------------------
+# 运行时编排 —— 回合结束后把结局变成一条教训
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReflectionSettings:
+    """情节记忆的运行时开关(来自 app settings,可 env 覆盖)。"""
+
+    enabled: bool = True
+    ttl_trials: int = DEFAULT_TTL_TRIALS
+    prompt_items: int = DEFAULT_PROMPT_ITEMS
+
+
+def reflection_settings() -> ReflectionSettings:
+    """读情节记忆的运行时配置。
+
+    配置读不出来就返回默认值 —— 情节记忆是增强,不该因为配置问题
+    把聊天搞挂。
+    """
+    try:
+        from lumen_core.config import settings
+    except Exception:  # noqa: BLE001
+        return ReflectionSettings()
+    try:
+        return ReflectionSettings(
+            enabled=bool(getattr(settings, "AGENT_REFLECTION_ENABLED", True)),
+            ttl_trials=int(
+                getattr(settings, "AGENT_REFLECTION_TTL_TRIALS", DEFAULT_TTL_TRIALS)
+            ),
+            prompt_items=int(
+                getattr(settings, "AGENT_REFLECTION_PROMPT_ITEMS", DEFAULT_PROMPT_ITEMS)
+            ),
+        )
+    except Exception:  # noqa: BLE001
+        return ReflectionSettings()
+
+
+@dataclass
+class RunOutcome:
+    """一次 agent 回合的结局 —— 反思的输入。
+
+    由调用方(chat 端点)在回合跑完后填。**只收集事实**,不做判断 ——
+    判断留给 ``select_failure_signal``。
+
+    Attributes:
+        stop_reason: 停止原因(``model_done`` / ``budget_exhausted`` /
+            ``no_progress``),见 ``lumen_services.agent_stop``。
+        tool_rounds: 用掉的工具轮次。
+        llm_error: 模型调用失败的错误原文(如果有)。
+        tool_failures: 工具执行失败的记录,每条含 ``name`` / ``error``。
+        verification_failures: 接地校验不通过的记录,每条含 ``name`` /
+            ``violations``。
+    """
+
+    stop_reason: Optional[str] = None
+    tool_rounds: Optional[int] = None
+    llm_error: Optional[str] = None
+    tool_failures: List[Dict[str, str]] = field(default_factory=list)
+    verification_failures: List[Dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def failed(self) -> bool:
+        """这一回合有没有值得反思的失败。"""
+        return bool(
+            self.llm_error
+            or self.tool_failures
+            or self.verification_failures
+            or self.stop_reason in ("budget_exhausted", "no_progress")
+        )
+
+
+#: 失败类型的优先级 —— 同一回合里可能同时有多种失败,挑最"根因"的那条。
+#:
+#: 排序理由:
+#:
+#: 1. ``llm_error`` —— 模型压根没跑起来,其它失败都是它的下游症状;
+#: 2. ``verification_failed`` —— 工具跑了但结果不合格(P1-3 判 fail),
+#:    是"做错了",比"没做完"更值得记;
+#: 3. ``tool_error`` —— 工具报错,通常改个参数就能好;
+#: 4. ``budget_exhausted`` —— 轮次用完了,是"没规划好";
+#: 5. ``no_progress`` —— 工具在空转,是"方法不对"。
+_FAILURE_PRIORITY: Tuple[str, ...] = (
+    FailureKind.LLM_ERROR,
+    FailureKind.VERIFICATION_FAILED,
+    FailureKind.TOOL_ERROR,
+    FailureKind.BUDGET_EXHAUSTED,
+    FailureKind.NO_PROGRESS,
+)
+
+
+def select_failure_signal(outcome: RunOutcome) -> Optional[FailureSignal]:
+    """从回合结局里挑出**最值得反思**的那个失败。
+
+    挑一条而不是总结一堆 —— 教训太多模型会被淹没(课程要求 prompt 里
+    最多 6 条),而且一条根因比五条症状有用。
+
+    Args:
+        outcome: 回合结局。
+
+    Returns:
+        失败信号;这一回合没失败时返回 None。
+    """
+    candidates: List[FailureSignal] = []
+
+    if outcome.llm_error:
+        candidates.append(
+            FailureSignal(kind=FailureKind.LLM_ERROR, error=outcome.llm_error)
+        )
+
+    for item in outcome.verification_failures:
+        violations = item.get("violations") or []
+        candidates.append(
+            FailureSignal(
+                kind=FailureKind.VERIFICATION_FAILED,
+                tool_name=item.get("name") or None,
+                violations=[str(v) for v in violations],
+                error="; ".join(str(v) for v in violations),
+            )
+        )
+
+    for item in outcome.tool_failures:
+        candidates.append(
+            FailureSignal(
+                kind=FailureKind.TOOL_ERROR,
+                tool_name=item.get("name") or None,
+                error=item.get("error") or "",
+            )
+        )
+
+    if outcome.stop_reason == "budget_exhausted":
+        candidates.append(
+            FailureSignal(
+                kind=FailureKind.BUDGET_EXHAUSTED,
+                tool_rounds=outcome.tool_rounds,
+            )
+        )
+    elif outcome.stop_reason == "no_progress":
+        candidates.append(
+            FailureSignal(
+                kind=FailureKind.NO_PROGRESS,
+                tool_rounds=outcome.tool_rounds,
+            )
+        )
+
+    if not candidates:
+        return None
+
+    # 按优先级挑;同优先级取第一个(工具失败按发生顺序)。
+    for kind in _FAILURE_PRIORITY:
+        for signal in candidates:
+            if signal.kind == kind:
+                return signal
+    return candidates[0]
+
+
+def capture_run_failure(
+    db: Session,
+    *,
+    tenant_id: int,
+    task_class: str,
+    outcome: RunOutcome,
+    trial_id: Optional[str] = None,
+    trial_seq: Optional[int] = None,
+    ttl_trials: int = DEFAULT_TTL_TRIALS,
+    agent_id: Optional[int] = None,
+    user_id: Optional[int] = None,
+    scope: str = ReflectionScope.TASK_CLASS,
+    scope_key: Optional[str] = None,
+) -> CaptureResult:
+    """回合失败 → 总结一条教训写进情节记忆。
+
+    流程:
+
+    1. 从结局里挑一条根因(``select_failure_signal``);
+    2. 外部故障(网络 / 上游 5xx)直接丢 —— 课程 hard reject;
+    3. 用确定性模板生成教训(``build_reflection``);
+    4. 过质量门写进缓冲区(``ReflectionBuffer.capture``)。
+
+    Args:
+        db: 数据库会话。
+        tenant_id: 租户 id。
+        task_class: 任务类名。
+        outcome: 回合结局。
+        trial_id: 来源试次标识(``agent_runs.run_id``)。
+        trial_seq: 写下这条教训时的试次序号。
+        ttl_trials: 教训能活多少次试次。
+        agent_id: 相关智能体 id。
+        user_id: 相关用户 id。
+        scope: 写入作用域;默认 task_class(**不自动升级**)。
+        scope_key: 作用域标识;默认取 ``task_class``。
+
+    Returns:
+        ``CaptureResult``;没失败时 ``accepted=False`` /
+        ``reason=CaptureReason.NO_FAILURE``。
+    """
+    signal = select_failure_signal(outcome)
+    if signal is None:
+        return CaptureResult(
+            accepted=False,
+            reason=CaptureReason.NO_FAILURE,
+            message="这一回合没有可反思的失败",
+        )
+
+    # 外部故障不反思 —— 跟 agent 行为无关,记了只会污染缓冲区。
+    if is_external_failure(signal.kind, signal.error or ""):
+        return CaptureResult(
+            accepted=False,
+            reason=CaptureReason.EXTERNAL_FAILURE,
+            message="外部故障(网络 / 上游报错),按课程要求不反思",
+        )
+
+    content = build_reflection(signal)
+    key = scope_key or task_class
+    return ReflectionBuffer().capture(
+        db,
+        tenant_id=tenant_id,
+        scope=scope,
+        scope_key=key,
+        task_class=task_class,
+        content=content,
+        failure_kind=signal.kind,
+        trial_id=trial_id,
+        trial_seq=trial_seq,
+        ttl_trials=ttl_trials,
+        agent_id=agent_id,
+        user_id=user_id,
+    )
+
+
+class RunFailureCollector:
+    """收集一个回合里的失败痕迹。
+
+    chat 端点在工具回调里调用 ``record_tool_step``,收尾时调用
+    ``build_outcome`` —— 得到的 ``RunOutcome`` 直接喂给
+    ``record_run_reflection``。
+
+    刻意做成一个独立的小对象,而不是把逻辑塞在 chat 端点的闭包里:
+    这样"什么算失败"的判定可以被单测钉住。
+    """
+
+    def __init__(self) -> None:
+        self._tool_failures: List[Dict[str, str]] = []
+        self._verification_failures: List[Dict[str, Any]] = []
+        self._llm_error: Optional[str] = None
+
+    # -- 收集 -------------------------------------------------------------
+
+    def record_tool_step(self, step: Dict[str, Any]) -> None:
+        """记一条工具步(``ChatService._execute_tool_call`` 的返回值)。
+
+        工具报错 ≠ 回合失败 —— 模型可能自己纠正过来了,那一轮 LLM 仍是
+        好的。这里只**记录**,不判定 —— 判定留给 ``select_failure_signal``
+        (它会挑最根因的那条:校验不通过 > 工具报错 > 轮次耗尽 > 空转)。
+        """
+        if not isinstance(step, dict):
+            return
+        if step.get("ok") is False:
+            self._tool_failures.append(
+                {
+                    "name": str(step.get("name") or ""),
+                    "error": str(step.get("error") or ""),
+                }
+            )
+            return
+        verification = step.get("verification") or {}
+        if isinstance(verification, dict) and verification.get("verdict") == "fail":
+            self._verification_failures.append(
+                {
+                    "name": str(step.get("name") or ""),
+                    "violations": list(verification.get("violations") or []),
+                }
+            )
+
+    def record_llm_error(self, error: Optional[str]) -> None:
+        """记一次模型调用失败。"""
+        if error:
+            self._llm_error = error
+
+    # -- 汇总 -------------------------------------------------------------
+
+    def build_outcome(
+        self,
+        *,
+        stop_reason: Optional[str] = None,
+        tool_rounds: Optional[int] = None,
+        llm_error: Optional[str] = None,
+    ) -> RunOutcome:
+        """汇总成回合结局。"""
+        return RunOutcome(
+            stop_reason=stop_reason,
+            tool_rounds=tool_rounds,
+            llm_error=llm_error or self._llm_error,
+            tool_failures=list(self._tool_failures),
+            verification_failures=list(self._verification_failures),
+        )
+
+
+def record_run_reflection(
+    db: Session,
+    *,
+    tenant_id: int,
+    outcome: RunOutcome,
+    agent_id: Optional[int] = None,
+    user_id: Optional[int] = None,
+    task_class: Optional[str] = None,
+    trial_id: Optional[str] = None,
+) -> Optional[CaptureResult]:
+    """回合结束后:记一次试次,并在有失败时总结一条教训。
+
+    这是给运行时(chat 端点)用的一站式入口 —— 调用方只要把回合的
+    结局丢进来,剩下的(开关判断 / 任务类解析 / 试次计数 / 教训捕获)
+    都在这里。
+
+    Args:
+        db: 数据库会话。
+        tenant_id: 租户 id。
+        outcome: 回合结局。
+        agent_id: 本轮绑定的智能体 id(没有显式任务类时用它兜底)。
+        user_id: 当前用户 id。
+        task_class: 显式指定的任务类名。
+        trial_id: 来源试次标识(``agent_runs.run_id``)。
+
+    Returns:
+        捕获结果;开关关掉 / 没有任务类时返回 None。
+    """
+    cfg = reflection_settings()
+    if not cfg.enabled:
+        return None
+
+    key = resolve_task_class(agent_id=agent_id, explicit=task_class)
+    if not key:
+        # 没有任务类 = 没有"同类任务"这个概念 —— 教训无处安放,
+        # 也不该乱放(课程 scope 政策)。
+        return None
+
+    buffer = ReflectionBuffer()
+    seq = buffer.record_trial(
+        db,
+        tenant_id=tenant_id,
+        scope=ReflectionScope.TASK_CLASS,
+        scope_key=key,
+    )
+    return capture_run_failure(
+        db,
+        tenant_id=tenant_id,
+        task_class=key,
+        outcome=outcome,
+        trial_id=trial_id,
+        trial_seq=seq,
+        ttl_trials=cfg.ttl_trials,
+        agent_id=agent_id,
+        user_id=user_id,
+        scope=ReflectionScope.TASK_CLASS,
+        scope_key=key,
+    )
+
+
 __all__ = [
+    "ACTIVE_SCAN_LIMIT",
     "CaptureReason",
     "CaptureResult",
     "DEFAULT_PROMPT_ITEMS",
@@ -1077,13 +1462,20 @@ __all__ = [
     "ReflectionBuffer",
     "ReflectionRecord",
     "ReflectionScope",
+    "ReflectionSettings",
+    "RunOutcome",
+    "RunFailureCollector",
     "build_reflection",
+    "capture_run_failure",
     "contains_secret",
     "is_actionable",
     "is_external_failure",
     "is_user_specific",
     "redact_secrets",
+    "record_run_reflection",
+    "reflection_settings",
     "render_lesson_block",
     "resolve_task_class",
+    "select_failure_signal",
     "text_similarity",
 ]

@@ -283,6 +283,21 @@ class Settings(BaseSettings):
     # 1-3 轮,4 是硬上限;再高就该重新设计生成 prompt 了)。
     AGENT_VERIFIER_MAX_ROUNDS: int = 4
 
+    # --- P2-3 情节记忆(反思缓冲区,2026-12-13) ---
+    # AGENT_REFLECTION_ENABLED: 是否启用"失败 → 教训 → 下次避开"的
+    # 闭环。读路径(把同类任务此前的教训拼进 prompt)和写路径(回合失败
+    # 时总结一条教训)都由它控制。关掉就完全回到无情节记忆的状态。
+    AGENT_REFLECTION_ENABLED: bool = True
+    # AGENT_REFLECTION_TTL_TRIALS: 一条教训能活多少次试次。
+    #
+    # 课程(phase 14 lesson 03)硬要求:**按试次计数,不按墙钟** ——
+    # 按时间过期没法离线重放,评测基线就不可复现了。默认 10。
+    AGENT_REFLECTION_TTL_TRIALS: int = 10
+    # AGENT_REFLECTION_PROMPT_ITEMS: 注入 prompt 时最多展开几条教训。
+    # 课程建议上限 6 —— 再多模型会被"陈年旧账"淹没。超出的折叠成
+    # 一条摘要项。
+    AGENT_REFLECTION_PROMPT_ITEMS: int = 6
+
     class Config:
         env_file = ".env"
         # M39 nitpick 2026-10-04 C4 follow-up: 删除 ``ALGORITHM`` 字段后,

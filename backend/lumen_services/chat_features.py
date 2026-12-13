@@ -38,6 +38,13 @@ from lumen_services.agent_security import (
 from lumen_services.memory_blocks import DEFAULT_TOP_K
 from lumen_services.memory_context import MemoryContext, build_memory_context
 from lumen_models.memory_block import MemoryScope
+from lumen_models.reflection import ReflectionScope
+from lumen_services.reflection_buffer import (
+    ReflectionBuffer,
+    reflection_settings,
+    render_lesson_block,
+    resolve_task_class,
+)
 from lumen_services.web_search import (
     SearchResult,
     WebSearchProvider,
@@ -86,6 +93,11 @@ class PreparedContext(BaseModel):
     # ``kind``、``title``、``snippet`` —— 前端按 citation_id 把正文里的
     # 角标和这里对上,点开就能看到原文片段。
     citations: List[Dict[str, Any]] = Field(default_factory=list)
+    # P2-3:本轮注入的「以往教训」正文(情节记忆)。
+    #
+    # 刻意**不进引用清单** —— 教训不是可溯源的"资料",是 agent 自己的
+    # 经验。前置 precedent:core 层常驻记忆同样不带引用号。
+    lesson_text: str = ""
 
     class Config:
         arbitrary_types_allowed = True
@@ -204,6 +216,22 @@ class ChatFeatureService:
             )
             tagged_data = True
 
+        # 4.5) P2-3:以往教训(情节记忆)—— 同类任务此前试错总结的教训。
+        #
+        # 位置在召回记忆之后、知识库之前 —— 教训比"资料"更靠近用户
+        # 消息,模型更容易遵守("同类任务上次栽在这儿")。
+        #
+        # 打 retrieved_memory 标签:教训是**从历史对话里长出来的文本**,
+        # 里面可能混进被投毒的内容,和召回记忆同级 —— 当数据不当指令。
+        lesson_text = self._build_lessons(request, agent_id=agent_id)
+        if lesson_text:
+            system_messages.append(
+                SystemMessage(
+                    content=tag_content(lesson_text, SOURCE_RETRIEVED_MEMORY)
+                )
+            )
+            tagged_data = True
+
         # 5) M21: Agent KB RAG context — append LAST so it sits right
         # before the user message (per spec §6.2 position decision).
         # M38.2.x v2: 透传 self.user 做 per-KB ``kb.read`` 过滤。
@@ -255,6 +283,7 @@ class ChatFeatureService:
             tools=tools, skill_names=skill_names,
             memory_citations=list(memory_ctx.citations),
             citations=citations,
+            lesson_text=lesson_text,
         )
 
     # —— 记忆(P2-1b)——
@@ -305,6 +334,55 @@ class ChatFeatureService:
         except Exception as e:  # noqa: BLE001
             logger.warning("记忆上下文装配失败,本轮跳过记忆: %s", e)
             return MemoryContext()
+
+    # —— 情节记忆(P2-3)——
+
+    def _build_lessons(
+        self,
+        request: ChatRequest,
+        *,
+        agent_id: Optional[int],
+    ) -> str:
+        """读同类任务此前试错总结的教训。
+
+        课程(phase 14 lesson 03)要求:下一轮**同类任务**开始前,先把
+        缓冲区里的教训拼进 prompt("What I learned from prior trials"),
+        最多 6 条。
+
+        作用域默认 task_class —— 教训按任务类共享,不跨用户、不跨 agent
+        自动扩散(课程 hard reject)。
+
+        任何异常都降级成"没有教训" —— 教训是增强,不是聊天的前提。
+        """
+        cfg = reflection_settings()
+        if not cfg.enabled:
+            return ""
+        if self.db is None:
+            # 没有 DB 会话(widget visitor / 纯单测)—— 没有教训可读。
+            return ""
+
+        task_class = resolve_task_class(
+            agent_id=agent_id,
+            explicit=getattr(request, "task_class", None),
+        )
+        if not task_class:
+            return ""
+
+        try:
+            records = ReflectionBuffer().active(
+                self.db,
+                tenant_id=self.tenant_id,
+                scope=ReflectionScope.TASK_CLASS,
+                scope_key=task_class,
+                # 多取一些 —— 超出的会折叠成一条摘要项,模型才知道
+                # "还有别的教训没展开"。
+                limit=cfg.prompt_items * 3,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("读取情节记忆教训失败 task_class=%s: %s", task_class, e)
+            return ""
+
+        return render_lesson_block(records, max_items=cfg.prompt_items)
 
     # —— Internal helpers (public for unit testing) ——
 

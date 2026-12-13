@@ -109,6 +109,12 @@ class ChatRequest(BaseModel):
     attachments: Optional[List[AttachmentRef]] = None
     # —— V1 skill injection (per-message) ——
     skill_ids: Optional[List[int]] = None
+    # —— P2-3 情节记忆:本轮属于哪一类任务 ——
+    #
+    # 教训按"同类任务"共享:给定 task_class,本轮会读到同类任务此前
+    # 试错总结的教训,失败时也会把教训写到同一类里。不给就按绑定的
+    # agent 兜底(``agent:<agent_id>``)。
+    task_class: Optional[str] = None
 
 
 class SkillRecommendationItem(BaseModel):

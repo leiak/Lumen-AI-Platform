@@ -384,6 +384,18 @@ async def chat_stream(
         # budget_exhausted / no_progress)。收尾时写进 agent_runs.extra,
         # 也随 done 事件带给前端。None = 这一轮还没拿到停止信号。
         _stop_info: Optional[Dict[str, Any]] = None
+        # P2-3(2026-12-13):本回合的失败痕迹收集器 —— 收尾时总结成一条
+        # 教训写进情节记忆。只收集事实,判断交给 reflection_buffer。
+        #
+        # 局部 import + 兜底:这个 import 万一失败,聊天照常跑,
+        # 只是没有情节记忆(它是增强,不是前提)。
+        _failure_collector = None
+        try:
+            from lumen_services.reflection_buffer import RunFailureCollector
+
+            _failure_collector = RunFailureCollector()
+        except Exception:  # noqa: BLE001
+            logger.debug("情节记忆收集器初始化失败; ignored", exc_info=True)
 
         try:
             service = ChatService()
@@ -644,6 +656,12 @@ async def chat_stream(
                         agent_writer.record_tool_step(step)
                     except Exception:  # noqa: BLE001
                         logger.debug("agent_steps 写入失败; ignored", exc_info=True)
+                    # P2-3:记下失败痕迹 —— 收尾时总结成一条教训。
+                    #
+                    # 工具报错 ≠ 回合失败:模型可能自己纠正过来了。
+                    # 这里只**记录**,不判定 —— 判定留给 reflection_buffer
+                    # (优先挑校验不通过 / 工具报错这类根因)。
+                    _failure_collector.record_tool_step(step)
                     _emit("tool_result", build_tool_result_event(step))
 
                 def _on_stop(signal: Any) -> None:
@@ -811,6 +829,39 @@ async def chat_stream(
                     )
                 except Exception:  # noqa: BLE001
                     logger.debug("agent_runs 收尾失败; ignored", exc_info=True)
+
+            # P2-3(2026-12-13):把这一回合的结局变成一条教训 ——
+            # 同类任务下次开始前,这条教训会拼进 prompt。
+            #
+            # 只有 agent 真的跑起来才记(agent_writer 非 None)—— 前面
+            # 就挂了的请求不算一次试次。
+            #
+            # 整个块包在 try 里:情节记忆是增强,绝不能因为它把聊天搞挂。
+            if agent_writer is not None and _failure_collector is not None:
+                try:
+                    from lumen_services.reflection_buffer import record_run_reflection
+
+                    _stop = _stop_info or {}
+                    _reflection_result = record_run_reflection(
+                        db,
+                        tenant_id=current_user.tenant_id,
+                        agent_id=request.agent_id,
+                        user_id=current_user.id,
+                        task_class=getattr(request, "task_class", None),
+                        trial_id=trace_id,
+                        outcome=_failure_collector.build_outcome(
+                            stop_reason=_stop.get("stop_reason"),
+                            tool_rounds=_stop.get("tool_rounds"),
+                            llm_error=_llm_error,
+                        ),
+                    )
+                    if _reflection_result is not None and not _reflection_result.accepted:
+                        logger.debug(
+                            "本回合未产生教训: reason=%s", _reflection_result.reason
+                        )
+                except Exception:  # noqa: BLE001
+                    logger.debug("情节记忆捕获失败; ignored", exc_info=True)
+
             reset_call_context(ctx_token)
             reset_embedding_context(emb_ctx_token)
             # Phase 1 Group B 4.4 Day 3 (2026-09-05): chat.endpoint root span 收尾
