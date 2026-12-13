@@ -129,6 +129,34 @@ describe("applyAgentEvent", () => {
     });
     expect(baseMsg.metadata).toBeUndefined();
   });
+
+  it("carries the verification verdict into the tool step (P1-3)", () => {
+    const withCall = applyAgentEvent(baseMsg, {
+      type: "tool_call",
+      tool_call: { index: 0, name: "sql", call_id: "call_1" },
+    });
+    const out = applyAgentEvent(withCall, {
+      type: "tool_result",
+      tool_result: {
+        index: 0,
+        name: "sql",
+        call_id: "call_1",
+        ok: true,
+        verification: {
+          verdict: "fail",
+          attempt: 2,
+          max_rounds: 4,
+          violations: ["返回里没有用户要的月份"],
+        },
+      },
+    });
+    const steps = extractAgentSteps(out);
+    expect(steps[0].verification).toMatchObject({
+      verdict: "fail",
+      attempt: 2,
+      max_rounds: 4,
+    });
+  });
 });
 
 describe("applyAgentEventToMessages", () => {
@@ -197,6 +225,56 @@ describe("AgentStepsPanel", () => {
     );
     expect(screen.getByTestId("agent-steps-panel")).toBeInTheDocument();
     expect(screen.getByText("http_post")).toBeInTheDocument();
+  });
+
+  it("marks a tool step whose result failed the grounding check (P1-3)", () => {
+    render(
+      <AgentStepsPanel
+        steps={[
+          {
+            kind: "tool",
+            name: "skill_3_text2sql",
+            call_id: "call_1",
+            status: "ok",
+            duration_ms: 120,
+            result_preview: "rows=0",
+            verification: {
+              verdict: "fail",
+              attempt: 1,
+              max_rounds: 4,
+              violations: ["返回里没有用户要的月份"],
+            },
+          },
+        ]}
+      />,
+      { wrapper: TestWrapper }
+    );
+    expect(screen.getByText(/结果未通过校验/)).toBeInTheDocument();
+  });
+
+  it("does not mark steps that passed or were skipped (P1-3)", () => {
+    render(
+      <AgentStepsPanel
+        steps={[
+          {
+            kind: "tool",
+            name: "ok_tool",
+            call_id: "c1",
+            status: "ok",
+            verification: { verdict: "pass", attempt: 1, max_rounds: 4 },
+          },
+          {
+            kind: "tool",
+            name: "skip_tool",
+            call_id: "c2",
+            status: "ok",
+            verification: { verdict: "skip", attempt: 1, max_rounds: 4 },
+          },
+        ]}
+      />,
+      { wrapper: TestWrapper }
+    );
+    expect(screen.queryByText(/结果未通过校验/)).toBeNull();
   });
 });
 

@@ -62,5 +62,11 @@ class ToolExecutor(BaseSkillExecutor):
             args_schema=input_model,
             # P1-4:MCP 工具的能力我们不知道(外部 server 自己决定)——
             # 按"有破坏面"保守处理。
-            metadata={"side_effecting": True, "skill_type": "mcp"},
+            metadata={
+                "side_effecting": True,
+                "skill_type": "mcp",
+                # P1-3:MCP 工具不进校验器(D4 只覆盖 http 写操作 + text2sql);
+                # 但它仍然过 P1-4 的注入校验器(有破坏面)。
+                "verifier_required": False,
+            },
         )

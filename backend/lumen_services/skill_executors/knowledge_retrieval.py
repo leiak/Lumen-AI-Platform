@@ -75,6 +75,12 @@ class KnowledgeRetrievalExecutor(BaseSkillExecutor):
             description=skill.description or f"KB retrieval for skill {skill.id}",
             args_schema=input_model,
             # P1-4:知识库检索是只读的 —— 不该被 PVE 拦(误报代价太大)。
-            metadata={"side_effecting": False, "skill_type": "kb"},
+            metadata={
+                "side_effecting": False,
+                "skill_type": "kb",
+                # P1-3:检索是只读的 —— 结果不进校验器(没有破坏面,
+                # 误报只会白白拖慢)。
+                "verifier_required": False,
+            },
         )
         return tool

@@ -50,6 +50,13 @@ export interface AgentEvent {
     error?: string | null;
     duration_ms?: number;
     result_preview?: string | null;
+    /** P1-3:工具结果的接地校验结论。 */
+    verification?: {
+      verdict?: string;
+      attempt?: number;
+      max_rounds?: number;
+      violations?: string[];
+    } | null;
   };
   step?: {
     kind?: string;
@@ -172,6 +179,7 @@ export function applyAgentEvent(message: Message, ev: AgentEvent): Message {
           duration_ms: r.duration_ms ?? s.duration_ms,
           result_preview: r.result_preview ?? s.result_preview,
           error: r.error ?? undefined,
+          verification: r.verification ?? s.verification,
         };
       }
       return s;
@@ -188,6 +196,7 @@ export function applyAgentEvent(message: Message, ev: AgentEvent): Message {
         duration_ms: r.duration_ms,
         result_preview: r.result_preview ?? undefined,
         error: r.error ?? undefined,
+        verification: r.verification ?? undefined,
       });
     }
     next = updated;

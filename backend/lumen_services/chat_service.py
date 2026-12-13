@@ -28,6 +28,12 @@ from lumen_services.agent_security import (
     refusal_text,
     tag_content,
 )
+from lumen_services.agent_verifier import (
+    ToolVerifier,
+    compose_verification_feedback,
+    needs_verification,
+    should_accept,
+)
 from lumen_services.agent_stop import (
     STOP_BUDGET_EXHAUSTED,
     STOP_MODEL_DONE,
@@ -76,10 +82,39 @@ def _observe_llm_ttfb(model_name: str, t0: float) -> None:
         logger.debug("lumen_llm_ttfb_seconds.observe failed", exc_info=True)
 
 
+def _latest_user_request(messages: Optional[List[Any]]) -> str:
+    """取最后一条用户消息的正文。
+
+    P1-3:校验器要拿"用户到底要什么"当基准 —— 没有它,verifier 只能
+    看工具返回自说自话,判不出"答非所问"。
+
+    Args:
+        messages: 消息列表(LangChain 消息对象或 ``{"role": ...}`` 字典)。
+
+    Returns:
+        用户请求正文;找不到返回空串。
+    """
+    for msg in reversed(list(messages or [])):
+        if isinstance(msg, dict):
+            if str(msg.get("role") or "") != "user":
+                continue
+            content = msg.get("content")
+        elif isinstance(msg, HumanMessage):
+            content = getattr(msg, "content", None)
+        else:
+            continue
+        if isinstance(content, str) and content.strip():
+            return content
+    return ""
+
+
 class ChatService:
     def __init__(self):
         model_name = getattr(settings, "CHAT_MODEL", "qwen2.5:7b")
         self.chat_model = ChatOllama(model=model_name)
+        # P1-3:模型构造参数留一份 —— 校验器要用**独立的 temperature=0
+        # 模型**做判定(同一模型同一温度兼任生成和判定容易"自己盖章")。
+        self._model_kwargs: Optional[Dict[str, Any]] = None
 
     def set_model(
         self,
@@ -99,6 +134,46 @@ class ChatService:
             temperature=temperature,
             timeout=timeout,
         )
+        # P1-3:记下来,校验器据此另起一个 temperature=0 的模型。
+        self._model_kwargs = {
+            "model_type": model_type,
+            "model_name": model_name,
+            "base_url": base_url,
+            "api_key": api_key,
+            "timeout": timeout,
+        }
+
+    def _build_verifier(self) -> Optional[ToolVerifier]:
+        """构造工具结果校验器(CRITIC 的 verify 一步)。
+
+        用**独立的 temperature=0 模型**做判定 —— 同一个模型、同一套
+        prompt 兼任生成和判定,容易"自己给自己盖章"(课程 hard reject:
+        橡皮图章)。拿不到独立配置时退回 agent 的模型。
+
+        Returns:
+            ``ToolVerifier``;功能关掉时返回 None。
+        """
+        if not getattr(settings, "AGENT_VERIFIER_ENABLED", True):
+            return None
+        max_rounds = int(getattr(settings, "AGENT_VERIFIER_MAX_ROUNDS", 4))
+        model: Any = self.chat_model
+        kwargs = getattr(self, "_model_kwargs", None)
+        if kwargs:
+            try:
+                model = create_chat_model(
+                    model_type=kwargs["model_type"],
+                    model_name=kwargs["model_name"],
+                    base_url=kwargs.get("base_url"),
+                    api_key=kwargs.get("api_key"),
+                    temperature=0.0,
+                    timeout=kwargs.get("timeout") or 120,
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "校验器独立模型构造失败,退回 agent 模型", exc_info=True
+                )
+                model = self.chat_model
+        return ToolVerifier(model=model, max_rounds=max_rounds)
 
     def _emit_llm_step(
         self,
@@ -304,6 +379,7 @@ class ChatService:
         on_tool_call: Optional[Any] = None,
         on_stop: Optional[Any] = None,
         stop_policy: Optional[StopPolicy] = None,
+        tool_verifier: Optional[ToolVerifier] = None,
     ) -> AsyncGenerator[str, None]:
         """Stream LLM tokens for a fully-constructed messages list.
 
@@ -339,6 +415,9 @@ class ChatService:
                 None 时纯忽略。
             stop_policy: 可选,覆盖默认的停止策略(轮次预算 + 无进展
                 阈值)。默认从 ``settings`` 读,测试里直接传 policy 即可。
+            tool_verifier: 可选,覆盖默认的工具结果校验器(P1-3)。默认按
+                ``settings.AGENT_VERIFIER_ENABLED`` 自动构造;测试里直接
+                传一个假校验器即可。
 
         Phase 1 Group B 4.4 Day 3 (2026-09-05): wrapped in ``chat.stream``
         OTel span via ``@traced_span`` decorator. First chunk / first
@@ -381,6 +460,19 @@ class ChatService:
                 pve_validator: Optional[PveValidator] = None
                 if getattr(settings, "AGENT_PVE_ENABLED", True):
                     pve_validator = PveValidator()
+                # P1-3:工具结果接地校验器(CRITIC)。只有声明了
+                # ``metadata["verifier_required"]`` 的工具(http 写操作 /
+                # text2sql)会走校验。
+                verifier = (
+                    tool_verifier
+                    if tool_verifier is not None
+                    else self._build_verifier()
+                )
+                # 每个工具名各自记账:校验轮数 + 历轮 violations(历史要带
+                # 给下一轮,不然模型收到的 critique 前后不一致)。
+                verification_attempts: Dict[str, int] = {}
+                verification_violations: Dict[str, List[str]] = {}
+                user_request = _latest_user_request(current_messages)
                 from langchain_core.messages import ToolMessage
                 response = None
                 tool_step_index = 0
@@ -551,6 +643,43 @@ class ChatService:
                             untrusted=collect_untrusted_content(current_messages),
                         )
                         tool_step_index += 1
+                        # P1-3:工具结果接地校验 —— 校验不过就把 critique
+                        # 拼回给模型,让它改参数重试(最多 verifier.max_rounds 轮)。
+                        raw_tool_result = str(tool_result)
+                        if verifier is not None and needs_verification(tool):
+                            tool_key = str(tool_name or "")
+                            attempt = verification_attempts.get(tool_key, 0) + 1
+                            prior = verification_violations.get(tool_key, [])
+                            if attempt > verifier.max_rounds:
+                                # 轮数用满 —— 停止 refine,放行结果。
+                                step["verification"] = {
+                                    "verdict": "cap_reached",
+                                    "passed": True,
+                                    "skipped": True,
+                                    "attempt": attempt - 1,
+                                    "max_rounds": verifier.max_rounds,
+                                }
+                            else:
+                                verdict = verifier.verify(
+                                    tool_name=tool_key,
+                                    tool_args=tool_args,
+                                    tool_result=raw_tool_result,
+                                    user_request=user_request,
+                                    prior_violations=prior,
+                                    attempt=attempt,
+                                )
+                                step["verification"] = verdict.to_dict()
+                                verification_attempts[tool_key] = attempt
+                                if verdict.violations:
+                                    verification_violations.setdefault(
+                                        tool_key, []
+                                    ).extend(verdict.violations)
+                                if not should_accept(
+                                    verdict, attempt, verifier.max_rounds
+                                ):
+                                    tool_result = compose_verification_feedback(
+                                        raw_tool_result, verdict, prior
+                                    )
                         if on_tool_step is not None:
                             try:
                                 on_tool_step(step)
@@ -563,7 +692,10 @@ class ChatService:
                         round_results.append({
                             "name": tool_name,
                             "args": tool_args if isinstance(tool_args, dict) else {},
-                            "result": str(tool_result),
+                            # 用**原始**结果算轮次签名 —— 带上 critique 会让
+                            # 每次重试的签名都不同,"无进展检测"就永远不触发。
+                            # 同样的调用同样地失败 → 签名一致 → 判定空转。
+                            "result": raw_tool_result,
                         })
                         current_messages.append(ToolMessage(
                             # P1-4:工具返回也要打来源标签 —— 工具拿回来的

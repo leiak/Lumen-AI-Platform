@@ -401,14 +401,20 @@ class AgentTraceWriter:
         if not isinstance(step, dict):
             return None
         ok = bool(step.get("ok", True))
+        # P1-3:校验结论(verdict / violations)一起落库 —— 复盘和评测
+        # 要能回答"这次工具结果有没有被判不合格"。
+        verification = step.get("verification")
+        output_data: Dict[str, Any] = {
+            "result_preview": self._preview(step.get("result_preview")),
+        }
+        if isinstance(verification, dict):
+            output_data["verification"] = verification
         return self.record_step(
             kind=AgentStepKind.TOOL,
             name=step.get("name"),
             status=AgentStepStatus.SUCCESS if ok else AgentStepStatus.ERROR,
             input_data={"args": step.get("args") or {}},
-            output_data={
-                "result_preview": self._preview(step.get("result_preview")),
-            },
+            output_data=output_data,
             tool_call_id=step.get("call_id"),
             parent_seq=parent_seq,
             duration_ms=step.get("duration_ms"),

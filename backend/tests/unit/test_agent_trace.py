@@ -275,6 +275,39 @@ def test_tool_step_failure_is_recorded_as_error():
         _cleanup(run_id)
 
 
+def test_tool_step_persists_verification_verdict():
+    """P1-3:校验结论要落库 —— 复盘和评测要能回答"这次结果有没有被判不合格"。"""
+    run_id = str(uuid.uuid4())
+    writer = AgentTraceWriter(run_id=run_id)
+    try:
+        writer.start()
+        writer.record_tool_step({
+            "name": "sql",
+            "call_id": "c1",
+            "args": {},
+            "ok": True,
+            "duration_ms": 5,
+            "result_preview": "rows=0",
+            "verification": {
+                "verdict": "fail",
+                "passed": False,
+                "skipped": False,
+                "violations": ["返回里没有用户要的月份"],
+                "suggested_fixes": ["补上月份参数"],
+                "attempt": 1,
+                "max_rounds": 4,
+            },
+        })
+        steps = _fetch_steps(run_id)
+        assert len(steps) == 1
+        v = steps[0].output_data["verification"]
+        assert v["verdict"] == "fail"
+        assert v["violations"] == ["返回里没有用户要的月份"]
+        assert v["attempt"] == 1
+    finally:
+        _cleanup(run_id)
+
+
 def test_finish_updates_counters_status_and_usage():
     run_id = str(uuid.uuid4())
     writer = AgentTraceWriter(run_id=run_id, tool_count=1)

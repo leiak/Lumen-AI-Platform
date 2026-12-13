@@ -273,6 +273,15 @@ class Settings(BaseSettings):
     # 默认开 —— 误报只影响副作用工具(脚本执行 / http 写操作 / text2sql /
     # MCP),读操作不受影响;关掉就等于放弃了间接注入防护。
     AGENT_PVE_ENABLED: bool = True
+    # AGENT_VERIFIER_ENABLED: 是否在**高风险工具**执行后跑接地校验器
+    # (CRITIC,见 lumen_services/agent_verifier.py)。当前覆盖 http 写操作
+    # + text2sql —— 有副作用、且结果直接影响答案正确性。
+    # 关掉就等于放弃了"工具结果没人核对"。
+    AGENT_VERIFIER_ENABLED: bool = True
+    # AGENT_VERIFIER_MAX_ROUNDS: 同一个工具最多校验几轮 —— 校验不过就把
+    # critique 回给模型让它改参数重试,轮数用满就放行。默认 4(课程建议
+    # 1-3 轮,4 是硬上限;再高就该重新设计生成 prompt 了)。
+    AGENT_VERIFIER_MAX_ROUNDS: int = 4
 
     class Config:
         env_file = ".env"

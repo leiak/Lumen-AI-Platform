@@ -150,5 +150,11 @@ class Text2SqlExecutor(BaseSkillExecutor):
             # P1-4:text2sql 会拿模型生成的 SQL 真跑在租户数据源上,
             # 而引擎只把 SQL 锚到 SELECT/WITH —— 后面跟什么不保证。
             # 所以按"有破坏面"处理,执行前过 PVE 校验器。
-            metadata={"side_effecting": True, "skill_type": "text2sql"},
+            metadata={
+                "side_effecting": True,
+                "skill_type": "text2sql",
+                # P1-3:text2sql 的结果要过接地校验器 —— 返回的 SQL / 行数
+                # 是不是真的回答了用户的问题,对着返回核对最准。
+                "verifier_required": True,
+            },
         )

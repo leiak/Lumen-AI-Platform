@@ -43,9 +43,30 @@ function formatDuration(ms?: number): string | null {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+/**
+ * P1-3: 工具结果的接地校验状态 —— 只在"没过"的时候提示。
+ *
+ * 通过 / 跳过 / 轮数用满是正常路径,不用打扰用户;只有 fail 才值得
+ * 让用户知道"这次工具结果被判不合格,agent 正在重试"。
+ */
+function verificationTag(
+  step: AgentStep,
+): { text: string; color: string; title?: string } | null {
+  const v = step.verification;
+  if (!v || v.verdict !== "fail") return null;
+  const round = v.attempt && v.max_rounds ? `${v.attempt}/${v.max_rounds}` : "";
+  const violations = Array.isArray(v.violations) ? v.violations : [];
+  return {
+    text: round ? `结果未通过校验(${round} 轮)` : "结果未通过校验",
+    color: "orange",
+    title: violations.length ? violations.join("\n") : undefined,
+  };
+}
+
 /** One line in the timeline. */
 function StepRow({ step }: { step: AgentStep }) {
   const duration = formatDuration(step.duration_ms);
+  const verification = verificationTag(step);
   const isTool = step.kind === "tool";
   const label = isTool
     ? step.name || "工具"
@@ -79,6 +100,15 @@ function StepRow({ step }: { step: AgentStep }) {
           {duration && (
             <Tag style={{ margin: 0, fontSize: 11, lineHeight: "16px" }}>
               {duration}
+            </Tag>
+          )}
+          {verification && (
+            <Tag
+              color={verification.color}
+              title={verification.title}
+              style={{ margin: 0, fontSize: 11, lineHeight: "16px" }}
+            >
+              {verification.text}
             </Tag>
           )}
           {!isTool && step.total_tokens !== undefined && (

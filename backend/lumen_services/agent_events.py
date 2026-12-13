@@ -106,6 +106,9 @@ def build_tool_result_event(step: Dict[str, Any]) -> Dict[str, Any]:
             "error": _text(step.get("error"), _ERROR_LIMIT),
             "duration_ms": step.get("duration_ms"),
             "result_preview": _text(step.get("result_preview"), _RESULT_PREVIEW_LIMIT),
+            # P1-3:工具结果的接地校验结论(有才带)。前端可以据此显示
+            # "结果未通过校验,已让模型重试"。
+            "verification": step.get("verification"),
         },
     }
 

@@ -39,6 +39,18 @@ export interface AgentStep {
   total_tokens?: number;
   /** How many tool calls the model asked for in this round. */
   tool_call_count?: number;
+  /**
+   * P1-3:工具结果的接地校验结论(CRITIC)。
+   *
+   * `verdict` = "pass" 放行 / "fail" 未通过(模型会被要求重试) /
+   * "skip" 校验器不可用(放行) / "cap_reached" 轮数用满(放行)。
+   */
+  verification?: {
+    verdict?: string;
+    attempt?: number;
+    max_rounds?: number;
+    violations?: string[];
+  } | null;
 }
 
 export interface Conversation {

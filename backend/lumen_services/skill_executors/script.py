@@ -165,6 +165,12 @@ class ScriptExecutor(BaseSkillExecutor):
             args_schema=input_model,
             # P1-4:脚本就是任意代码执行 —— 永远算有破坏面,PVE 校验器
             # 会在执行前拦一道。
-            metadata={"side_effecting": True, "skill_type": "script"},
+            metadata={
+                "side_effecting": True,
+                "skill_type": "script",
+                # P1-3:脚本执行不进校验器(D4 拍板只覆盖 http 写操作 +
+                # text2sql)。脚本的返回值一般是确定性结果,模型自己看得懂。
+                "verifier_required": False,
+            },
         )
         return tool

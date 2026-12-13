@@ -121,6 +121,11 @@ class HttpExecutor(BaseSkillExecutor):
                 in HTTP_WRITE_METHODS,
                 "skill_type": "http",
                 "http_method": (cfg.method or "GET").upper(),
+                # P1-3:写操作的结果要过接地校验器 —— 返回的状态码 / 响应体
+                # 是不是真的表明写成功了,只有对着返回核对才知道。
+                # GET 是只读的,不校验(误报只会白白拖慢)。
+                "verifier_required": (cfg.method or "GET").upper()
+                in HTTP_WRITE_METHODS,
             },
         )
         return tool
