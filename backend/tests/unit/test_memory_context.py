@@ -61,6 +61,35 @@ def store(db, scope_key, cleanup):
     return MemoryBlockStore()
 
 
+def store_get(db, *, tenant_id, block_id):
+    """按 id 取一条记忆行(测试辅助)。"""
+    from lumen_models.memory_block import AgentMemoryBlock
+
+    return (
+        db.query(AgentMemoryBlock)
+        .filter(
+            AgentMemoryBlock.id == block_id,
+            AgentMemoryBlock.tenant_id == tenant_id,
+        )
+        .first()
+    )
+
+
+def list_rows(db, *, tenant_id, scope_key):
+    """列出某个作用域下的全部记忆行(测试辅助)。"""
+    from lumen_models.memory_block import AgentMemoryBlock
+
+    return (
+        db.query(AgentMemoryBlock)
+        .filter(
+            AgentMemoryBlock.tenant_id == tenant_id,
+            AgentMemoryBlock.scope_key == scope_key,
+        )
+        .order_by(AgentMemoryBlock.id.asc())
+        .all()
+    )
+
+
 # ---------------------------------------------------------------------------
 # 渲染
 # ---------------------------------------------------------------------------
@@ -102,6 +131,43 @@ def test_render_retrieved_blocks_includes_citation_marker(db, store, scope_key):
 
 def test_render_retrieved_blocks_empty_returns_empty_string():
     assert render_retrieved_blocks([]) == ""
+
+
+def test_render_retrieved_blocks_truncates_long_content(db, store, scope_key):
+    """单条太长要截断 —— recall 层存的是原始对话轮次,可能很长。"""
+    from lumen_services.memory_context import MAX_SNIPPET_CHARS
+
+    store.append(
+        db, tenant_id=1, scope=MemoryScope.AGENT, scope_key=scope_key,
+        block_type="archival", label="fact", content="长" * (MAX_SNIPPET_CHARS + 200),
+    )
+    hits = store.search(
+        db, tenant_id=1, scope=MemoryScope.AGENT, scope_key=scope_key,
+        query="长", top_k=3,
+    )
+    text = render_retrieved_blocks(hits)
+    assert "…" in text
+    assert text.count("长") == MAX_SNIPPET_CHARS
+
+
+def test_render_retrieved_blocks_respects_total_budget(db, store, scope_key):
+    """整体预算是硬上限 —— 不能把 prompt 撑爆。"""
+    from lumen_services.memory_context import MAX_TOTAL_CHARS
+
+    for i in range(20):
+        store.append(
+            db, tenant_id=1, scope=MemoryScope.AGENT, scope_key=scope_key,
+            block_type="archival", label="fact", content=f"事实 {i} " + "x" * 400,
+        )
+    hits = store.search(
+        db, tenant_id=1, scope=MemoryScope.AGENT, scope_key=scope_key,
+        query="事实", top_k=20,
+    )
+    text = render_retrieved_blocks(hits)
+    # 抬头 + 引用提示 + 内容 ≤ 预算 + 少量余量
+    assert len(text) < MAX_TOTAL_CHARS + 200
+    # 超预算的部分不再注入 —— 命中的条数少于召回条数
+    assert text.count(f"[{CITATION_PREFIX}") < len(hits)
 
 
 # ---------------------------------------------------------------------------
@@ -271,3 +337,103 @@ def test_hit_block_id_is_used_as_citation_id(db, store, scope_key):
     )
     assert isinstance(hits[0], MemoryHit)
     assert hits[0].block_id == block.id
+
+
+# ---------------------------------------------------------------------------
+# 写路径(P2-1c):raw write
+# ---------------------------------------------------------------------------
+
+
+def test_record_turn_writes_recall_row(db, scope_key, cleanup):
+    """raw write:用户这一轮落进 recall 层(session 作用域)。"""
+    from lumen_services.memory_context import record_turn
+
+    block_id = record_turn(
+        db,
+        tenant_id=1,
+        conversation_id=scope_key,
+        turn_id="42",
+        role="user",
+        content="我家门店在杭州,销售额 120 万",
+    )
+    assert block_id is not None
+    block = store_get(db, tenant_id=1, block_id=block_id)
+    assert block is not None
+    assert block.block_type == "recall"
+    assert block.scope == MemoryScope.SESSION
+    assert block.scope_key == scope_key
+    assert block.label == "user_turn"
+    assert block.content == "我家门店在杭州,销售额 120 万"
+    assert block.session_id == scope_key
+    assert block.turn_id == "42"
+    assert block.source == "chat"
+
+
+def test_record_turn_labels_assistant_turn(db, scope_key, cleanup):
+    from lumen_services.memory_context import record_turn
+
+    block_id = record_turn(
+        db, tenant_id=1, conversation_id=scope_key, turn_id="43",
+        role="assistant", content="好的,已记录",
+    )
+    block = store_get(db, tenant_id=1, block_id=block_id)
+    assert block.label == "assistant_turn"
+
+
+def test_record_turn_skips_empty_content(db, scope_key, cleanup):
+    from lumen_services.memory_context import record_turn
+
+    assert record_turn(
+        db, tenant_id=1, conversation_id=scope_key, turn_id="1",
+        role="user", content="   ",
+    ) is None
+
+
+def test_record_turn_prunes_old_rows(db, scope_key, cleanup):
+    """raw write 层可再生 —— 超量就删最老的。"""
+    from lumen_services.memory_context import record_turn
+
+    for i in range(5):
+        record_turn(
+            db, tenant_id=1, conversation_id=scope_key, turn_id=str(i),
+            role="user", content=f"第 {i} 轮", keep=3,
+        )
+    rows = list_rows(db, tenant_id=1, scope_key=scope_key)
+    assert len(rows) == 3  # keep=3
+    assert rows[-1].content == "第 4 轮"  # 最新的一条还在
+
+
+def test_record_turn_survives_store_failure(db, scope_key, cleanup):
+    """写炸了不能拖垮聊天 —— 返回 None,不抛。"""
+    from lumen_services.memory_context import record_turn
+
+    class BrokenStore:
+        def append(self, *args, **kwargs):
+            raise RuntimeError("db down")
+
+        def prune(self, *args, **kwargs):
+            return 0
+
+    assert record_turn(
+        db, tenant_id=1, conversation_id=scope_key, turn_id="1",
+        role="user", content="x", store=BrokenStore(),
+    ) is None
+
+
+def test_written_turn_is_readable_back(db, scope_key, cleanup):
+    """端到端:写进去 → 下一轮能召回。"""
+    from lumen_services.memory_context import record_turn
+
+    record_turn(
+        db, tenant_id=1, conversation_id=scope_key, turn_id="1",
+        role="user", content="我家门店在杭州,销售额 120 万",
+    )
+    ctx = build_memory_context(
+        db,
+        tenant_id=1,
+        scopes=[(MemoryScope.SESSION, scope_key)],
+        query="门店 杭州",
+    )
+    assert ctx.has_retrieved
+    assert "我家门店在杭州" in ctx.retrieved_text
+    assert len(ctx.citation_ids) == 1

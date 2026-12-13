@@ -453,6 +453,63 @@ def test_delete_unknown_block_returns_false(store, db):
 
 
 # ---------------------------------------------------------------------------
+# 保留策略(prune):只清 raw write 层
+# ---------------------------------------------------------------------------
+
+
+def test_prune_keeps_the_newest_rows(store, db, scope_key):
+    for i in range(5):
+        store.append(
+            db, tenant_id=1, scope=MemoryScope.SESSION, scope_key=scope_key,
+            block_type=MemoryBlockType.RECALL, label="user_turn",
+            content=f"第 {i} 轮",
+        )
+    removed = store.prune(
+        db, tenant_id=1, scope=MemoryScope.SESSION, scope_key=scope_key, keep=2,
+    )
+    assert removed == 3
+    rows = store.list_blocks(
+        db, tenant_id=1, scope=MemoryScope.SESSION, scope_key=scope_key,
+        block_type=MemoryBlockType.RECALL,
+    )
+    assert [r.content for r in rows] == ["第 3 轮", "第 4 轮"]
+
+
+def test_prune_does_not_touch_archival(store, db, scope_key):
+    """archival 是沉淀下来的事实 —— 裁剪不能碰它。"""
+    store.append(
+        db, tenant_id=1, scope=MemoryScope.SESSION, scope_key=scope_key,
+        block_type=MemoryBlockType.ARCHIVAL, label="fact", content="重要事实",
+    )
+    removed = store.prune(
+        db, tenant_id=1, scope=MemoryScope.SESSION, scope_key=scope_key, keep=0,
+    )
+    assert removed == 0
+    rows = store.list_blocks(
+        db, tenant_id=1, scope=MemoryScope.SESSION, scope_key=scope_key,
+        block_type=MemoryBlockType.ARCHIVAL,
+    )
+    assert len(rows) == 1
+
+
+def test_prune_is_scoped(store, db, scope_key):
+    """别的 scope_key 一条都不能被裁掉。"""
+    store.append(
+        db, tenant_id=1, scope=MemoryScope.SESSION, scope_key=scope_key,
+        block_type=MemoryBlockType.RECALL, label="user_turn", content="x",
+    )
+    store.prune(
+        db, tenant_id=1, scope=MemoryScope.SESSION,
+        scope_key=f"{scope_key}-other", keep=0,
+    )
+    rows = store.list_blocks(
+        db, tenant_id=1, scope=MemoryScope.SESSION, scope_key=scope_key,
+        block_type=MemoryBlockType.RECALL,
+    )
+    assert len(rows) == 1
+
+
+# ---------------------------------------------------------------------------
 # consolidation 钩子(lesson 07 的最小实现要求)
 # ---------------------------------------------------------------------------
 

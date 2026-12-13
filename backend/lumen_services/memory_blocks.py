@@ -66,6 +66,11 @@ DEFAULT_CORE_LIMIT_CHARS = 2000
 #: archival / recall 单条内容上限。
 DEFAULT_ITEM_LIMIT_CHARS = 8000
 
+#: raw write 层(原始对话轮次)每个作用域保留多少条 —— 超出按最老裁剪。
+#:
+#: 200 条 ≈ 100 轮对话,足够一个长会话回忆到早期内容,又不会让表无限涨。
+DEFAULT_RECALL_KEEP = 200
+
 
 # ---------------------------------------------------------------------------
 # 分词与打分
@@ -684,6 +689,68 @@ class MemoryBlockStore:
         )
         return [MemoryBlockView.from_row(r) for r in rows]
 
+    # -- 保留策略 ---------------------------------------------------------
+
+    def prune(
+        self,
+        db: Session,
+        *,
+        tenant_id: int,
+        scope: str,
+        scope_key: str,
+        keep: int = DEFAULT_RECALL_KEEP,
+        block_types: Sequence[str] = (MemoryBlockType.RECALL,),
+    ) -> int:
+        """只保留最近 ``keep`` 条,其余**物理删除**。
+
+        这跟"矛盾时 invalidate 不 delete"是**两回事**:
+
+        - invalidate 处理的是**语义冲突** —— 旧事实被新事实推翻,行要留着
+          可审计,不能删;
+        - prune 处理的是**容量** —— raw write 层(原始对话轮次)是可再生的,
+          删掉最老的几条只是省空间,没有语义损失。
+
+        所以 prune 只给 raw write 层用(默认 block_types=recall),
+        **不要**拿它去清理 archival(那是沉淀下来的事实)。
+
+        Args:
+            db: 数据库会话。
+            tenant_id: 租户 id。
+            scope: 作用域。
+            scope_key: 作用域标识。
+            keep: 保留条数(按 id 倒序留最新的)。
+            block_types: 参与裁剪的层。
+
+        Returns:
+            删掉了多少条。
+        """
+        self._check_scope(scope)
+        if keep < 0:
+            return 0
+        types = tuple(block_types)
+        if not types:
+            return 0
+        stale_ids = [
+            row_id
+            for (row_id,) in db.query(AgentMemoryBlock.id)
+            .filter(
+                AgentMemoryBlock.tenant_id == tenant_id,
+                AgentMemoryBlock.scope == scope,
+                AgentMemoryBlock.scope_key == str(scope_key),
+                AgentMemoryBlock.block_type.in_(types),
+            )
+            .order_by(AgentMemoryBlock.id.desc())
+            .offset(keep)
+            .all()
+        ]
+        if not stale_ids:
+            return 0
+        db.query(AgentMemoryBlock).filter(
+            AgentMemoryBlock.id.in_(stale_ids)
+        ).delete(synchronize_session=False)
+        db.commit()
+        return len(stale_ids)
+
     # -- 内部 -------------------------------------------------------------
 
     @staticmethod
@@ -771,6 +838,7 @@ class MemoryBlockStore:
 __all__ = [
     "DEFAULT_CORE_LIMIT_CHARS",
     "DEFAULT_ITEM_LIMIT_CHARS",
+    "DEFAULT_RECALL_KEEP",
     "DEFAULT_TOP_K",
     "MemoryBlockStore",
     "MemoryBlockType",

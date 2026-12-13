@@ -532,6 +532,29 @@ async def chat_stream(
                 yield f"data: {json.dumps({'type': 'error', 'content': f'Feature prep error: {str(e)}', 'done': True})}\n\n"
                 return
 
+            # P2-1c:raw write —— 把这一轮写进 recall 层(session 作用域),
+            # 之后即使上下文被截断,agent 还能召回"用户之前说过什么"。
+            # 不调 LLM(lesson 08:主 agent 只做原始写,总结一律后置)。
+            #
+            # 放在 prepare() **之后**是有意的:本轮的用户消息已经在 prompt 里
+            # 当 HumanMessage 了,再召回一遍既浪费 token 又会让模型给当前
+            # 这句话挂一个莫名其妙的引用号。
+            #
+            # 局部 import:本文件的顶层 import 段在 logger 定义之后(整段
+            # 都被 ruff 记成 E402),再加一行只会让 lint 错误变多 —— 这里
+            # 跟文件里其它局部 import(如 ``from lumen_models.agent import
+            # Agent``)保持一致。
+            from lumen_services.memory_context import record_turn
+
+            record_turn(
+                db,
+                tenant_id=current_user.tenant_id,
+                conversation_id=conv_id,
+                turn_id=getattr(user_msg, "id", None),
+                role="user",
+                content=request.message,
+            )
+
             # Stream response
             full_response = ""
             try:
@@ -709,6 +732,16 @@ async def chat_stream(
 
                 # Add to memory
                 memory_service.add_message(conv_id, "assistant", full_response, current_user.tenant_id, db=db)
+
+                # P2-1c:助手这一轮同样进 recall 层 —— raw write,不调 LLM。
+                record_turn(
+                    db,
+                    tenant_id=current_user.tenant_id,
+                    conversation_id=conv_id,
+                    turn_id=getattr(assistant_msg, "id", None),
+                    role="assistant",
+                    content=full_response,
+                )
 
                 # Broadcast chat message completion to Electron clients
                 conv_title = db.query(Conversation).filter(Conversation.id == conv_id).first()

@@ -33,10 +33,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from sqlalchemy.orm import Session
 
 from lumen_services.memory_blocks import (
+    DEFAULT_RECALL_KEEP,
     DEFAULT_TOP_K,
     MemoryBlockStore,
     MemoryHit,
 )
+from lumen_models.memory_block import MemoryBlockType, MemoryScope
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +51,18 @@ RETRIEVED_MEMORY_HEADER = "【相关记忆】"
 
 #: 注入文本里引用号的格式 —— ``[记忆#12]``。
 CITATION_PREFIX = "记忆#"
+
+#: 单条召回内容注入时的最大字符数 —— 超了截断加省略号。
+#:
+#: recall 层存的是原始对话轮次,可能很长;整段塞进 prompt 会撑爆上下文。
+#: 500 字足够模型判断"这条相不相关"。
+MAX_SNIPPET_CHARS = 500
+
+#: 召回块整体的注入预算(字符)—— 超过就停,后面不再注入。
+#:
+#: top_k=5 × 500 字 = 2500 字,加上抬头还在预算内;这个上限是兜底,
+#: 防止将来把 top_k 调大时无声地把 prompt 撑爆。
+MAX_TOTAL_CHARS = 4000
 
 
 @dataclass
@@ -117,17 +131,30 @@ def render_retrieved_blocks(hits: Sequence[MemoryHit]) -> str:
     每行格式 ``[记忆#<block_id>] <content>`` —— ``block_id`` 就是引用
     契约里模型要引用的那个号。
 
+    两条预算护栏(防止把 prompt 撑爆):
+
+    - 单条内容最多 ``MAX_SNIPPET_CHARS`` 字符,超出截断加省略号;
+    - 整体最多 ``MAX_TOTAL_CHARS`` 字符,超了后面的不再注入。
+
     Args:
         hits: ``MemoryHit`` 序列(已按分数排好序)。
 
     Returns:
         渲染好的正文;没有命中时返回空串。
     """
-    lines = [
-        f"[{CITATION_PREFIX}{h.block_id}] {h.block.content}".rstrip()
-        for h in hits
-        if h is not None and getattr(h.block, "content", None)
-    ]
+    lines: List[str] = []
+    used = 0
+    for h in hits:
+        if h is None or not getattr(h.block, "content", None):
+            continue
+        content = h.block.content
+        if len(content) > MAX_SNIPPET_CHARS:
+            content = content[:MAX_SNIPPET_CHARS] + "…"
+        line = f"[{CITATION_PREFIX}{h.block_id}] {content}".rstrip()
+        if used + len(line) > MAX_TOTAL_CHARS:
+            break
+        lines.append(line)
+        used += len(line)
     if not lines:
         return ""
     return (
@@ -229,12 +256,88 @@ def build_memory_context(
     )
 
 
+def record_turn(
+    db: Session,
+    *,
+    tenant_id: int,
+    conversation_id: int,
+    turn_id: Optional[Any],
+    role: str,
+    content: str,
+    store: Optional[MemoryBlockStore] = None,
+    keep: int = DEFAULT_RECALL_KEEP,
+) -> Optional[int]:
+    """把一轮对话写进 recall 层(session 作用域)—— **raw write**。
+
+    课程 lesson 08:主 agent 只做**原始写**,总结 / 失效 / 巩固一律后置到
+    sleep-time。所以这里**不调 LLM、不做提炼**,原样存下来。
+
+    写 recall 而不是 archival:lesson 08 给 recall 的定义就是"会话历史
+    派生,可检索,不常驻";archival 是"任意事实,长期保留",那需要提炼 ——
+    属于后续(sleep-time 巩固 / P2-3 反思记忆)。
+
+    写完顺手裁一下:raw write 层是可再生的,超量就删最老的
+    (``prune`` 只删 raw 层,archival 的沉淀事实不碰)。
+
+    Args:
+        db: 数据库会话。
+        tenant_id: 租户 id。
+        conversation_id: 会话 id(session 作用域的 key)。
+        turn_id: 轮次标识(一般是消息 id)—— 引用契约里的来源引用。
+        role: ``user`` / ``assistant``。
+        content: 这一轮的内容。
+        store: 存储服务(测试可注入)。
+        keep: 每个会话保留多少条 recall。
+
+    Returns:
+        新写入的 block id;内容为空或写失败返回 ``None``。
+    """
+    text = (content or "").strip()
+    if not text:
+        return None
+
+    memory_store = store or MemoryBlockStore()
+    label = "assistant_turn" if role == "assistant" else "user_turn"
+    try:
+        block = memory_store.append(
+            db,
+            tenant_id=tenant_id,
+            scope=MemoryScope.SESSION,
+            scope_key=str(conversation_id),
+            block_type=MemoryBlockType.RECALL,
+            label=label,
+            content=text,
+            source="chat",
+            session_id=str(conversation_id),
+            turn_id=str(turn_id) if turn_id is not None else None,
+        )
+        memory_store.prune(
+            db,
+            tenant_id=tenant_id,
+            scope=MemoryScope.SESSION,
+            scope_key=str(conversation_id),
+            keep=keep,
+        )
+        return block.id
+    except Exception as e:  # noqa: BLE001
+        logger.warning(
+            "写入会话记忆失败 conversation_id=%s role=%s: %s",
+            conversation_id,
+            role,
+            e,
+        )
+        return None
+
+
 __all__ = [
     "CITATION_PREFIX",
     "CORE_MEMORY_HEADER",
+    "MAX_SNIPPET_CHARS",
+    "MAX_TOTAL_CHARS",
     "MemoryContext",
     "RETRIEVED_MEMORY_HEADER",
     "build_memory_context",
+    "record_turn",
     "render_core_blocks",
     "render_retrieved_blocks",
 ]
