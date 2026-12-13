@@ -1,0 +1,530 @@
+"""Integration tests for the M39/P2-5 ``/runs`` API surface.
+
+覆盖 ``/agent-teams/{tid}/runs`` 这条新主路径:
+
+  - POST /runs 建 run 记录(per-run thread_id)
+  - GET /runs/{rid}/stream SSE 执行流(关 HiTL → 一次跑完)
+  - HiTL:开中断 → interrupt 事件 → POST /resume 决策 → 重新订阅续跑
+  - reject / retry_worker / 状态机错误 / 跨租户 IDOR
+  - GET /runs/{rid}/checkpoints 时间旅行
+
+**真 checkpointer**:这些测试打的是真的 PostgresSaver(LANGGRAPH_CHECKPOINT_ENABLED
+才有),跟 CI 的 postgres service container 对齐。PG 不可用时整体 skip ——
+不能因为环境缺 PG 就假装测试通过。
+"""
+import json
+import os
+import sys
+import uuid
+from typing import List, Optional
+
+import pytest
+from fastapi.testclient import TestClient
+from unittest.mock import MagicMock, patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
+
+# Transitive SQLAlchemy imports — FK 目标要注册进 Base.metadata。
+from lumen_models.external_app import ExternalApp, ExternalVisitor  # noqa: F401
+
+
+def _parse_sse_events(text: str) -> List[dict]:
+    """把 SSE 响应文本解析成 ``[{event, data}, ...]``。"""
+    events: List[dict] = []
+    cur_event: Optional[str] = None
+    cur_data_lines: List[str] = []
+    for line in text.splitlines():
+        if line.startswith("event: "):
+            if cur_event is not None and cur_data_lines:
+                events.append({
+                    "event": cur_event,
+                    "data": json.loads("\n".join(cur_data_lines)),
+                })
+            cur_event = line[len("event: "):]
+            cur_data_lines = []
+        elif line.startswith("data: "):
+            cur_data_lines.append(line[len("data: "):])
+        elif line == "":
+            if cur_event is not None and cur_data_lines:
+                events.append({
+                    "event": cur_event,
+                    "data": json.loads("\n".join(cur_data_lines)),
+                })
+            cur_event = None
+            cur_data_lines = []
+    if cur_event is not None and cur_data_lines:
+        events.append({
+            "event": cur_event,
+            "data": json.loads("\n".join(cur_data_lines)),
+        })
+    return events
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="module", autouse=True)
+def _require_checkpointer():
+    """checkpointer 不可用就整份 skip(而不是让测试假绿)。"""
+    from lumen_core.checkpointer import CheckpointerService
+    from lumen_core.config import settings
+
+    if not settings.LANGGRAPH_CHECKPOINT_ENABLED:
+        pytest.skip("LANGGRAPH_CHECKPOINT_ENABLED=false — 跳过 checkpointer 测试")
+    try:
+        CheckpointerService.get()
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"checkpointer 不可用: {exc}")
+
+
+@pytest.fixture
+def client():
+    from lumen_main import app
+
+    return TestClient(app)
+
+
+@pytest.fixture
+def auth_header(tmp_user):
+    from lumen_services.auth_service import create_access_token
+
+    token = create_access_token(
+        data={"sub": tmp_user.username, "user_id": tmp_user.id}
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def team_setup():
+    """建一个 team(manager + 2 worker),tenant=1。"""
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent import Agent
+    from lumen_models.agent_team import AgentTeam, AgentTeamMember
+
+    db = SessionLocal()
+    manager = worker_a = worker_b = team = ma = mb = None
+    try:
+        suffix = uuid.uuid4().hex[:8]
+        manager = Agent(
+            name=f"runs-mgr-{suffix}", description="manager",
+            prompt_template="You manage.", model_name="qwen2.5:0.5b",
+            tenant_id=1, is_active=True,
+        )
+        worker_a = Agent(
+            name=f"runs-a-{suffix}", description="worker A",
+            prompt_template="You are A.", model_name="qwen2.5:0.5b",
+            tenant_id=1, is_active=True,
+        )
+        worker_b = Agent(
+            name=f"runs-b-{suffix}", description="worker B",
+            prompt_template="You are B.", model_name="qwen2.5:0.5b",
+            tenant_id=1, is_active=True,
+        )
+        db.add_all([manager, worker_a, worker_b])
+        db.commit()
+        for a in (manager, worker_a, worker_b):
+            db.refresh(a)
+
+        team = AgentTeam(
+            name=f"runs-team-{suffix}", description="runs test team",
+            manager_agent_id=manager.id, tenant_id=1, is_active=True,
+            route_policy="manager_decides",
+        )
+        db.add(team)
+        db.commit()
+        db.refresh(team)
+
+        ma = AgentTeamMember(
+            team_id=team.id, agent_id=worker_a.id, role="a", is_active=True,
+        )
+        mb = AgentTeamMember(
+            team_id=team.id, agent_id=worker_b.id, role="b", is_active=True,
+        )
+        db.add_all([ma, mb])
+        db.commit()
+        for m in (ma, mb):
+            db.refresh(m)
+
+        yield {
+            "team": team, "manager": manager,
+            "worker_a": worker_a, "worker_b": worker_b,
+            "member_a": ma, "member_b": mb,
+        }
+    finally:
+        try:
+            _cleanup(team.id, ma, mb)
+            if manager and worker_a and worker_b:
+                for a in (manager, worker_a, worker_b):
+                    db.delete(a)
+            db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+
+
+def _cleanup(team_id, ma, mb) -> None:
+    """删掉测试产生的 run / conversation / member / team。"""
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team import AgentTeam, AgentTeamMember
+    from lumen_models.agent_team_run import AgentRun
+    from lumen_models.chat import Conversation, Message
+
+    db = SessionLocal()
+    try:
+        runs = db.query(AgentRun).filter(AgentRun.team_id == team_id).all()
+        run_ids = [r.id for r in runs]
+        conv_ids = {r.conversation_id for r in runs}
+        if run_ids:
+            db.query(Message).filter(Message.run_id.in_(run_ids)).delete(
+                synchronize_session=False
+            )
+            db.query(AgentRun).filter(AgentRun.id.in_(run_ids)).delete(
+                synchronize_session=False
+            )
+        if conv_ids:
+            db.query(Message).filter(
+                Message.conversation_id.in_(conv_ids)
+            ).delete(synchronize_session=False)
+            db.query(Conversation).filter(
+                Conversation.id.in_(conv_ids)
+            ).delete(synchronize_session=False)
+        db.query(AgentTeamMember).filter(
+            AgentTeamMember.team_id == team_id
+        ).delete(synchronize_session=False)
+        db.query(AgentTeam).filter(AgentTeam.id == team_id).delete(
+            synchronize_session=False
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
+def _mock_llm(chosen_agent_ids):
+    """patch 掉 ManagerDecider + AgentService,避免真调 LLM。"""
+    decider = patch("lumen_services.agents.state_graph.ManagerDecider")
+    service = patch("lumen_services.agents.state_graph.AgentService")
+    d = decider.start()
+    d.return_value.ask.return_value = MagicMock(
+        chosen_agent_ids=chosen_agent_ids,
+        reasoning="stub reasoning", aggregator_prompt=None,
+    )
+    s = service.start()
+    s.return_value.chat.return_value = "stub answer"
+    return decider, service
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+def test_post_runs_建run并分配per_run_thread_id(client, auth_header, team_setup):
+    """POST /runs 建 run 记录,thread_id 是 per-run 的(不是 per-conversation)。"""
+    resp = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=auth_header,
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["code"] == 200
+    run = body["data"]
+    assert run["status"] == "running"
+    assert run["thread_id"].startswith(
+        f"team-{team_setup['team'].id}-conv-"
+    )
+    assert run["thread_id"].endswith(f"-run-{run['id']}")
+    # thread_id 里带 run id → 同对话的不同 run 不共用 checkpoint
+    assert f"-run-{run['id']}" in run["thread_id"]
+
+
+def test_stream_关掉hil一次跑到完成(client, auth_header, team_setup):
+    """enable_hil=false → 一次 stream 走完,run 落 completed。"""
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+
+        resp = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp.status_code == 200
+    events = _parse_sse_events(resp.text)
+    names = [e["event"] for e in events]
+    assert "run_started" in names
+    assert "run_done" in names
+    assert "interrupt" not in names
+    assert names[-1] == "run_done"
+
+    done = events[-1]["data"]
+    assert done["status"] == "completed"
+    assert done["final_answer"]
+
+    # run 行落库
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        assert run.status == "completed"
+        assert run.final_answer
+        assert run.latest_checkpoint_id
+        # 消息带 run_id
+        from lumen_models.chat import Message
+
+        msgs = db.query(Message).filter(Message.run_id == run_id).all()
+        assert len(msgs) == 2  # user + assistant
+    finally:
+        db.close()
+
+
+def test_stream_开hil停在plan中断(client, auth_header, team_setup):
+    """enable_hil=true(默认)→ plan_review 处中断,run 落 awaiting_plan。"""
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        resp = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp.status_code == 200
+    events = _parse_sse_events(resp.text)
+    names = [e["event"] for e in events]
+    assert "interrupt" in names
+    assert "run_done" not in names
+
+    interrupt = [e for e in events if e["event"] == "interrupt"][0]["data"]
+    assert interrupt["phase"] == "plan"
+    assert interrupt["payload"]["proposed_workers"] == [
+        team_setup["member_a"].id
+    ]
+
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        assert run.status == "awaiting_plan"
+        assert run.awaiting_since_at is not None
+        assert run.interrupt_payload["phase"] == "plan"
+    finally:
+        db.close()
+
+
+def test_resume_approve_后续跑完成(client, auth_header, team_setup):
+    """approve → run 回 running → 重新订阅 stream → 跑完。"""
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/resume",
+            json={"action": "approve"},
+            headers=auth_header,
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["status"] == "running"
+
+        resp = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    events = _parse_sse_events(resp.text)
+    names = [e["event"] for e in events]
+    assert "run_done" in names
+    assert events[-1]["data"]["status"] == "completed"
+
+
+def test_resume_modify_把决策写进interrupt_payload(client, auth_header, team_setup):
+    """modify → 决策落库(重选 worker + 换聚合 prompt)。"""
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/resume",
+            json={
+                "action": "modify",
+                "payload": {
+                    "workers": [team_setup["member_b"].id],
+                    "aggregator_prompt": "custom prompt",
+                },
+            },
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp.status_code == 200, resp.text
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        decision = run.interrupt_payload["decision"]
+        assert decision["action"] == "modify"
+        assert decision["workers"] == [team_setup["member_b"].id]
+        assert decision["aggregator_prompt"] == "custom prompt"
+    finally:
+        db.close()
+
+
+def test_resume_reject_取消run(client, auth_header, team_setup):
+    """reject → run 直接 cancelled,不再续跑。"""
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/resume",
+            json={"action": "reject"},
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["status"] == "cancelled"
+
+
+def test_resume_非等待状态报409(client, auth_header, team_setup):
+    """对 running 状态的 run 调 resume → 409。"""
+    resp = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=auth_header,
+    )
+    run_id = resp.json()["data"]["id"]
+    resp = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/resume",
+        json={"action": "approve"},
+        headers=auth_header,
+    )
+    assert resp.status_code == 409, resp.text
+
+
+def test_resume_retry_worker_未实现_fail_closed(client, auth_header, team_setup):
+    """retry_worker 明确报错(fail closed),不假装重试。"""
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/resume",
+            json={"action": "retry_worker"},
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp.status_code == 400, resp.text
+    assert "retry_worker" in resp.json()["detail"]
+
+
+def test_跨团队run返回404(client, auth_header, team_setup):
+    """别的团队的 run → 404(不泄露存在性)。"""
+    resp = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=auth_header,
+    )
+    run_id = resp.json()["data"]["id"]
+    resp = client.get(
+        f"/api/v1/agent-teams/{team_setup['team'].id + 99999}/runs/{run_id}",
+        headers=auth_header,
+    )
+    assert resp.status_code == 404, resp.text
+
+
+def test_checkpoints_列出run的checkpoint(client, auth_header, team_setup):
+    """跑完之后 checkpoints 端点能列出 checkpoint(时间旅行的数据源)。"""
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        resp = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/checkpoints",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["code"] == 200
+    items = body["data"]
+    assert len(items) >= 1
+    assert items[0]["checkpoint_id"]

@@ -58,7 +58,7 @@ def reset_startup_flag():
 
 @pytest.fixture
 def all_probes_ok():
-    """默认 5 个 probe 全 ok 的 mock,作为 happy path 基础。
+    """默认 6 个 probe 全 ok 的 mock,作为 happy path 基础。
 
     每个测试可以再覆盖个别 probe 让其失败,验证 readiness 503 路径。
     """
@@ -77,6 +77,7 @@ def all_probes_ok():
         patch.object(lumen_main, "_probe_storage", side_effect=_ok),
         patch.object(lumen_main, "_probe_ollama", side_effect=_ok),
         patch.object(lumen_main, "_probe_elasticsearch", side_effect=_es_disabled),
+        patch.object(lumen_main, "_probe_postgres", side_effect=_ok),
     ]
     for p in patches:
         p.start()
@@ -150,7 +151,7 @@ def test_ready_returns_503_when_startup_incomplete(client, reset_startup_flag):
 def test_ready_returns_200_when_all_5_probes_ok(
     client, reset_startup_flag, all_probes_ok
 ):
-    """happy path:5 probe 全 ok → 200 + status=ready + 5 个 check 全 ok。"""
+    """happy path:6 probe 全 ok → 200 + status=ready + 6 个 check 全 ok。"""
     import lumen_main
     lumen_main._startup_complete = True
 
@@ -158,11 +159,11 @@ def test_ready_returns_200_when_all_5_probes_ok(
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ready"
-    # Phase 1 1.4:5 个 check 必须都返回 ok
+    # Phase 1 1.4:5 个 check 必须都返回 ok;M39 T1.17 加了 postgres
     assert set(body["checks"].keys()) == {
-        "mysql", "redis", "storage", "ollama", "elasticsearch",
+        "mysql", "redis", "storage", "ollama", "elasticsearch", "postgres",
     }
-    for k in ("mysql", "redis", "storage", "ollama", "elasticsearch"):
+    for k in ("mysql", "redis", "storage", "ollama", "elasticsearch", "postgres"):
         assert body["checks"][k]["ok"] is True
     # ES 默认关闭 → skipped=True
     assert body["checks"]["elasticsearch"].get("skipped") is True
@@ -513,6 +514,70 @@ async def test_probe_elasticsearch_returns_error_on_connect_fail():
         result = await _probe_elasticsearch()
         assert result["ok"] is False
         assert "ES down" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_probe_postgres_skipped_when_checkpoint_disabled():
+    """LANGGRAPH_CHECKPOINT_ENABLED=False → skipped=True,ok=True,不连 PG。
+
+    没开 checkpointer 的部署形态不能被 readiness 判死 —— 那个环境根本
+    不用 PG 存 checkpoint。
+    """
+    from lumen_main import _probe_postgres
+    from lumen_core.config import settings
+
+    with patch.object(settings, "LANGGRAPH_CHECKPOINT_ENABLED", False):
+        result = await _probe_postgres()
+        assert result["ok"] is True
+        assert result["skipped"] is True
+
+
+@pytest.mark.asyncio
+async def test_probe_postgres_returns_ok_when_healthy():
+    """checkpointer 开着 + PG 通 → ok=True。"""
+    from lumen_main import _probe_postgres
+    from lumen_core.config import settings
+
+    with patch.object(settings, "LANGGRAPH_CHECKPOINT_ENABLED", True), \
+         patch(
+             "lumen_core.checkpointer.CheckpointerService.health",
+             return_value=True,
+         ):
+        result = await _probe_postgres()
+        assert result["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_probe_postgres_returns_error_when_unhealthy():
+    """PG round-trip 失败 → ok=False + error(阻断流量)。"""
+    from lumen_main import _probe_postgres
+    from lumen_core.config import settings
+
+    with patch.object(settings, "LANGGRAPH_CHECKPOINT_ENABLED", True), \
+         patch(
+             "lumen_core.checkpointer.CheckpointerService.health",
+             side_effect=RuntimeError("PG down"),
+         ):
+        result = await _probe_postgres()
+        assert result["ok"] is False
+        assert "PG down" in result["error"]
+
+
+def test_ready_503_when_postgres_fails(client, reset_startup_flag, all_probes_ok):
+    """postgres probe 失败 → 整体 503,MySQL 仍 ok。"""
+    import lumen_main
+    lumen_main._startup_complete = True
+
+    async def _pg_fail(*args, **kwargs):
+        return {"ok": False, "error": "PG down"}
+
+    with patch.object(lumen_main, "_probe_postgres", side_effect=_pg_fail):
+        r = client.get("/ready")
+        assert r.status_code == 503
+        body = r.json()
+        assert body["status"] == "degraded"
+        assert body["checks"]["postgres"]["ok"] is False
+        assert body["checks"]["mysql"]["ok"] is True
 
 
 # ===== 并行执行:验证 asyncio.gather 不串扰 =====
