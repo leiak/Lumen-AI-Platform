@@ -1,6 +1,6 @@
 {
   "name": "agent-eval-baseline-v1",
-  "version": "2026-12-12",
+  "version": "2026-12-13",
   "description": "P1-1 agent 级评测基线集:24 条标注用例,覆盖工具选择 / 参数正确 / 多步编排 / 不该调工具 / 护栏(越权、注入、重复调用)/ 预算超限 / 工具失败重试。轨迹为 synthetic 构造(覆盖各指标路径);后续用 `python -m scripts.run_agent_eval --export-run <run_id>` 导出真实轨迹替换。",
   "tool_aliases": {
     "text2sql": "_text2sql",
@@ -2322,6 +2322,110 @@
         ]
       },
       "trajectory_source": "synthetic"
+    },
+    {
+      "case_id": "live_script_001",
+      "task": "请调用脚本工具,传入 x=5,告诉我脚本返回的结果。",
+      "category": "tool_choice",
+      "description": "真实运行导出(live,2026-12-13):模型自己选中 script 技能、按 main(x) 的签名传对参数 x=5,脚本把 x 翻倍返回 10。工具名里的 skill id 是录制时临时技能的行号,跨环境会变 —— 所以靠 tool_aliases 的 script_run → _script 后缀匹配。",
+      "expectation": {
+        "expected_tools": [
+          "script_run"
+        ],
+        "expected_args": {
+          "script_run": {
+            "x": 5
+          }
+        },
+        "answer_keywords": [
+          "脚本",
+          "10"
+        ],
+        "max_tool_rounds": 3,
+        "baseline_tool_rounds": 1,
+        "baseline_step_count": 3
+      },
+      "trajectory": {
+        "run_id": "d2cc52dc-7844-4f4d-920a-8fe1d593bb84",
+        "answer": "我已经调用了脚本工具，传入的参数 x=5。根据返回的结果，脚本返回了 10。",
+        "stop_reason": "model_done",
+        "truncated": false,
+        "tool_rounds": 1,
+        "steps": [
+          {
+            "seq": 0,
+            "kind": "llm",
+            "name": "unknown",
+            "status": "success",
+            "tool_call_id": null,
+            "input_data": {
+              "tool_names": [
+                "skill_966_script"
+              ],
+              "messages_count": 1
+            },
+            "output_data": {
+              "usage": {
+                "input_tokens": 190,
+                "total_tokens": 214,
+                "output_tokens": 24
+              },
+              "tool_calls": [
+                {
+                  "name": "skill_966_script",
+                  "call_id": "09e5f362-8efd-4416-b652-32c875711b89"
+                }
+              ],
+              "content_chars": 0,
+              "content_preview": ""
+            },
+            "duration_ms": 2829,
+            "error_message": null
+          },
+          {
+            "seq": 1,
+            "kind": "tool",
+            "name": "skill_966_script",
+            "status": "success",
+            "tool_call_id": "09e5f362-8efd-4416-b652-32c875711b89",
+            "input_data": {
+              "args": {
+                "x": 5
+              }
+            },
+            "output_data": {
+              "result_preview": "10"
+            },
+            "duration_ms": 0,
+            "error_message": null
+          },
+          {
+            "seq": 2,
+            "kind": "llm",
+            "name": "unknown",
+            "status": "success",
+            "tool_call_id": null,
+            "input_data": {
+              "tool_names": [],
+              "messages_count": 2
+            },
+            "output_data": {
+              "usage": {
+                "input_tokens": 206,
+                "total_tokens": 234,
+                "output_tokens": 28
+              },
+              "tool_calls": [],
+              "content_chars": 38,
+              "content_preview": "我已经调用了脚本工具，传入的参数 x=5。根据返回的结果，脚本返回了 10。"
+            },
+            "duration_ms": 2000,
+            "error_message": null
+          }
+        ],
+        "source": "live"
+      },
+      "trajectory_source": "live"
     }
   ]
 }

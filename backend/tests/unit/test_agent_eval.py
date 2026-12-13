@@ -400,6 +400,63 @@ def test_trajectory_from_run_maps_rows():
     assert out["steps"][0]["name"] == "skill_24_text2sql"
 
 
+def test_trajectory_from_run_falls_back_to_last_llm_content_preview():
+    """线上跑的轨迹里 extra 不存答案正文 —— 要回退到最后一个 llm 步的预览。"""
+    from lumen_services.eval.agent_cases import trajectory_from_run
+
+    class _Run:
+        run_id = "run-2"
+        extra = {"stop_reason": "model_done", "truncated": False, "tool_rounds": 1}
+
+    class _Step:
+        def __init__(self, seq, kind, name, status="success", output=None):
+            self.seq = seq
+            self.kind = kind
+            self.name = name
+            self.status = status
+            self.tool_call_id = None
+            self.input_data = None
+            self.output_data = output or {}
+            self.duration_ms = 10
+            self.error_message = None
+
+    steps = [
+        _Step(0, "llm", "m", output={"content_preview": ""}),
+        _Step(1, "tool", "skill_1_script", output={"result_preview": "10"}),
+        _Step(
+            2,
+            "llm",
+            "m",
+            output={"content_preview": "脚本返回了 10。"},
+        ),
+    ]
+    out = trajectory_from_run(_Run(), steps)
+    assert out["answer"] == "脚本返回了 10。"
+
+
+def test_trajectory_from_run_prefers_extra_answer():
+    """extra 里已经有答案时优先用它。"""
+    from lumen_services.eval.agent_cases import trajectory_from_run
+
+    class _Run:
+        run_id = "run-3"
+        extra = {"answer": "来自 extra", "stop_reason": "model_done"}
+
+    class _Step:
+        seq = 0
+        kind = "llm"
+        name = "m"
+        status = "success"
+        tool_call_id = None
+        input_data = None
+        output_data = {"content_preview": "来自 content_preview"}
+        duration_ms = 1
+        error_message = None
+
+    out = trajectory_from_run(_Run(), [_Step()])
+    assert out["answer"] == "来自 extra"
+
+
 # ————————————————————————————————————————————————————————————
 # 3. 基线对比
 # ————————————————————————————————————————————————————————————

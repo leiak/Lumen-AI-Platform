@@ -197,6 +197,31 @@ def save_dataset(path: str, dataset: AgentEvalDataset) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _extract_answer(extra: Dict[str, Any], steps: Sequence[Dict[str, Any]]) -> str:
+    """取出这次回合的最终答案。
+
+    ``agent_runs.extra`` 里**不存**答案正文(P0-2 只写了 stop_reason /
+    truncated / tool_rounds 这类元信息,正文留在会话消息里)。所以线上轨迹
+    的答案要回退到"最后一个成功的 llm 步"的 ``content_preview`` ——
+    那段就是模型最后一轮输出的正文(截断到 200 字)。
+    """
+    answer = str(extra.get("answer") or "").strip()
+    if answer:
+        return answer
+    for step in reversed(list(steps)):
+        if str(step.get("kind") or "") != "llm":
+            continue
+        if str(step.get("status") or "") != "success":
+            continue
+        output_data = step.get("output_data") or {}
+        if not isinstance(output_data, dict):
+            continue
+        preview = str(output_data.get("content_preview") or "").strip()
+        if preview:
+            return preview
+    return ""
+
+
 def trajectory_from_run(
     run_row: Any,
     step_rows: Sequence[Any],
@@ -239,7 +264,7 @@ def trajectory_from_run(
 
     return {
         "run_id": getattr(run_row, "run_id", None),
-        "answer": str(extra.get("answer") or ""),
+        "answer": _extract_answer(extra, steps),
         "stop_reason": extra.get("stop_reason"),
         "truncated": bool(extra.get("truncated", False)),
         "tool_rounds": extra.get("tool_rounds"),

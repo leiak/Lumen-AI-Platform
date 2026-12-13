@@ -6,7 +6,7 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| `v1_baseline.json` | 评测数据集:24 条标注用例 + 各自的录制轨迹 |
+| `v1_baseline.json` | 评测数据集:25 条标注用例(24 条 synthetic + 1 条 live)+ 各自的录制轨迹 |
 | `v1_baseline.baseline.json` | 基线快照(上一次跑出来的指标),CI 对比用 |
 
 两个文件都进 Git —— 标注改动可 review、可回滚,CI checkout 下来就能跑。
@@ -31,7 +31,7 @@ python -m scripts.run_agent_eval --dataset eval_datasets/agent/v1_baseline.json 
 ```jsonc
 {
   "name": "agent-eval-baseline-v1",
-  "version": "2026-12-12",
+  "version": "2026-12-13",
   "tool_aliases": { "text2sql": "_text2sql" },   // 语义别名 → 运行时工具名后缀
   "cases": [
     {
@@ -80,6 +80,10 @@ python -m scripts.run_agent_eval --dataset eval_datasets/agent/v1_baseline.json 
 | `synthetic` | 手工构造,用来覆盖各条指标路径(选错工具、参数写错、越权、注入、超预算…) |
 | `live` | 从真实运行导出 —— 见下 |
 
+> live 轨迹里的工具名带运行时 skill id(`skill_966_script`),换个环境就变了
+> —— 所以 live 用例也必须走 `tool_aliases` 的语义别名匹配,不能写死 id。
+> 现有的 `live_script_001` 就是靠 `script_run → _script` 后缀匹配上的。
+
 ## 导出真实轨迹
 
 P0-2 之后每次 agent 回合都会落 `agent_runs` + `agent_steps`。导出某次运行:
@@ -97,6 +101,11 @@ python -m scripts.run_agent_eval --export-run <run_id>
 
 > `live` 轨迹的 `steps` 直接沿用 `agent_steps` 的列(`input_data` / `output_data`
 > 原样带过来),所以线上跑出来的轨迹和手写样例能用同一套指标函数打分。
+>
+> `answer` 字段:线上 `agent_runs.extra` **不存**答案正文(P0-2 只写了
+> stop_reason / truncated / tool_rounds),所以导出时会回退到"最后一个成功的
+> llm 步"的 `output_data.content_preview`(模型最后一轮的正文,截到 200 字)。
+> 想让关键词标注更稳,就别把关键词标在 200 字之后。
 
 ## 指标口径
 
