@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from sqlalchemy import text
 
@@ -45,9 +45,15 @@ DEFAULT_BATCH_SIZE = 1000
 # 超过 30 天先归档(archived_at),90 天后硬删。日志类表(llm_call_logs /
 # embedding_call_logs)继续用默认的 90 / 180 天 —— 那两张表存的是完整
 # prompt / response,合规上要留更久;agent_steps 只存摘要,不需要那么久。
+#
+# P2-6(2026-12-14):``agent_team_runs``(团队 run)跟单 agent 的
+# ``agent_runs`` 用同一套窗口(30 / 90)—— 两者都是"一次运行的元数据",
+# 合规要求一致。区别只在团队 run 被别的表反向 FK 指着,硬删前得先解引用
+# (见 ``_FK_UNLINK_PLAN``)。
 _TABLE_WINDOWS: Dict[str, tuple] = {
     "agent_runs": (30, 90),
     "agent_steps": (30, 90),
+    "agent_team_runs": (30, 90),
 }
 
 # 参与清扫的表 + 结果 dict 里的 key 后缀
@@ -56,7 +62,26 @@ _SWEEP_TABLES = [
     ("embedding_call_logs", "emb"),
     ("agent_runs", "agent_runs"),
     ("agent_steps", "agent_steps"),
+    ("agent_team_runs", "agent_team_runs"),
 ]
+
+# 硬删前必须先"解引用"的外键 —— 被别的表以 DB-level FK 反向指向的表,
+# 直接 DELETE 会撞 MySQL 1451 (Cannot delete or update a parent row:
+# a foreign key constraint fails)。
+#
+# ``agent_team_runs`` 正是这种表:
+#   conversations.last_run_id → agent_team_runs.id   (conversations_ibfk_3)
+#   messages.run_id          → agent_team_runs.id   (messages_ibfk_2)
+#
+# 语义选择:**置 NULL,而不是连带删子行**。消息与会话本身是用户可见的
+# 对话内容,必须留下;丢的只是"这条消息属于哪一次 run"这层引用。
+# 两列都是 nullable,置 NULL 合法(``lumen_models/chat.py``)。
+_FK_UNLINK_PLAN: Dict[str, List[tuple]] = {
+    "agent_team_runs": [
+        ("messages", "run_id"),
+        ("conversations", "last_run_id"),
+    ],
+}
 
 
 def _window_for(
@@ -94,6 +119,29 @@ def _soft_delete_batch(
     return len(ids)
 
 
+def _unlink_child_fks(conn, table: str, placeholders: str) -> None:
+    """硬删前把指向这批行的子表外键列置 NULL。
+
+    没有这一步,删 ``agent_team_runs`` 会撞 MySQL 1451 —— 它的行被
+    ``conversations.last_run_id`` / ``messages.run_id`` 反向指着。
+
+    ``placeholders`` 是一串逗号分隔的数字字面量(来自刚跑过的 SELECT),
+    不是用户输入,拼进 SQL 没有注入风险。
+    """
+    plan = _FK_UNLINK_PLAN.get(table)
+    if not plan:
+        return
+    for child_table, child_col in plan:
+        conn.execute(text(
+            f"UPDATE {child_table} SET {child_col} = NULL "
+            f"WHERE {child_col} IN ({placeholders})"
+        ))
+        logger.debug(
+            "retention: unlinked %s.%s -> %s (batch of %s ids)",
+            child_table, child_col, table, placeholders.count(",") + 1,
+        )
+
+
 def _hard_delete_batch(
     conn, table: str, cutoff: datetime, batch_size: int
 ) -> int:
@@ -108,6 +156,8 @@ def _hard_delete_batch(
         return 0
     ids = [r[0] for r in rows]
     placeholders = ", ".join([str(int(i)) for i in ids])
+    # 先解引用子表的外键,再删 —— 顺序反了会撞 1451。
+    _unlink_child_fks(conn, table, placeholders)
     conn.execute(text(
         f"DELETE FROM {table} WHERE id IN ({placeholders})"
     ))
@@ -147,7 +197,8 @@ def archive_old_logs(
     batch_size: int = DEFAULT_BATCH_SIZE,
 ) -> Dict[str, int]:
     """Run the retention sweep across ``llm_call_logs``,
-    ``embedding_call_logs``, ``agent_runs`` and ``agent_steps``.
+    ``embedding_call_logs``, ``agent_runs``, ``agent_steps`` and
+    ``agent_team_runs``.
 
     Returns counts in a dict::
 
@@ -160,11 +211,13 @@ def archive_old_logs(
           "hard_deleted_agent_runs": N,
           "soft_deleted_agent_steps": N,
           "hard_deleted_agent_steps": N,
+          "soft_deleted_agent_team_runs": N,
+          "hard_deleted_agent_team_runs": N,
         }
 
     ``days_soft`` / ``days_hard`` 是**日志类表**的默认窗口;
-    ``agent_runs`` / ``agent_steps`` 用自己的窗口(30 / 90 天,
-    见 ``_TABLE_WINDOWS``)。
+    ``agent_runs`` / ``agent_steps`` / ``agent_team_runs`` 用自己的窗口
+    (30 / 90 天,见 ``_TABLE_WINDOWS``)。
 
     Failures on one table do NOT abort the other; we log and continue.
     """
@@ -222,15 +275,13 @@ def dry_run_count(
     now = datetime.utcnow()
 
     result = {
-        "would_soft_delete_llm": 0,
-        "would_hard_delete_llm": 0,
-        "would_soft_delete_emb": 0,
-        "would_hard_delete_emb": 0,
-        "would_soft_delete_agent_runs": 0,
-        "would_hard_delete_agent_runs": 0,
-        "would_soft_delete_agent_steps": 0,
-        "would_hard_delete_agent_steps": 0,
+        f"would_soft_delete_{suffix}": 0
+        for _table, suffix in _SWEEP_TABLES
     }
+    result.update({
+        f"would_hard_delete_{suffix}": 0
+        for _table, suffix in _SWEEP_TABLES
+    })
     for table, suffix in _SWEEP_TABLES:
         soft_days, hard_days = _window_for(table, days_soft, days_hard)
         table_soft_cutoff = now - timedelta(days=soft_days)

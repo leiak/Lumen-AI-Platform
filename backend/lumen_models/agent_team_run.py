@@ -64,11 +64,19 @@ class AgentRun(BaseModel):
     latency_ms = Column(Integer, nullable=False, default=0)
     error_message = Column(Text, nullable=True)
 
+    # P2-6 retention 软删标记 —— 与单 agent 的 ``agent_runs.archived_at``
+    # 同款:超过保留期(30 天)先归档,90 天后硬删。retention cron 的扫描是
+    # ``WHERE created_at < :cutoff AND archived_at IS NULL``。
+    archived_at = Column(DateTime, nullable=True)
+
     __table_args__ = (
         # 按 (tenant_id, thread_id) 高频查同一线程的所有 run(resume 场景)
         Index("idx_run_thread", "tenant_id", "thread_id"),
         # 按团队 + 状态 + 时间查 run 列表(dashboard / 监控)
         Index("idx_run_team_status", "team_id", "status", "created_at"),
+        # P2-6 retention 软删扫描:WHERE created_at < ? AND archived_at IS NULL。
+        # 列序"等值列在前、范围列在后" —— archived_at 是等值条件。
+        Index("idx_atr_archived", "archived_at", "created_at"),
     )
 
     def __repr__(self) -> str:

@@ -1,4 +1,4 @@
-"""M27 retention scheduler — registers two APScheduler cron jobs.
+"""M27 retention scheduler — registers the APScheduler cron jobs.
 
 Mirrors the singleton pattern from ``workflow_scheduler.py``. We reuse
 the same global ``AsyncIOScheduler`` instance that the workflow
@@ -16,6 +16,9 @@ across deployments cause thundering herds).
   ``DEFAULT_DAYS_HARD`` (180 days)
 - ``retention_soft``: 02:27 every day — soft-delete rows older than
   ``DEFAULT_DAYS_SOFT`` (90 days)
+- ``retention_checkpoints``: 02:37 every day — P2-6:回收 PG 里无主的
+  LangGraph checkpoint(排在那两个之后,好让当晚硬删掉的 run 留下的
+  checkpoint 当晚就被回收)
 
 The hard sweep runs FIRST so a row at age=181 gets deleted rather than
 first soft-flagged then deleted on the next pass (two writes per row
@@ -31,6 +34,7 @@ from typing import Optional
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from lumen_services.checkpoint_retention import sweep_orphan_checkpoints
 from lumen_services.retention import (
     DEFAULT_DAYS_HARD,
     DEFAULT_DAYS_SOFT,
@@ -44,6 +48,7 @@ logger = logging.getLogger(__name__)
 # Job ids — used by callers to inspect / pause / replace.
 JOB_ID_RETENTION_HARD = "retention_hard"
 JOB_ID_RETENTION_SOFT = "retention_soft"
+JOB_ID_RETENTION_CHECKPOINTS = "retention_checkpoints"
 
 
 def _run_retention_hard_only():
@@ -78,10 +83,24 @@ def _run_retention_soft_only():
         logger.exception("retention_soft cron failed")
 
 
+def _run_retention_checkpoints_only():
+    """Wrapper that sweeps orphan LangGraph checkpoints in PG — 02:37 daily.
+
+    P2-6:MySQL 侧的 run 被硬删之后,PG 里的 checkpoint 不会跟着消失。
+    这趟清扫按"白名单取补集"回收无主的 thread(判据见
+    ``lumen_services/checkpoint_retention.py``)。
+    """
+    try:
+        result = sweep_orphan_checkpoints()
+        logger.info("retention_checkpoints cron: %s", result)
+    except Exception:
+        logger.exception("retention_checkpoints cron failed")
+
+
 def register_retention_jobs(
     scheduler: Optional[AsyncIOScheduler] = None,
 ) -> None:
-    """Register the two retention cron jobs on the shared scheduler.
+    """Register the retention cron jobs on the shared scheduler.
 
     Idempotent: ``replace_existing=True`` so a uvicorn restart
     re-registers cleanly.
@@ -105,4 +124,14 @@ def register_retention_jobs(
         max_instances=1,
         coalesce=True,
     )
-    logger.info("M27 retention jobs registered (hard 02:17, soft 02:27)")
+    scheduler.add_job(
+        _run_retention_checkpoints_only,
+        CronTrigger(hour=2, minute=37),
+        id=JOB_ID_RETENTION_CHECKPOINTS,
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    logger.info(
+        "M27 retention jobs registered (hard 02:17, soft 02:27, checkpoints 02:37)"
+    )

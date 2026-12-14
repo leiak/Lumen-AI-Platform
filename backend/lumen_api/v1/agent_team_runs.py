@@ -118,14 +118,20 @@ async def list_runs(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     status: Optional[str] = Query(None),
+    include_archived: bool = Query(False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """列团队下的 run(倒序)。"""
+    """列团队下的 run(倒序)。
+
+    P2-6:默认不返回 retention 已归档的 run(``archived_at`` 非空,超过
+    30 天保留窗口)。``include_archived=true`` 可以一并捞出来。
+    """
     _verify_team(team_id, current_user, db)
     runner = TeamRunner(db, current_user.tenant_id, current_user.id)
     rows, total = runner.list_runs(
-        team_id, page=page, page_size=page_size, status=status
+        team_id, page=page, page_size=page_size, status=status,
+        include_archived=include_archived,
     )
     return PaginatedResponse(
         data=[_to_response(r) for r in rows],

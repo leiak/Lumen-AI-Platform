@@ -3340,3 +3340,51 @@ def ensure_messages_run_id() -> None:
         logger.exception(
             "ensure_messages_run_id failed; will retry on next startup"
         )
+
+
+def ensure_agent_team_runs_archived_at() -> None:
+    """P2-6: add ``archived_at DATETIME NULL`` to ``agent_team_runs``.
+
+    D2 决策(2026-12-12)定了"agent run/step 保留完整 30 天 + 超期归档",
+    P0-2 落地时给 ``agent_runs`` / ``agent_steps`` 加了 ``archived_at``,
+    但 P2-5 新增的团队 run 表(``agent_team_runs``)漏了 —— retention
+    的软删逻辑依赖这一列,没有它这张表既不会被归档也不会被硬删,只增不减。
+
+    加索引 ``idx_atr_archived (archived_at, created_at)``:retention cron
+    的软删扫描是 ``WHERE created_at < :cutoff AND archived_at IS NULL``,
+    没有索引就是全表 scan(跟 ``ensure_soft_delete_columns`` 给
+    llm_call_logs 加 ``idx_lcl_archived`` 同一个理由)。列序按
+    "等值列在前、范围列在后" 排 —— archived_at 是等值条件
+    (``IS NULL``),created_at 才是范围条件。
+
+    Idempotent:_column_exists + _index_exists 守门,每次 uvicorn boot 重跑
+    是 no-op。回归测试见 ``tests/unit/test_database_migrations.py``。
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    try:
+        with engine.begin() as conn:
+            if not _table_exists("agent_team_runs"):
+                # 表都不存在时不能 ALTER —— 留给 ensure_agent_team_runs_table
+                # 建表(它的 create_all 会带上 ORM 声明的 archived_at 列)。
+                logger.info(
+                    "ensure_agent_team_runs_archived_at skipped: table missing"
+                )
+                return
+            if not _column_exists("agent_team_runs", "archived_at"):
+                conn.execute(text(
+                    "ALTER TABLE agent_team_runs "
+                    "ADD COLUMN archived_at DATETIME NULL "
+                    "COMMENT 'P2-6: retention soft-delete marker; "
+                    "NULL = active, set when run is archived past retention window'"
+                ))
+            if not _index_exists("agent_team_runs", "idx_atr_archived"):
+                conn.execute(text(
+                    "CREATE INDEX idx_atr_archived "
+                    "ON agent_team_runs (archived_at, created_at)"
+                ))
+    except Exception:
+        logger.exception(
+            "ensure_agent_team_runs_archived_at failed; "
+            "will retry on next startup"
+        )

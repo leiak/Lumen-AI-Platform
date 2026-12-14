@@ -254,12 +254,21 @@ class TeamRunner:
         page: int = 1,
         page_size: int = 20,
         status: Optional[str] = None,
+        include_archived: bool = False,
     ) -> Tuple[List[AgentRun], int]:
-        """列团队下的 run(倒序),给 run 列表页用。"""
+        """列团队下的 run(倒序),给 run 列表页用。
+
+        P2-6:默认过滤掉 retention 已归档的 run(``archived_at`` 非空)。
+        归档 = 超过 30 天保留窗口,还在 90 天硬删窗口内 —— 数据没丢,
+        只是不该再出现在日常列表里。``include_archived=True`` 可以把
+        归档数据一起捞出来(审计 / 历史回看用)。
+        """
         query = self.db.query(AgentRun).filter(
             AgentRun.team_id == team_id,
             AgentRun.tenant_id == self.tenant_id,
         )
+        if not include_archived:
+            query = query.filter(AgentRun.archived_at.is_(None))
         if status:
             query = query.filter(AgentRun.status == status)
         total = query.count()

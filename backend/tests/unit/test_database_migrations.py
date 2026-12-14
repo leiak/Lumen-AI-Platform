@@ -749,3 +749,69 @@ def test_ensure_skill_dependencies_table_is_idempotent():
     assert "uq_skill_dependency_edge" in _indexes("skill_dependencies"), (
         "唯一索引 uq_skill_dependency_edge 缺失 —— 同一对依赖会写出多条边"
     )
+
+
+def test_ensure_agent_team_runs_archived_at_is_idempotent():
+    """P2-6: 团队 run 表的 retention 软删列迁移必须幂等。
+
+    D2 决策(2026-12-12)定了"agent run 保留完整 30 天 + 超期归档",
+    P0-2 落地时给 ``agent_runs`` / ``agent_steps`` 加了 ``archived_at``,
+    但 P2-5 新增的 ``agent_team_runs`` 漏了 —— retention 的软删逻辑
+    依赖这一列,没有它这张表既不会被归档也不会被硬删,只增不减。
+
+    跑两遍不抛(1060 Duplicate column / 1061 Duplicate key 那一类),
+    并且列 + 索引都真的建出来了:
+
+    - ``archived_at`` —— NULL = 活跃,retention 打到保留期就置 NOW();
+    - ``idx_atr_archived (archived_at, created_at)`` —— retention 的软删
+      扫描是 ``WHERE created_at < ? AND archived_at IS NULL``,没索引就是
+      全表 scan。列序按"等值列在前、范围列在后"排。
+    """
+    from lumen_core.database import (
+        ensure_agent_team_runs_archived_at,
+        engine,
+    )
+    from sqlalchemy import text as sa_text
+
+    ensure_agent_team_runs_archived_at()
+    # 第二遍必须成功 —— 每次 uvicorn boot 都会重跑这个迁移。
+    ensure_agent_team_runs_archived_at()
+    ensure_agent_team_runs_archived_at()
+
+    def _columns(table: str) -> set:
+        with engine.connect() as conn:
+            return {
+                r[0]
+                for r in conn.execute(
+                    sa_text(
+                        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = :t"
+                    ),
+                    {"t": table},
+                ).fetchall()
+            }
+
+    def _index_columns(table: str, index: str) -> list:
+        with engine.connect() as conn:
+            return [
+                r[0]
+                for r in conn.execute(
+                    sa_text(
+                        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.STATISTICS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = :t AND INDEX_NAME = :i "
+                        "ORDER BY SEQ_IN_INDEX"
+                    ),
+                    {"t": table, "i": index},
+                ).fetchall()
+            ]
+
+    cols = _columns("agent_team_runs")
+    assert cols, "agent_team_runs 表不存在(先跑 ensure_agent_team_runs_table)"
+    assert "archived_at" in cols, "archived_at 列没建出来"
+
+    idx_cols = _index_columns("agent_team_runs", "idx_atr_archived")
+    assert idx_cols == ["archived_at", "created_at"], (
+        f"索引 idx_atr_archived 列序不对: {idx_cols}"
+    )

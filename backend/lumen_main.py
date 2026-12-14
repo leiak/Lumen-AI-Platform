@@ -587,6 +587,7 @@ def _run_ensure_migrations() -> None:
         ensure_document_chunks_multimodal_columns,
         ensure_knowledge_bases_multimodal_columns,
         ensure_agent_team_runs_table,
+        ensure_agent_team_runs_archived_at,
         ensure_conversations_last_run_id,
         ensure_messages_run_id,
         ensure_conversations_deleted_at,
@@ -691,6 +692,11 @@ def _run_ensure_migrations() -> None:
     ensure_agent_team_runs_table()
     ensure_conversations_last_run_id()
     ensure_messages_run_id()
+    # P2-6:团队 run 表的 retention 软删标记 —— 跟单 agent 的
+    # agent_runs.archived_at 同款。必须在软删扫描开始前就有这列,
+    # 否则 retention 的 "WHERE created_at < ? AND archived_at IS NULL"
+    # 会直接报 Unknown column。
+    ensure_agent_team_runs_archived_at()
     ensure_conversations_deleted_at()
     ensure_conversations_team_id()
     ensure_conversations_user_id_nullable()
