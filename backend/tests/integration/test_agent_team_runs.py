@@ -153,21 +153,41 @@ def team_setup():
         }
     finally:
         try:
-            _cleanup(team.id, ma, mb)
-            if manager and worker_a and worker_b:
-                for a in (manager, worker_a, worker_b):
-                    db.delete(a)
-            db.commit()
-        except Exception:
-            db.rollback()
+            _cleanup(team.id, [manager.id, worker_a.id, worker_b.id])
         finally:
             db.close()
 
 
-def _cleanup(team_id, ma, mb) -> None:
-    """删掉测试产生的 run / conversation / member / team。"""
+def _cleanup(team_id: int, agent_ids: Optional[List[int]] = None) -> None:
+    """删掉测试产生的 run / conversation / member / team / agent。
+
+    **删除顺序是被 FK 逼出来的,不能改**(:mod:`lumen_models.chat` +
+    :mod:`lumen_models.agent_team_run` 之间有一个环):
+
+    1. ``messages`` —— 两种 FK 都指外面(``run_id`` → agent_team_runs,
+       ``conversation_id`` → conversations),先删干净;
+    2. ``conversations.last_run_id`` **置 NULL** —— 这一列反指
+       ``agent_team_runs.id``,不置 NULL 的话下一步删 run 会撞 MySQL 1451
+       (Cannot delete or update a parent row);
+    3. ``agent_team_runs``;
+    4. ``conversations``;
+    5. ``agent_team_routes`` / ``agent_team_members`` —— 都指
+       ``agents.id`` 和 ``agent_teams.id``,必须在删 agent 前清掉;
+    6. ``agent_teams``;
+    7. ``agents`` —— manager / worker。
+
+    异常**不再吞**:清理失败意味着这轮测试把垃圾写进了 dev DB,必须让
+    测试红掉(而不是静默地把垃圾留在库里越堆越多)。
+
+    PG 侧的 LangGraph checkpoint 按 ``thread_id`` 存,MySQL 删干净了它
+    还在 —— 一并用 ``delete_thread`` 清掉。
+    """
     from lumen_core.database import SessionLocal
-    from lumen_models.agent_team import AgentTeam, AgentTeamMember
+    from lumen_models.agent_team import (
+        AgentTeam,
+        AgentTeamMember,
+        AgentTeamRoute,
+    )
     from lumen_models.agent_team_run import AgentRun
     from lumen_models.chat import Conversation, Message
 
@@ -176,31 +196,98 @@ def _cleanup(team_id, ma, mb) -> None:
         runs = db.query(AgentRun).filter(AgentRun.team_id == team_id).all()
         run_ids = [r.id for r in runs]
         conv_ids = {r.conversation_id for r in runs}
+        thread_ids = [r.thread_id for r in runs if r.thread_id]
+
+        # 1. messages
         if run_ids:
             db.query(Message).filter(Message.run_id.in_(run_ids)).delete(
-                synchronize_session=False
-            )
-            db.query(AgentRun).filter(AgentRun.id.in_(run_ids)).delete(
                 synchronize_session=False
             )
         if conv_ids:
             db.query(Message).filter(
                 Message.conversation_id.in_(conv_ids)
             ).delete(synchronize_session=False)
+
+        # 2. conversations.last_run_id 反指 agent_team_runs —— 必须先解引用
+        if conv_ids:
+            db.query(Conversation).filter(
+                Conversation.id.in_(conv_ids)
+            ).update(
+                {Conversation.last_run_id: None}, synchronize_session=False
+            )
+
+        # 3. runs
+        if run_ids:
+            db.query(AgentRun).filter(AgentRun.id.in_(run_ids)).delete(
+                synchronize_session=False
+            )
+
+        # 4. conversations
+        if conv_ids:
             db.query(Conversation).filter(
                 Conversation.id.in_(conv_ids)
             ).delete(synchronize_session=False)
+
+        # 5. team 的附属表(agent_id / team_id 双向指向 agent 与 team)
+        db.query(AgentTeamRoute).filter(
+            AgentTeamRoute.team_id == team_id
+        ).delete(synchronize_session=False)
         db.query(AgentTeamMember).filter(
             AgentTeamMember.team_id == team_id
         ).delete(synchronize_session=False)
+
+        # 6. team
         db.query(AgentTeam).filter(AgentTeam.id == team_id).delete(
             synchronize_session=False
         )
+
+        # 7. agents(manager / worker)
+        #    先删两张从表(agent_tools / agent_knowledge_bases)—— 批量 delete
+        #    绕过了 ORM 的 cascade="all, delete-orphan",不手动删会撞 FK。
+        if agent_ids:
+            from lumen_models.agent import (
+                Agent,
+                AgentKnowledgeBase,
+                AgentTool,
+            )
+
+            ids = list(agent_ids)
+            db.query(AgentTool).filter(AgentTool.agent_id.in_(ids)).delete(
+                synchronize_session=False
+            )
+            db.query(AgentKnowledgeBase).filter(
+                AgentKnowledgeBase.agent_id.in_(ids)
+            ).delete(synchronize_session=False)
+            db.query(Agent).filter(Agent.id.in_(ids)).delete(
+                synchronize_session=False
+            )
+
         db.commit()
     except Exception:
         db.rollback()
+        raise
     finally:
         db.close()
+
+    _cleanup_checkpoints(thread_ids)
+
+
+def _cleanup_checkpoints(thread_ids: List[str]) -> None:
+    """删掉 PG 侧的 LangGraph checkpoint(按 thread_id)。
+
+    MySQL 的 run 行删了不代表 PG 的 checkpoint 没了 —— 那是两套存储。
+    PG 不可用时只记 warning(测试主体不依赖 PG 清理成功)。
+    """
+    if not thread_ids:
+        return
+    try:
+        from lumen_core.checkpointer import CheckpointerService
+
+        saver = CheckpointerService.get()
+        for tid in thread_ids:
+            saver.delete_thread(tid)
+    except Exception as exc:  # noqa: BLE001
+        print(f"WARNING: checkpoint cleanup failed for {thread_ids}: {exc}")
 
 
 def _mock_llm(chosen_agent_ids):
