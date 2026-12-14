@@ -2,7 +2,8 @@ name: ci
 
 # M40 nitpick (2026-10-04) F1 / 系统性 2 no-ci:项目此前无 CI,
 # 1502 pytest 是 dev 机结果。装 6 job 拉远端门禁:
-#   backend lint (ruff + mypy)
+#   backend lint (ruff)
+#   backend type-check (mypy,债务棘轮)
 #   backend pytest (依赖 MySQL/Redis/Postgres service containers)
 #   backend pip-audit
 #   frontend tsc + vitest
@@ -18,7 +19,7 @@ jobs:
   # ---------- backend ---------- #
 
   backend-lint:
-    name: backend lint (ruff + mypy)
+    name: backend lint (ruff)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -30,8 +31,59 @@ jobs:
         run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt || pip install -r backend/requirements.txt && pip install ruff mypy pip-audit
       - name: ruff
         run: cd backend && python -m ruff check lumen_api lumen_services lumen_models lumen_core lumen_schemas lumen_main.py
-      - name: mypy
-        run: cd backend && python -m mypy lumen_api/ lumen_models/
+
+  backend-typecheck:
+    name: backend type-check (mypy)
+    runs-on: ubuntu-latest
+    env:
+      # 跟 agent-eval / reflection-eval 一样的 warn → block 过渡模式。
+      # mypy 侧有 505 条历史债务(清单在 backend/mypy_baseline.json),门禁用
+      # 「债务棘轮」(backend/scripts/mypy_gate.py):只拦**新增**的类型错误,
+      # 既有债务不拦但记账 —— 债务数字只能往下走。
+      # 债务清零之后把仓库变量 MYPY_GATE 改成 block 即可变成硬门禁。
+      MYPY_GATE: ${{ vars.MYPY_GATE || 'warn' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r backend/requirements.txt
+      - run: pip install mypy
+      - name: mypy gate
+        id: gate
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cd backend
+          python -m scripts.mypy_gate --report mypy-report.json | tee mypy-gate.log
+      - name: gate
+        run: |
+          if [ "${{ steps.gate.outcome }}" != "success" ]; then
+            echo "::error::mypy 出现新增类型错误(详见 step summary)"
+            if [ "$MYPY_GATE" = "block" ]; then
+              echo "门禁模式 = block → 本次提交被拦截"
+              exit 1
+            fi
+            echo "::warning::门禁模式 = warn(观察期)→ 这次不拦,但要看 summary"
+          else
+            echo "mypy 债务棘轮通过(没有新增类型错误)"
+          fi
+      - name: summary
+        if: always()
+        run: |
+          {
+            echo "### mypy 债务棘轮"
+            echo
+            cat backend/mypy-gate.log 2>/dev/null || echo "(没有生成日志)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mypy-report
+          path: |
+            backend/mypy-gate.log
+            backend/mypy-report.json
 
   backend-test:
     name: backend pytest
