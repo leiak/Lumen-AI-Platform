@@ -5,8 +5,8 @@ import logging
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from enum import Enum
-from sqlalchemy import Column, String, Text, Integer, ForeignKey, JSON, Index
-from sqlalchemy.orm import Session
+from sqlalchemy import String, Text, Integer, ForeignKey, JSON, Index
+from sqlalchemy.orm import Mapped, Session, mapped_column
 from lumen_models.base import BaseModel
 
 
@@ -33,18 +33,22 @@ class AuditLog(BaseModel):
     """审计日志表"""
     __tablename__ = "audit_logs"
 
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=True, index=True)
-    username = Column(String(100), nullable=True)
-    action = Column(String(50), nullable=False)  # 操作类型
-    resource_type = Column(String(50), nullable=True)  # 资源类型
-    resource_id = Column(String(100), nullable=True)  # 资源ID
-    details = Column(JSON, nullable=True)  # 详细信息
-    ip_address = Column(String(50), nullable=True)
-    user_agent = Column(String(500), nullable=True)
-    status = Column(String(20), default="success")  # success, failure
-    error_message = Column(Text, nullable=True)
-    duration_ms = Column(Integer, nullable=True)  # 操作耗时（毫秒）
+    user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True, index=True
+    )
+    tenant_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=True, index=True
+    )
+    username: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    action: Mapped[str] = mapped_column(String(50), nullable=False)  # 操作类型
+    resource_type: Mapped[str | None] = mapped_column(String(50), nullable=True)  # 资源类型
+    resource_id: Mapped[str | None] = mapped_column(String(100), nullable=True)  # 资源ID
+    details: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 详细信息
+    ip_address: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(20), default="success")  # success, failure
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 操作耗时（毫秒）
 
     __table_args__ = (
         Index("idx_audit_user_time", "user_id", "created_at"),
@@ -57,18 +61,20 @@ class OperationLog(BaseModel):
     """操作日志表 - 记录系统操作"""
     __tablename__ = "operation_logs"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=True, index=True)
-    module = Column(String(50), nullable=False)  # 模块
-    action = Column(String(50), nullable=False)  # 动作
-    operator = Column(String(100), nullable=True)  # 操作者
-    target = Column(String(200), nullable=True)  # 操作对象
-    method = Column(String(20), nullable=True)  # HTTP方法
-    path = Column(String(500), nullable=True)  # 请求路径
-    request_data = Column(JSON, nullable=True)  # 请求数据
-    response_data = Column(JSON, nullable=True)  # 响应数据
-    status_code = Column(Integer, nullable=True)  # HTTP状态码
-    duration_ms = Column(Integer, nullable=True)  # 耗时
-    level = Column(String(20), default="INFO")  # 日志级别
+    tenant_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=True, index=True
+    )
+    module: Mapped[str] = mapped_column(String(50), nullable=False)  # 模块
+    action: Mapped[str] = mapped_column(String(50), nullable=False)  # 动作
+    operator: Mapped[str | None] = mapped_column(String(100), nullable=True)  # 操作者
+    target: Mapped[str | None] = mapped_column(String(200), nullable=True)  # 操作对象
+    method: Mapped[str | None] = mapped_column(String(20), nullable=True)  # HTTP方法
+    path: Mapped[str | None] = mapped_column(String(500), nullable=True)  # 请求路径
+    request_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 请求数据
+    response_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 响应数据
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)  # HTTP状态码
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 耗时
+    level: Mapped[str | None] = mapped_column(String(20), default="INFO")  # 日志级别
 
     __table_args__ = (
         Index("idx_oplog_tenant_time", "tenant_id", "created_at"),
@@ -80,14 +86,16 @@ class QueryLog(BaseModel):
     """查询日志表 - 记录数据库查询"""
     __tablename__ = "query_logs"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=True, index=True)
-    query_type = Column(String(50), nullable=False)  # 查询类型
-    table_name = Column(String(100), nullable=True)  # 表名
-    query_sql = Column(Text, nullable=True)  # SQL语句（脱敏）
-    query_params = Column(JSON, nullable=True)  # 查询参数
-    duration_ms = Column(Integer, nullable=True)  # 查询耗时
-    row_count = Column(Integer, nullable=True)  # 返回行数
-    cache_hit = Column(Integer, default=0)  # 是否命中缓存
+    tenant_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=True, index=True
+    )
+    query_type: Mapped[str] = mapped_column(String(50), nullable=False)  # 查询类型
+    table_name: Mapped[str | None] = mapped_column(String(100), nullable=True)  # 表名
+    query_sql: Mapped[str | None] = mapped_column(Text, nullable=True)  # SQL语句（脱敏）
+    query_params: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # 查询参数
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 查询耗时
+    row_count: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 返回行数
+    cache_hit: Mapped[int | None] = mapped_column(Integer, default=0)  # 是否命中缓存
 
     __table_args__ = (
         Index("idx_querylog_tenant_time", "tenant_id", "created_at"),
@@ -117,18 +125,18 @@ class LoggingService:
         self,
         db: Session,
         action: str,
-        resource_type: str = None,
-        resource_id: str = None,
-        user_id: int = None,
-        tenant_id: int = None,
-        username: str = None,
-        details: Dict[str, Any] = None,
-        ip_address: str = None,
-        user_agent: str = None,
+        resource_type: Optional[str] = None,
+        resource_id: Optional[str] = None,
+        user_id: Optional[int] = None,
+        tenant_id: Optional[int] = None,
+        username: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
         status: str = "success",
-        error_message: str = None,
-        duration_ms: int = None
-    ) -> AuditLog:
+        error_message: Optional[str] = None,
+        duration_ms: Optional[int] = None
+    ) -> Optional[AuditLog]:
         """记录审计日志"""
         try:
             audit_log = AuditLog(
@@ -158,17 +166,17 @@ class LoggingService:
         db: Session,
         module: str,
         action: str,
-        operator: str = None,
-        target: str = None,
-        method: str = None,
-        path: str = None,
-        request_data: Dict[str, Any] = None,
-        response_data: Dict[str, Any] = None,
-        status_code: int = None,
-        duration_ms: int = None,
+        operator: Optional[str] = None,
+        target: Optional[str] = None,
+        method: Optional[str] = None,
+        path: Optional[str] = None,
+        request_data: Optional[Dict[str, Any]] = None,
+        response_data: Optional[Dict[str, Any]] = None,
+        status_code: Optional[int] = None,
+        duration_ms: Optional[int] = None,
         level: str = "INFO",
-        tenant_id: int = None
-    ) -> OperationLog:
+        tenant_id: Optional[int] = None
+    ) -> Optional[OperationLog]:
         """记录操作日志"""
         try:
             # 脱敏处理 - 移除敏感字段
@@ -201,14 +209,14 @@ class LoggingService:
         self,
         db: Session,
         query_type: str,
-        table_name: str = None,
-        query_sql: str = None,
-        query_params: Dict[str, Any] = None,
-        duration_ms: int = None,
-        row_count: int = None,
+        table_name: Optional[str] = None,
+        query_sql: Optional[str] = None,
+        query_params: Optional[Dict[str, Any]] = None,
+        duration_ms: Optional[int] = None,
+        row_count: Optional[int] = None,
         cache_hit: bool = False,
-        tenant_id: int = None
-    ) -> QueryLog:
+        tenant_id: Optional[int] = None
+    ) -> Optional[QueryLog]:
         """记录查询日志"""
         try:
             # SQL脱敏
@@ -232,7 +240,7 @@ class LoggingService:
             db.rollback()
             return None
 
-    def _sanitize_data(self, data: Dict[str, Any]) -> Dict[str, Any]:
+    def _sanitize_data(self, data: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """脱敏处理 - 移除敏感字段"""
         if not data:
             return None
@@ -254,7 +262,7 @@ class LoggingService:
                 sanitized[key] = value
         return sanitized
 
-    def _sanitize_sql(self, sql: str) -> str:
+    def _sanitize_sql(self, sql: Optional[str]) -> Optional[str]:
         """SQL脱敏"""
         if not sql:
             return None
@@ -274,10 +282,10 @@ class LoggingService:
         self,
         db: Session,
         tenant_id: int,
-        user_id: int = None,
-        action: str = None,
-        start_time: datetime = None,
-        end_time: datetime = None,
+        user_id: Optional[int] = None,
+        action: Optional[str] = None,
+        start_time: Optional[datetime] = None,
+        end_time: Optional[datetime] = None,
         limit: int = 100
     ) -> List[AuditLog]:
         """查询审计日志"""
@@ -298,10 +306,10 @@ class LoggingService:
         self,
         db: Session,
         tenant_id: int,
-        module: str = None,
-        start_time: datetime = None,
-        end_time: datetime = None,
-        level: str = None,
+        module: Optional[str] = None,
+        start_time: Optional[datetime] = None,
+        end_time: Optional[datetime] = None,
+        level: Optional[str] = None,
         limit: int = 100
     ) -> List[OperationLog]:
         """查询操作日志"""

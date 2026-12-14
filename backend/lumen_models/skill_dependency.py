@@ -29,14 +29,16 @@ requires_skill`` 在技能域零命中,``CompositeTypeConfig.steps``
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import (
-    Column,
     DateTime,
     ForeignKey,
     Index,
     Integer,
     String,
 )
+from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
 from lumen_models.base import BaseModel
@@ -55,14 +57,16 @@ class SkillDependency(BaseModel):
 
     __tablename__ = "skill_dependencies"
 
-    skill_id = Column(
+    skill_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("skills.id"), nullable=False, index=True,
     )
-    depends_on_skill_id = Column(
+    depends_on_skill_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("skills.id"), nullable=False, index=True,
     )
-    pinned_version = Column(String(20), nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
+    pinned_version: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=func.now()
+    )
 
     __table_args__ = (
         # 同一对 (父, 子) 只留一条边 —— 重复声明等于改钉子,不等于加边。

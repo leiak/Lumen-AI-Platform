@@ -1,32 +1,36 @@
+from typing import List
+
 from sqlalchemy import Column, Computed, Index, String, Integer, Boolean, ForeignKey, Table
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from lumen_models.base import BaseModel
 
 # Permission table
 class Permission(BaseModel):
     __tablename__ = "permissions"
 
-    name = Column(String(50), nullable=False, unique=True)
-    resource = Column(String(50))  # e.g., "knowledge", "workflow", "user"
-    action = Column(String(50))   # e.g., "create", "read", "update", "delete"
+    name: Mapped[str] = mapped_column(String(50), nullable=False, unique=True)
+    resource: Mapped[str | None] = mapped_column(String(50))  # e.g., "knowledge", "workflow", "user"
+    action: Mapped[str | None] = mapped_column(String(50))   # e.g., "create", "read", "update", "delete"
 
     # Many-to-many with roles
-    roles = relationship("Role", secondary="role_permissions", back_populates="permissions")
+    roles: Mapped[List["Role"]] = relationship(
+        "Role", secondary="role_permissions", back_populates="permissions"
+    )
 
 # Role table
 class Role(BaseModel):
     __tablename__ = "roles"
 
-    name = Column(String(50), nullable=False)
-    description = Column(String(200))
-    is_active = Column(Boolean, default=True)
+    name: Mapped[str] = mapped_column(String(50), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(200))
+    is_active: Mapped[bool | None] = mapped_column(Boolean, default=True)
 
     # Phase 1 Group A 3.4 (2026-09-04):VIRTUAL GENERATED 列,active 行 =
     # 原 name,弱删行(``is_active=0``)= NULL;让 ``name`` UNIQUE 落在
     # dedup 列上,实现"弱删后 role name 可复用"。
     # 同步去掉 ``unique=True`` —— DB 端 UNIQUE 已迁到 dedup 列,原 name
     # 列本身不需要重复 UNIQUE 约束。
-    roles_dedup_key = Column(
+    roles_dedup_key: Mapped[str | None] = mapped_column(
         String(50),
         Computed(
             "CASE WHEN is_active = 1 THEN name ELSE NULL END",
@@ -46,7 +50,9 @@ class Role(BaseModel):
     )
 
     # Many-to-many with permissions
-    permissions = relationship("Permission", secondary="role_permissions", back_populates="roles")
+    permissions: Mapped[List["Permission"]] = relationship(
+        "Permission", secondary="role_permissions", back_populates="roles"
+    )
 
 # Role-Permission association table
 role_permissions = Table(

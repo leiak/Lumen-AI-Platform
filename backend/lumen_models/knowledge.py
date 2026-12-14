@@ -1,32 +1,41 @@
-from sqlalchemy import Column, String, Text, Integer, ForeignKey, JSON, Index
-from sqlalchemy.orm import relationship
+from typing import TYPE_CHECKING, List
+
+from sqlalchemy import String, Text, Integer, ForeignKey, JSON, Index
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from lumen_models.base import BaseModel
+
+if TYPE_CHECKING:  # pragma: no cover - 仅供类型检查器解析前向引用
+    from lumen_models.tenant import Tenant
 
 
 class KnowledgeBase(BaseModel):
     __tablename__ = "knowledge_bases"
 
-    name = Column(String(100), nullable=False)
-    description = Column(Text)
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False, index=True
+    )
     # --- M38.2 Workspace aggregation root ---
     # Optional FK to ``workspaces.id``. NULL = the KB hangs
     # directly off the tenant (the pre-M38.2 world). ON DELETE
     # SET NULL so deleting a workspace leaves the KB intact —
     # workspaces are navigation only, not a permission boundary.
-    workspace_id = Column(
+    workspace_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("workspaces.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
         comment="M38.2 navigation root; NULL = hangs directly off tenant",
     )
-    embedding_model = Column(String(50), default="nomic-embed-text")
+    embedding_model: Mapped[str | None] = mapped_column(
+        String(50), default="nomic-embed-text"
+    )
     # FK to ModelConfig.id. Nullable during the migration period; will
     # be flipped to NOT NULL once all KBs are guaranteed to have a
     # config. ON DELETE RESTRICT protects against accidental
     # hard-delete of a config that's still in use.
-    embedding_model_config_id = Column(
+    embedding_model_config_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("model_configs.id", ondelete="RESTRICT"),
         nullable=True,
@@ -41,7 +50,7 @@ class KnowledgeBase(BaseModel):
     # Toggling this triggers a KB re-chunk (handled by the multimodal
     # service layer; pre-M38.3 there is no audit trail, post-M38.3 it
     # opens a new document revision).
-    multimodal_enabled = Column(
+    multimodal_enabled: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
         default=0,
@@ -51,32 +60,36 @@ class KnowledgeBase(BaseModel):
     # picks one. ON DELETE SET NULL so deleting the config (when no KB
     # uses it) clears the FK rather than blocking the delete; the UI
     # surfaces the orphan state.
-    multimodal_config_id = Column(
+    multimodal_config_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("multimodal_embedding_configs.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
         comment="M38.4: multimodal embedding config id (NULL until selected)",
     )
-    status = Column(String(20), default="active")  # active, inactive
+    status: Mapped[str | None] = mapped_column(
+        String(20), default="active"
+    )  # active, inactive
     # Field weights for hybrid search stored as JSON
     # e.g. {"title": 10.0, "important_kw": 30.0, "question_kw": 20.0, "text": 2.0}
-    search_weights = Column(JSON)
-    default_parser = Column(String(20), default="general")
-    chunk_size = Column(Integer, default=500)
-    chunk_overlap = Column(Integer, default=50)
+    search_weights: Mapped[dict | None] = mapped_column(JSON)
+    default_parser: Mapped[str | None] = mapped_column(String(20), default="general")
+    chunk_size: Mapped[int | None] = mapped_column(Integer, default=500)
+    chunk_overlap: Mapped[int | None] = mapped_column(Integer, default=50)
 
-    tenant = relationship("Tenant", backref="knowledge_bases")
-    documents = relationship("Document", back_populates="knowledge_base", cascade="all, delete-orphan")
+    tenant: Mapped["Tenant"] = relationship("Tenant", backref="knowledge_bases")
+    documents: Mapped[List["Document"]] = relationship(
+        "Document", back_populates="knowledge_base", cascade="all, delete-orphan"
+    )
 
 
 class Document(BaseModel):
     __tablename__ = "documents"
 
-    filename = Column(String(255), nullable=False)
-    file_path = Column(String(500), nullable=False)
-    file_type = Column(String(100))
-    file_size = Column(Integer)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    file_type: Mapped[str | None] = mapped_column(String(100))
+    file_size: Mapped[int | None] = mapped_column(Integer)
     # --- M38.1 storage backend abstraction ---
     # ``asset_storage_key`` holds the storage-backend key (relative
     # path for LocalBackend, full key for S3Backend). NULL on legacy
@@ -84,12 +97,12 @@ class Document(BaseModel):
     # ``storage_backend`` is the backend that produced the key
     # (``local`` or ``s3``); NULL is interpreted as ``local`` so the
     # pre-M38.1 behaviour is preserved by default.
-    asset_storage_key = Column(
+    asset_storage_key: Mapped[str | None] = mapped_column(
         String(500),
         nullable=True,
         comment="M38.1 storage key (relative path for local, s3 key for S3); NULL for legacy rows",
     )
-    storage_backend = Column(
+    storage_backend: Mapped[str | None] = mapped_column(
         String(20),
         nullable=True,
         default="local",
@@ -102,7 +115,7 @@ class Document(BaseModel):
     # ADD COLUMN with DEFAULT 'document' — zero backfill cost. Other
     # values: ``image`` (independent image upload), ``audio`` / ``video``
     # (reserved for M38.4.x v2, the parsers don't exist yet).
-    doc_type = Column(
+    doc_type: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
         default="document",
@@ -111,30 +124,34 @@ class Document(BaseModel):
     # Excel sheets: NULL = not an Excel doc. Populated by
     # ExcelParser at ingest. Used by the UI gallery and the
     # /documents/{id}/chunks?sheet=<name> filter.
-    sheet_count = Column(
+    sheet_count: Mapped[int | None] = mapped_column(
         Integer,
         nullable=True,
         comment="M38.4: Excel sheet count; NULL for non-Excel docs",
     )
     # PPT / PDF page count. NULL = non-paged. Populated by the
     # parser at ingest.
-    page_count = Column(
+    page_count: Mapped[int | None] = mapped_column(
         Integer,
         nullable=True,
         comment="M38.4: PPT/PDF page count; NULL for unpaged docs",
     )
-    content = Column(Text)
-    doc_metadata = Column(JSON)
-    status = Column(String(20), default="pending")  # pending, processing, completed, failed
-    error_message = Column(Text)  # Error message if processing failed
-    chunk_count = Column(Integer)  # Number of chunks after processing
-    knowledge_base_id = Column(Integer, ForeignKey("knowledge_bases.id"), nullable=False, index=True)
+    content: Mapped[str | None] = mapped_column(Text)
+    doc_metadata: Mapped[dict | None] = mapped_column(JSON)
+    status: Mapped[str | None] = mapped_column(
+        String(20), default="pending"
+    )  # pending, processing, completed, failed
+    error_message: Mapped[str | None] = mapped_column(Text)  # Error message if processing failed
+    chunk_count: Mapped[int | None] = mapped_column(Integer)  # Number of chunks after processing
+    knowledge_base_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("knowledge_bases.id"), nullable=False, index=True
+    )
     # --- M38.2 DocumentFolder nesting ---
     # Optional FK to ``document_folders.id``. NULL = the document
     # sits at the KB root (the pre-M38.2 world). ON DELETE SET
     # NULL so soft-deleting a folder clears the folder_id here
     # rather than cascading the document row away.
-    folder_id = Column(
+    folder_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("document_folders.id", ondelete="SET NULL"),
         nullable=True,
@@ -145,11 +162,13 @@ class Document(BaseModel):
     # feature to route a Notification row to the right user. Nullable so
     # legacy uploads (made before this column existed) can still exist; the
     # notification worker simply skips rows where `created_by` is NULL.
-    created_by = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True, index=True
+    )
     # FK to ModelConfig.id. Records which embedding model was used to
     # embed the document at ingest time. Nullable during the migration
     # period; the migration script backfills it from the parent KB.
-    embedding_model_config_id = Column(
+    embedding_model_config_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("model_configs.id", ondelete="RESTRICT"),
         nullable=True,
@@ -157,18 +176,26 @@ class Document(BaseModel):
         comment="Embedding ModelConfig id at ingest time",
     )
 
-    knowledge_base = relationship("KnowledgeBase", back_populates="documents")
-    chunks = relationship("DocumentChunk", back_populates="document", cascade="all, delete-orphan")
+    knowledge_base: Mapped["KnowledgeBase"] = relationship(
+        "KnowledgeBase", back_populates="documents"
+    )
+    chunks: Mapped[List["DocumentChunk"]] = relationship(
+        "DocumentChunk", back_populates="document", cascade="all, delete-orphan"
+    )
 
 
 class DocumentChunk(BaseModel):
     __tablename__ = "document_chunks"
 
-    content = Column(Text, nullable=False)
-    chunk_index = Column(Integer)
-    vector_id = Column(String(100), index=True)  # FAISS vector ID
-    chunk_metadata = Column(JSON)
-    document_id = Column(Integer, ForeignKey("documents.id"), nullable=False, index=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    chunk_index: Mapped[int | None] = mapped_column(Integer)
+    vector_id: Mapped[str | None] = mapped_column(
+        String(100), index=True
+    )  # FAISS vector ID
+    chunk_metadata: Mapped[dict | None] = mapped_column(JSON)
+    document_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("documents.id"), nullable=False, index=True
+    )
     # --- M38.4 multimodal chunk metadata ---
     # ``text`` = the legacy default for every existing row (zero-backfill
     # ALTER ADD COLUMN DEFAULT 'text'). ``image`` = an independent image
@@ -176,7 +203,7 @@ class DocumentChunk(BaseModel):
     # filters on this column for cross-modal retrieval; KBs without
     # ``multimodal_enabled`` only ever produce 'text' chunks so the filter
     # is a no-op for them.
-    modality = Column(
+    modality: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
         default="text",
@@ -186,14 +213,14 @@ class DocumentChunk(BaseModel):
     # Excel-only. NULL for non-Excel chunks. Populated by
     # ExcelParser from ``chunk_metadata['sheet_name']`` at chunk
     # write time.
-    sheet_name = Column(
+    sheet_name: Mapped[str | None] = mapped_column(
         String(100),
         nullable=True,
         index=True,
         comment="M38.4: Excel sheet name; NULL for non-Excel chunks",
     )
     # PPT / PDF page number. NULL for unpaged docs.
-    page_number = Column(
+    page_number: Mapped[int | None] = mapped_column(
         Integer,
         nullable=True,
         index=True,
@@ -204,7 +231,7 @@ class DocumentChunk(BaseModel):
     # text branch), so the caption text directly drives retrieval quality.
     # M38.4 ships filename-derived captions; M38.4.x v2 will swap in
     # LLM-generated captions for richer recall.
-    image_caption = Column(
+    image_caption: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
         comment="M38.4: caption text used as the multimodal-embedder input for image chunks; NULL for text chunks",
@@ -214,9 +241,11 @@ class DocumentChunk(BaseModel):
     # vector_id (e.g. "error_<i>") and must not be returned by search.
     # Default 'ok' so existing rows behave as before; the migration
     # helper in core/database.py backfills 'ok' on legacy rows.
-    embedding_status = Column(String(20), default="ok", nullable=False, index=True)
+    embedding_status: Mapped[str] = mapped_column(
+        String(20), default="ok", nullable=False, index=True
+    )
 
-    document = relationship("Document", back_populates="chunks")
+    document: Mapped["Document"] = relationship("Document", back_populates="chunks")
 
     __table_args__ = (
         # Composite indexes added in M38.4 for the new ``sheet_name`` /
@@ -252,34 +281,34 @@ class FAQEntry(BaseModel):
     # (mirrors the project's ``Document`` pattern: ``Document``
     # also stores ``tenant_id`` on the row but the source of
     # truth for isolation is the parent KB).
-    knowledge_base_id = Column(
+    knowledge_base_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("knowledge_bases.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
-    question = Column(Text, nullable=False)
-    answer = Column(Text, nullable=False)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer: Mapped[str] = mapped_column(Text, nullable=False)
     # Free-form category like "退货政策" / "物流时效". Nullable
     # because the UI allows uncategorised Q&As.
-    category = Column(String(50), nullable=True, index=True)
+    category: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
     # Free-form tags like ["急", "VIP"]. Stored as JSON list.
-    tags = Column(JSON, nullable=True)
+    tags: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Vector store id (FAISS internal index). Captured at write
     # time so update / delete can target the right slot.
-    vector_id = Column(String(100), nullable=True)
+    vector_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     # The virtual Document parent row (doc_type=qa_pair). ON
     # DELETE CASCADE so deleting the doc removes the FAQ row
     # automatically; the service layer also cleans the vector
     # store best-effort before the delete.
-    document_id = Column(
+    document_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("documents.id", ondelete="CASCADE"),
         nullable=False,
     )
     # The single Q&A chunk. CASCADE so chunk removal cascades
     # up to this row (we never delete a chunk without its FAQ).
-    chunk_id = Column(
+    chunk_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("document_chunks.id", ondelete="CASCADE"),
         nullable=False,
@@ -287,14 +316,16 @@ class FAQEntry(BaseModel):
     # Embedder used at write time. Mirrors ``Document`` so the
     # /rechunk-style path could rebuild the vector from the chunk
     # text without re-resolving the embedder.
-    embedding_model_config_id = Column(
+    embedding_model_config_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("model_configs.id", ondelete="RESTRICT"),
         nullable=True,
     )
     # Author. Nullable + SET NULL so deleting a user doesn't
     # cascade-delete the FAQ.
-    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True
+    )
 
     # Relationships are intentionally NOT defined here — FAQ
     # lookups go through the parent KB / Doc / Chunk and the

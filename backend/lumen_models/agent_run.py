@@ -25,8 +25,9 @@ P0-2(2026-12-12)新增。解决的问题:智能体升级之前,一次 agent 回�
 (指向 ``llm_call_logs.call_id``),完整的 messages / response 仍在
 ``llm_call_logs`` 里 —— 两张表各存一份 JSON 会让写入放大一倍。
 """
+from datetime import datetime
+
 from sqlalchemy import (
-    Column,
     DateTime,
     ForeignKey,
     Index,
@@ -35,6 +36,8 @@ from sqlalchemy import (
     String,
     Text,
 )
+
+from sqlalchemy.orm import Mapped, mapped_column
 
 from lumen_models.base import BaseModel
 
@@ -88,54 +91,66 @@ class AgentRunRecord(BaseModel):
 
     # === 身份 ===
     # == LLMCallContext.trace_id(uuid4 str),与 llm_call_logs.trace_id 同源
-    run_id = Column(String(36), nullable=False, unique=True, index=True)
+    run_id: Mapped[str] = mapped_column(
+        String(36), nullable=False, unique=True, index=True
+    )
 
     # === 租户 / 触发者 ===
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
-    conversation_id = Column(
+    tenant_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=True, index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True, index=True
+    )
+    conversation_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("conversations.id"), nullable=True, index=True,
     )
-    message_id = Column(Integer, ForeignKey("messages.id"), nullable=True)
-    agent_id = Column(Integer, ForeignKey("agents.id"), nullable=True, index=True)
+    message_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("messages.id"), nullable=True
+    )
+    agent_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("agents.id"), nullable=True, index=True
+    )
 
     # 触发来源:chat / widget / api / team …
-    trigger = Column(String(32), nullable=False, default="chat", index=True)
+    trigger: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="chat", index=True
+    )
 
     # === 状态 ===
-    status = Column(
+    status: Mapped[str] = mapped_column(
         String(20), nullable=False, default=AgentRunState.RUNNING, index=True,
     )
-    error_type = Column(String(100), nullable=True)
-    error_message = Column(Text, nullable=True)
+    error_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # === 模型 ===
-    model_name = Column(String(100), nullable=True)
-    model_type = Column(String(50), nullable=True)
+    model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    model_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
 
     # === 计数 ===
     # 本回合挂了多少个工具(能力面)
-    tool_count = Column(Integer, nullable=False, default=0)
+    tool_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # 实际执行了多少步(llm + tool + rag + verify)
-    step_count = Column(Integer, nullable=False, default=0)
+    step_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # 工具被调了多少次
-    tool_call_count = Column(Integer, nullable=False, default=0)
+    tool_call_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     # === 用量 / 时延 ===
-    input_tokens = Column(Integer, nullable=True)
-    output_tokens = Column(Integer, nullable=True)
-    total_tokens = Column(Integer, nullable=True)
-    duration_ms = Column(Integer, nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # === 时间 ===
-    started_at = Column(DateTime, nullable=True)
-    ended_at = Column(DateTime, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # === 元数据 ===
-    extra = Column(JSON, nullable=True)
+    extra: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # M27 retention 同款软删标记 —— 超过保留期先归档再硬删
-    archived_at = Column(DateTime, nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (
         Index("idx_agent_runs_tenant_time", "tenant_id", "created_at"),
@@ -158,40 +173,40 @@ class AgentStepRecord(BaseModel):
 
     # === 归属 ===
     # ON DELETE CASCADE:回合被硬删时步骤跟着删,不留孤儿行
-    run_id = Column(
+    run_id: Mapped[str] = mapped_column(
         String(36),
         ForeignKey("agent_runs.run_id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
     # 回合内序号,从 0 开始。LLM 步在前,工具步挂在其后。
-    seq = Column(Integer, nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
     # 父步骤的 seq(工具步挂在发起它的那次 LLM 调用下面)。NULL = 顶层。
-    parent_seq = Column(Integer, nullable=True)
+    parent_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # === 步骤描述 ===
-    kind = Column(String(20), nullable=False, index=True)
-    name = Column(String(128), nullable=True)
-    status = Column(
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(
         String(20), nullable=False, default=AgentStepStatus.SUCCESS, index=True,
     )
 
     # === 关联 ===
     # 模型的 tool_call.id —— 用来把"模型请求的工具"和"实际执行的工具"对上
-    tool_call_id = Column(String(64), nullable=True, index=True)
+    tool_call_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # 对应的 llm_call_logs.call_id(LLM 步才有)
-    llm_call_id = Column(String(36), nullable=True, index=True)
+    llm_call_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
 
     # === 输入 / 输出(摘要,不是完整 payload) ===
-    input_data = Column(JSON, nullable=True)
-    output_data = Column(JSON, nullable=True)
+    input_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    output_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # === 时延 / 错误 ===
-    duration_ms = Column(Integer, nullable=True)
-    error_message = Column(Text, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # retention 软删标记 —— 和 agent_runs 同步归档
-    archived_at = Column(DateTime, nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (
         # 同一 run 内 seq 唯一 —— 重放同一次 run 不会写重

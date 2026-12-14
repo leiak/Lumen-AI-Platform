@@ -28,8 +28,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import (
-    Column,
     DateTime,
     ForeignKey,
     Index,
@@ -37,6 +38,7 @@ from sqlalchemy import (
     String,
     Text,
 )
+from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
 from lumen_models.base import BaseModel
@@ -59,19 +61,21 @@ class SkillVersion(BaseModel):
 
     __tablename__ = "skill_versions"
 
-    skill_id = Column(
+    skill_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("skills.id"), nullable=False, index=True,
     )
-    tenant_id = Column(Integer, nullable=True, index=True)
-    version = Column(String(20), nullable=False)
-    name = Column(String(100), nullable=False)
-    description = Column(Text)
-    category = Column(String(50))
-    content = Column(Text)
-    type = Column(String(20), default="prompt")
-    change_note = Column(Text)
-    created_by = Column(Integer, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
+    tenant_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    version: Mapped[str] = mapped_column(String(20), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    category: Mapped[str | None] = mapped_column(String(50))
+    content: Mapped[str | None] = mapped_column(Text)
+    type: Mapped[str | None] = mapped_column(String(20), default="prompt")
+    change_note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, server_default=func.now()
+    )
 
     __table_args__ = (
         # 同一个技能的同一个版本只能有一条 —— 版本号唯一即幂等。

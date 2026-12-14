@@ -22,7 +22,11 @@ Schema:
   value     JSON NOT NULL                — typed payload (list / dict / scalar)
   created_at / updated_at                — inherited from BaseModel
 """
-from sqlalchemy import Column, String, JSON
+from typing import Any
+
+from sqlalchemy import String, JSON
+from sqlalchemy.orm import Mapped, mapped_column
+
 from lumen_models.base import BaseModel
 
 
@@ -37,8 +41,10 @@ class SystemConfig(BaseModel):
     """
     __tablename__ = "system_configs"
 
-    key = Column(String(100), nullable=False, unique=True, index=True)
-    value = Column(JSON, nullable=False)
+    key: Mapped[str] = mapped_column(String(100), nullable=False, unique=True, index=True)
+    # ``value`` 是多态 JSON payload(list / dict / scalar 皆可),所以这里用
+    # ``Any`` 而不是 ``dict`` —— 与 docstring 里的 schema 说明保持一致。
+    value: Mapped[Any] = mapped_column(JSON, nullable=False)
 
     def __repr__(self) -> str:
         # Truncate value for repr safety — JSON payloads can be large

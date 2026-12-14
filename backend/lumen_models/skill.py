@@ -1,4 +1,5 @@
-from sqlalchemy import Column, Computed, Index, String, Text, Integer, Boolean, DateTime, ForeignKey
+from sqlalchemy import Computed, Index, String, Text, Integer, Boolean, DateTime, ForeignKey
+from sqlalchemy.orm import Mapped, mapped_column
 from datetime import datetime
 from lumen_models.base import BaseModel
 
@@ -6,27 +7,33 @@ from lumen_models.base import BaseModel
 class Skill(BaseModel):
     __tablename__ = "skills"
 
-    name = Column(String(100), nullable=False)
-    description = Column(Text)
-    category = Column(String(50))  # e.g., "web", "data", "code", "chat"
-    content = Column(Text)  # The actual skill prompt or code
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    category: Mapped[str | None] = mapped_column(String(50))  # e.g., "web", "data", "code", "chat"
+    content: Mapped[str | None] = mapped_column(Text)  # The actual skill prompt or code
     # prompt = LLM 调用（渲染 template 后送 LLM）
     # script = Python 脚本（SkillScriptExecutor 执行）
-    type = Column(String(20), default="prompt")  # "prompt" | "script"
-    is_builtin = Column(Boolean, default=False)
-    is_active = Column(Boolean, default=True)
-    version = Column(String(20), default="1.0.0")
+    type: Mapped[str | None] = mapped_column(String(20), default="prompt")  # "prompt" | "script"
+    is_builtin: Mapped[bool | None] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool | None] = mapped_column(Boolean, default=True)
+    version: Mapped[str | None] = mapped_column(String(20), default="1.0.0")
     # tenant_id = NULL  → 内置技能，平台可见，各租户只能读不能写
     # tenant_id = N     → 租户 N 的自定义技能，只有 N 能读写
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=True, index=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    tenant_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=True, index=True
+    )
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime, default=datetime.utcnow
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+    )
 
     # Phase 1 Group A 3.4 (2026-09-04):VIRTUAL GENERATED 列,active 行 =
     # 原 name,弱删行(``is_active=0``)= NULL;让 ``name`` UNIQUE 落在
     # dedup 列上,实现"弱删后 skill name 可复用"。
     # 同步去掉 ``unique=True`` —— DB 端 UNIQUE 已迁到 dedup 列。
-    skills_dedup_key = Column(
+    skills_dedup_key: Mapped[str | None] = mapped_column(
         String(100),
         Computed(
             "CASE WHEN is_active = 1 THEN name ELSE NULL END",

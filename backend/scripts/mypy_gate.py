@@ -25,6 +25,32 @@ CI 原来把 ruff 和 mypy 捆在同一个 ``backend lint`` job 里。ruff 那�
 - 出现基线里**没有**的 ``(文件, 错误码)`` → 同样算新增 → 退出码 1。
 
 风格参考 ``run_agent_eval.py``:sys.path 修正 + argparse + 显式 ``sys.exit``。
+
+配置说明
+--------
+``backend/mypy.ini`` 必须是**纯 ASCII** —— mypy 用 configparser 按 locale 默认
+编码解析 .ini,本机是 GBK,中文注释会直接
+``UnicodeDecodeError: 'gbk' codec can't decode byte ...``。选项的中文理由写在
+本文件的 docstring 里,理由如下:
+
+- ``plugins = pydantic.mypy``
+  - **不启用** sqlalchemy 插件(``sqlalchemy.ext.mypy.plugin``):SQLAlchemy 官方
+    已经把它标成 DEPRECATED —— 它只认 1.x 风格的 ``Column()``,认不了 2.0 风格的
+    ``mapped_column()``。模型迁到 ``Mapped[T] + mapped_column()`` 之后,插件会
+    合成一个**漏掉了所有映射列**的 ``__init__`` 签名,于是 ``User(name="x")``
+    这种完全正确的调用会报 "Unexpected keyword argument"(本仓库一度 378 条)。
+    SQLAlchemy 2.0 自带 ``Mapped[T]`` 原生类型(属性访问走 ORMDescriptor
+    描述符协议),而 ``DeclarativeBase`` 又是**静态可分析**的类,类型检查器
+    不再需要插件来补全 —— 见 ``lumen_core/database.py``。
+  - pydantic 插件:没有它 mypy 不知道 ``Field(None)`` 是**默认值**,于是每个
+    Pydantic 字段都成了必填构造参数 —— 光 lumen_api/v1/multimodal_configs.py
+    就有 9 条假的 "Missing named argument"。
+- ``follow_imports = silent``:CI 命令只声明检查 ``lumen_api/ lumen_models/``,
+  默认行为会把 lumen_services / lumen_schemas / lumen_core 的错误也拖进来。
+- ``ignore_missing_imports = true``:第三方库(jina / docling / langchain 部分)
+  没有 py.typed,那是环境问题不是代码问题。
+- ``warn_unused_ignores = false``:历史上给 legacy Column() 模型写了大量
+  ``# type: ignore[arg-type]``,打开这个警告会先淹掉几百条无效提示。
 """
 from __future__ import annotations
 

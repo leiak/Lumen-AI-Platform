@@ -1,8 +1,7 @@
 from typing import Optional
 
 from sqlalchemy import create_engine, text
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from lumen_core.config import settings
 
 engine = create_engine(
@@ -14,7 +13,20 @@ engine = create_engine(
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-Base = declarative_base()
+
+class Base(DeclarativeBase):
+    """Declarative base for every ORM model in the project.
+
+    用 SQLAlchemy 2.0 的 ``DeclarativeBase`` 而不是老的 ``declarative_base()``:
+    前者是**静态可分析**的类,mypy / pyright 能直接看懂 ``Mapped[T]`` 注解
+    和 ``__init__(**kwargs)``;后者是运行时动态生成的类,类型检查器只能当成
+    ``Any``。
+
+    这也是 SQLAlchemy 官方文档给 2.0 项目的推荐写法 —— 官方同时把
+    ``sqlalchemy.ext.mypy.plugin`` 标成了 DEPRECATED:那个插件只认 1.x 风格的
+    ``Column()``,认不了 2.0 的 ``mapped_column()``,留着反而会让 mypy 报
+    一堆假的 "Unexpected keyword argument"。详见 ``backend/mypy.ini``。
+    """
 
 
 def create_tables():

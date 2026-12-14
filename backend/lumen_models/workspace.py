@@ -25,7 +25,10 @@ Spec: ``docs-internal/superpowers/specs/2026-08-26-kb-workspace-folder.md``
 """
 from __future__ import annotations
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text
+from datetime import datetime
+
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
 
 from lumen_models.base import BaseModel
 
@@ -45,23 +48,27 @@ class Workspace(BaseModel):
     # project's "every navigable entity lives inside a tenant"
     # convention. ON DELETE CASCADE so deleting a tenant cleans
     # up its workspaces.
-    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
     # Display name shown in the sidebar. Combined with tenant_id
     # in a unique constraint so two workspaces inside the same
     # tenant can't share a name (the spec §3.1 rule).
-    name = Column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
     # Free-form description / purpose blurb. Helps the sidebar
     # hover tooltip say what a workspace is for.
-    description = Column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Creator. Nullable + SET NULL so deleting a user doesn't
     # cascade-delete their workspaces — the tenant still owns
     # the rows.
-    owner_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     # Free-form icon key (emoji or antd icon name) and color hex.
     # No validation on the front-end side; the UI picks a fallback
     # if the value doesn't parse.
-    icon = Column(String(50), nullable=True)
-    color = Column(String(20), nullable=True)
+    icon: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    color: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
     # No SQL-level unique constraint here — the DB-side
     # ``uq_workspaces_tenant_name`` is created by
@@ -86,24 +93,30 @@ class DocumentFolder(BaseModel):
     # KB ownership. ON DELETE CASCADE — dropping a KB drops its
     # folder tree (and the FK ON DELETE SET NULL on
     # ``documents.folder_id`` cleans up the document rows).
-    knowledge_base_id = Column(Integer, ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False)
+    knowledge_base_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False
+    )
     # Parent folder. Self-FK with ON DELETE CASCADE so removing
     # a parent recursively removes children (the SQL is the
     # safety net; the service-layer BFS does the soft delete
     # in a single UPDATE for visibility).
-    parent_id = Column(Integer, ForeignKey("document_folders.id", ondelete="CASCADE"), nullable=True)
+    parent_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("document_folders.id", ondelete="CASCADE"), nullable=True
+    )
     # Display name. Forward slashes rejected at the API layer
     # (spec §9.2 — UX ambiguity with path parsing).
-    name = Column(String(100), nullable=False)
-    description = Column(Text, nullable=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Sibling ordering. Lower numbers first; equal numbers fall
     # back to id. ``order_index`` is independent of name so the
     # user can pin a hot folder to the top without renaming.
-    order_index = Column(Integer, default=0, nullable=False)
+    order_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     # Creator. Nullable + SET NULL for the same reason as
     # ``Workspace.owner_id``.
-    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     # Soft-delete tombstone. NULL = active; non-NULL = the
     # deletion timestamp. List endpoints filter
     # ``deleted_at IS NULL``.
-    deleted_at = Column(DateTime, nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

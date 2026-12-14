@@ -1,11 +1,14 @@
-from sqlalchemy import Column, String, Boolean, Integer
+from sqlalchemy import Boolean, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
 from lumen_models.base import BaseModel
 
 
 class Tenant(BaseModel):
     __tablename__ = "tenants"
 
-    name = Column(String(100), nullable=False, index=True)
-    code = Column(String(50), unique=True, nullable=False, index=True)
-    status = Column(Boolean, default=True)
-    max_users = Column(Integer, default=10)
+    name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(
+        String(50), unique=True, nullable=False, index=True
+    )
+    status: Mapped[bool | None] = mapped_column(Boolean, default=True)
+    max_users: Mapped[int | None] = mapped_column(Integer, default=10)

@@ -14,7 +14,8 @@ Spec: ``docs-internal/superpowers/specs/2026-08-27-workspace-rbac.md`` § 3.1.
 """
 from __future__ import annotations
 
-from sqlalchemy import Column, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
 
 from lumen_models.base import BaseModel
 
@@ -31,13 +32,13 @@ class WorkspaceMemberPermission(BaseModel):
 
     __tablename__ = "workspace_member_permissions"
 
-    workspace_id = Column(
+    workspace_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("workspaces.id", ondelete="CASCADE"),
         nullable=False,
         comment="FK -> workspaces.id; ON DELETE CASCADE drops the grants with the workspace",
     )
-    user_id = Column(
+    user_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
@@ -45,12 +46,12 @@ class WorkspaceMemberPermission(BaseModel):
     )
     # permission token, e.g. ``kb.read`` / ``document.create``.
     # String(64) per spec §3.1.
-    permission = Column(
+    permission: Mapped[str] = mapped_column(
         String(64),
         nullable=False,
         comment="ACL permission token (e.g. 'kb.read', 'document.create'); see permission_service._PERM_IMPLIES",
     )
-    granted_by = Column(
+    granted_by: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,

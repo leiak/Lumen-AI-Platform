@@ -32,8 +32,9 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import (
-    Column,
     DateTime,
     ForeignKey,
     Index,
@@ -42,6 +43,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+
+from sqlalchemy.orm import Mapped, mapped_column
 
 from lumen_models.base import BaseModel
 
@@ -86,47 +89,49 @@ class AgentMemoryBlock(BaseModel):
     __tablename__ = "agent_memory_blocks"
 
     # === 归属 ===
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False, index=True
+    )
 
     # === 作用域(lesson 09)===
-    scope = Column(String(20), nullable=False, index=True)
-    scope_key = Column(String(128), nullable=False)
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    scope_key: Mapped[str] = mapped_column(String(128), nullable=False)
 
     # === 层(lesson 08)===
-    block_type = Column(String(20), nullable=False, index=True)
+    block_type: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
 
     # === 内容 ===
-    label = Column(String(64), nullable=False)
-    content = Column(Text, nullable=False)
+    label: Mapped[str] = mapped_column(String(64), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
     # 告诉模型"这个块什么时候该改"(lesson 08 的 description 语义)。
-    description = Column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 字符上限 —— 接近上限要触发巩固(lesson 08 block bloat)。
-    limit_chars = Column(Integer, nullable=True)
+    limit_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # 大产物外置只留路径(lesson 34);content 只留摘要。
-    content_ref = Column(String(255), nullable=True)
+    content_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     # === 版本链(lesson 08)===
-    version = Column(Integer, nullable=False, default=1)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     # 被哪个版本取代 —— core 块改写时旧行指过来。
-    superseded_by = Column(Integer, nullable=True)
+    superseded_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # === 失效(lesson 08 / 09:矛盾时 invalidate 不 delete)===
-    invalidated_at = Column(DateTime, nullable=True)
-    invalidated_reason = Column(String(255), nullable=True)
+    invalidated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    invalidated_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     # === 来源引用(lesson 07 引用契约)===
-    session_id = Column(String(64), nullable=True)
-    turn_id = Column(String(64), nullable=True)
+    session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    turn_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # 来源标签 —— 与 P1-4 的 source tag 体系对齐(agent / user / imported …)。
-    source = Column(String(32), nullable=False, default="agent")
+    source: Mapped[str] = mapped_column(String(32), nullable=False, default="agent")
 
     # === 排序权重(lesson 09)===
-    importance = Column(Integer, nullable=False, default=5)
+    importance: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
 
     # core 块的 slot_key(= label);recall / archival 留空。
     # 配合下面的条件唯一约束:core 行 slot_key 非空 → 同一 label 不会有两个
     # 版本号;recall / archival 行 slot_key 为 NULL → MySQL 允许多行。
-    slot_key = Column(String(64), nullable=True)
+    slot_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         # 检索主路径:scope 过滤 + block_type 过滤 + 时间倒序。

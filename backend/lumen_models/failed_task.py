@@ -28,7 +28,6 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
-    Column,
     DateTime,
     ForeignKey,
     Index,
@@ -37,6 +36,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.orm import Mapped, mapped_column
 
 from lumen_models.base import BaseModel
 
@@ -55,31 +55,39 @@ class FailedTask(BaseModel):
 
     __tablename__ = "failed_tasks"
 
-    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     # 跨租户 admin 视图:tenant_id NULL 表示 task 跟租户无关(系统级 task)
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=True, index=True)
-    task_id = Column(String(64), nullable=False, unique=True, index=True)
-    task_name = Column(String(200), nullable=False, index=True)
-    queue = Column(String(50), nullable=True)
-    args_json = Column(JSON, nullable=True)
-    kwargs_json = Column(JSON, nullable=True)
-    traceback_text = Column(Text, nullable=True)
-    retry_count = Column(Integer, default=0, nullable=False)
-    max_retries_reached = Column(Boolean, default=False, nullable=False)
-    first_failed_at = Column(
+    tenant_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=True, index=True
+    )
+    task_id: Mapped[str] = mapped_column(
+        String(64), nullable=False, unique=True, index=True
+    )
+    task_name: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    queue: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    args_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    kwargs_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    traceback_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_retries_reached: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    first_failed_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, nullable=False,
     )
-    last_failed_at = Column(
+    last_failed_at: Mapped[datetime] = mapped_column(
         DateTime,
         default=datetime.utcnow,
         onupdate=datetime.utcnow,
         nullable=False,
     )
     # trace_id VARCHAR(32) 跟 lumen_core.tracing.set_trace_id 设的 32 字符 hex 一致
-    trace_id = Column(String(32), nullable=True, index=True)
+    trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     # admin 处理的标记
-    acknowledged_at = Column(DateTime, nullable=True)
-    acknowledged_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    acknowledged_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True
+    )
 
     __table_args__ = (
         Index("ix_failed_tasks_unacknowledged", "acknowledged_at", "last_failed_at"),

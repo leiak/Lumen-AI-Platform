@@ -35,12 +35,17 @@ Design notes:
 
 Spec: docs-internal/superpowers/specs/m37-rag-evaluation.md §4.1
 """
+from typing import TYPE_CHECKING, List
+
 from sqlalchemy import (
-    Column, Integer, String, Text, JSON, ForeignKey, Index,
+    Integer, String, Text, JSON, ForeignKey, Index,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from lumen_models.base import BaseModel
+
+if TYPE_CHECKING:  # pragma: no cover - 仅供类型检查器解析前向引用
+    from lumen_models.knowledge import KnowledgeBase
 
 
 class EvalDataset(BaseModel):
@@ -49,7 +54,7 @@ class EvalDataset(BaseModel):
     # KB this dataset evaluates. Tenant isolation is enforced
     # via JOIN on knowledge_bases.tenant_id at the API layer
     # (mirrors the Document / FAQEntry convention).
-    kb_id = Column(
+    kb_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("knowledge_bases.id", ondelete="CASCADE"),
         nullable=False,
@@ -57,42 +62,42 @@ class EvalDataset(BaseModel):
         comment="关联知识库 ID,CASCADE 删除",
     )
     # NULL = 内置 / 全局可见 builtin dataset,所有租户可读
-    tenant_id = Column(
+    tenant_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("tenants.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
         comment="NULL = 全局 builtin,数字 = 私有 tenant",
     )
-    name = Column(String(200), nullable=False)
-    description = Column(Text, nullable=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # "manual" / "imported" / "synthetic" —— 项目惯例不用 MySQL ENUM
-    source = Column(
+    source: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
         default="manual",
         comment="manual | imported | synthetic",
     )
     # 1 启用 / 0 停用 —— Integer 0/1 跟项目其它 status 字段一致
-    is_active = Column(
+    is_active: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
         default=1,
         comment="1 启用 / 0 停用",
     )
-    created_by = Column(
+    created_by: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
         comment="NULL = 内置种子数据集",
     )
 
-    items = relationship(
+    items: Mapped[List["EvalDatasetItem"]] = relationship(
         "EvalDatasetItem",
         back_populates="dataset",
         cascade="all, delete-orphan",
     )
-    kb = relationship("KnowledgeBase")
+    kb: Mapped["KnowledgeBase"] = relationship("KnowledgeBase")
 
     __table_args__ = (
         Index("ix_eval_datasets_kb_active", "kb_id", "is_active"),
@@ -102,49 +107,49 @@ class EvalDataset(BaseModel):
 class EvalDatasetItem(BaseModel):
     __tablename__ = "eval_dataset_items"
 
-    dataset_id = Column(
+    dataset_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("eval_datasets.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
         comment="父 dataset,CASCADE 删除",
     )
-    query = Column(Text, nullable=False, comment="评测 query,纯文本")
+    query: Mapped[str] = mapped_column(Text, nullable=False, comment="评测 query,纯文本")
     # JSON list of int: expected document IDs that should appear in
     # top-k. The runner turns this into a relevance set for retrieval
     # metrics. Empty list == "out of scope" item (answer metric only).
-    expected_doc_ids = Column(
+    expected_doc_ids: Mapped[dict] = mapped_column(
         JSON,
         nullable=False,
         comment="期望命中的 document_id 列表,JSON 数组",
     )
-    expected_answer = Column(
+    expected_answer: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
         comment="ground truth 答案,可选,LLM judge 用",
     )
-    answer_keywords = Column(
+    answer_keywords: Mapped[dict | None] = mapped_column(
         JSON,
         nullable=True,
         comment="期望答案关键词,JSON 字符串数组,keyword_hit_rate 用",
     )
     # "factual" / "reasoning" / "multi_hop" / "keyword_heavy" / "out_of_scope"
-    category = Column(
+    category: Mapped[str | None] = mapped_column(
         String(64),
         nullable=True,
         index=True,
         comment="factual | reasoning | multi_hop | keyword_heavy | out_of_scope",
     )
     # "easy" / "medium" / "hard"
-    difficulty = Column(
+    difficulty: Mapped[str | None] = mapped_column(
         String(20),
         nullable=True,
         default="medium",
         comment="easy | medium | hard",
     )
-    notes = Column(Text, nullable=True, comment="研发 / QA 备注")
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True, comment="研发 / QA 备注")
 
-    dataset = relationship("EvalDataset", back_populates="items")
+    dataset: Mapped["EvalDataset"] = relationship("EvalDataset", back_populates="items")
 
     __table_args__ = (
         Index("ix_eval_dataset_items_ds_category", "dataset_id", "category"),

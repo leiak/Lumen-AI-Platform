@@ -21,8 +21,10 @@ Spec: docs-internal/superpowers/specs/m37-rag-evaluation.md §4.2
 Plan: docs-internal/superpowers/plans/m37-plan.md CP3 T8
 """
 
+from datetime import datetime
+from typing import TYPE_CHECKING, List
+
 from sqlalchemy import (
-    Column,
     DateTime,
     ForeignKey,
     Index,
@@ -31,9 +33,12 @@ from sqlalchemy import (
     Text,
     JSON,
 )
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import BaseModel
+
+if TYPE_CHECKING:  # pragma: no cover - 仅供类型检查器解析前向引用
+    from lumen_models.eval_dataset import EvalDataset
 
 
 # M37.2 status 取值集合(写在 ORM docstring 里,避免反复查 spec):
@@ -58,7 +63,7 @@ class EvalRun(BaseModel):
 
     __tablename__ = "eval_runs"
 
-    dataset_id = Column(
+    dataset_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("eval_datasets.id", ondelete="CASCADE"),
         nullable=False,
@@ -78,13 +83,13 @@ class EvalRun(BaseModel):
     #   name: str,                  # 用户起的 run 别名
     #   ...
     # }
-    config_json = Column(
+    config_json: Mapped[dict] = mapped_column(
         JSON,
         nullable=False,
         comment="评测参数全集(JSON),含 search_weights / top_k / rerank / judge model 等",
     )
 
-    status = Column(
+    status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
         default="pending",
@@ -93,34 +98,34 @@ class EvalRun(BaseModel):
 
     # 进度字段:total_items 在启动时一次性写入 dataset 的 item 数,
     # completed_items 每跑完 1 条 +1,前端轮询看进度
-    total_items = Column(Integer, nullable=False, default=0)
-    completed_items = Column(Integer, nullable=False, default=0)
+    total_items: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    completed_items: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     # 整体聚合指标(JSON),格式见 spec §4.2 示例:
     #   {retrieval: {...}, answer: {...}, by_category: {...}, by_difficulty: {...}}
-    metrics_json = Column(
+    metrics_json: Mapped[dict | None] = mapped_column(
         JSON,
         nullable=True,
         comment="整体聚合指标;所有 results 写完后由 report.py 一次性生成",
     )
 
     # 自动生成的 Markdown 报告(≤ 50KB),dashboard 直接渲染
-    report_markdown = Column(
+    report_markdown: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
         comment="自动生成的 Markdown 报告,≤ 50KB;dashboard 直接渲染",
     )
 
-    error_message = Column(
+    error_message: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
         comment="status=failed 时的 root cause,前端展示",
     )
 
-    started_at = Column(DateTime, nullable=True)
-    finished_at = Column(DateTime, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
-    created_by = Column(
+    created_by: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
@@ -128,7 +133,7 @@ class EvalRun(BaseModel):
     )
 
     # 关联 EmbeddingCallLog / LLMCallLog 的 trace_id,便于 dashboard 跳转
-    trace_id = Column(
+    trace_id: Mapped[str | None] = mapped_column(
         String(36),
         nullable=True,
         index=True,
@@ -136,8 +141,8 @@ class EvalRun(BaseModel):
     )
 
     # 关系
-    dataset = relationship("EvalDataset", backref="runs")
-    results = relationship(
+    dataset: Mapped["EvalDataset"] = relationship("EvalDataset", backref="runs")
+    results: Mapped[List["EvalRunResult"]] = relationship(
         "EvalRunResult",
         backref="run",
         cascade="all, delete-orphan",
@@ -160,14 +165,14 @@ class EvalRunResult(BaseModel):
 
     __tablename__ = "eval_run_results"
 
-    run_id = Column(
+    run_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("eval_runs.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
         comment="关联 eval_runs.id;run 删了 CASCADE 清 results",
     )
-    item_id = Column(
+    item_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("eval_dataset_items.id", ondelete="CASCADE"),
         nullable=False,
@@ -177,34 +182,34 @@ class EvalRunResult(BaseModel):
 
     # query 冗余存 —— item 可能被改 / 删,这里保留评测当时的 query 文本
     # 供 report 渲染 + audit
-    query = Column(Text, nullable=False, comment="评测当时的 query 文本(冗余)")
+    query: Mapped[str] = mapped_column(Text, nullable=False, comment="评测当时的 query 文本(冗余)")
 
     # 检索明细:实际命中的 doc_ids + 每个 doc 的 score + 截断后的 chunk text
-    retrieved_doc_ids = Column(
+    retrieved_doc_ids: Mapped[dict] = mapped_column(
         JSON,
         nullable=False,
         comment="实际检索命中的 document id 列表(JSON list[int])",
     )
-    retrieval_scores = Column(
+    retrieval_scores: Mapped[dict] = mapped_column(
         JSON,
         nullable=False,
         comment="每个 doc 的 score(JSON list[float]),与 retrieved_doc_ids 同序",
     )
-    retrieved_contexts = Column(
+    retrieved_contexts: Mapped[dict | None] = mapped_column(
         JSON,
         nullable=True,
         comment="截断后的 chunk text 列表(≤ 200 字/个),供 audit + judge faithfulness",
     )
 
     # RAG 生成的答案(answer 阶段调 chat),None 表示 answer 阶段崩了
-    answer = Column(
+    answer: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
         comment="LLM 生成的最终答案(RAG 拼装);None = answer 阶段失败",
     )
 
     # 检索指标(JSON):{hit_at_5, hit_at_10, mrr, ndcg_at_10, recall_at_10}
-    retrieval_metrics = Column(
+    retrieval_metrics: Mapped[dict] = mapped_column(
         JSON,
         nullable=False,
         comment="检索指标:hit_at_5/10, mrr, ndcg_at_10, recall_at_10",
@@ -212,33 +217,33 @@ class EvalRunResult(BaseModel):
 
     # 答案指标(JSON):{faithfulness, answer_relevancy, keyword_hit_rate}
     # None 表示没跑答案指标(例如 out_of_scope 类跳过 answer 阶段)
-    answer_metrics = Column(
+    answer_metrics: Mapped[dict | None] = mapped_column(
         JSON,
         nullable=True,
         comment="答案指标:faithfulness/answer_relevancy(0/1/2)+ keyword_hit_rate(0~1)",
     )
 
     # judge 调用详情,审计用:[{metric, score, reasoning, llm_call_log_id}, ...]
-    llm_judge_calls = Column(
+    llm_judge_calls: Mapped[dict | None] = mapped_column(
         JSON,
         nullable=True,
         comment="judge LLM 调用详情(供 audit / faithfulness=0 时回看 reasoning)",
     )
 
-    latency_ms = Column(
+    latency_ms: Mapped[int | None] = mapped_column(
         Integer,
         nullable=True,
         comment="单条 item 总耗时(retrieval + answer + judge),report 用 p50/p95",
     )
 
     # 关联本次检索期间的 EmbeddingCallLog 行 id 列表 —— 跳转 trace
-    embedding_call_log_ids = Column(
+    embedding_call_log_ids: Mapped[dict | None] = mapped_column(
         JSON,
         nullable=True,
         comment="本次检索期间的 EmbeddingCallLog 行 id 列表(跳转 trace 用)",
     )
 
-    error_message = Column(
+    error_message: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
         comment="单条 item 跑崩时的 root cause;run.status 仍 completed 但本行失败",

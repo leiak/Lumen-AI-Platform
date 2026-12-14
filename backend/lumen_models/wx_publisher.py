@@ -2,8 +2,9 @@
 
 Spec: docs/superpowers/specs/2026-06-17-wx-publisher-design.md §3
 """
+from datetime import datetime
+
 from sqlalchemy import (
-    Column,
     Computed,
     Integer,
     String,
@@ -16,6 +17,7 @@ from sqlalchemy import (
     Index,
     UniqueConstraint,
 )
+from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.dialects.mysql import LONGTEXT, MEDIUMBLOB
 from lumen_models.base import BaseModel
 
@@ -27,31 +29,39 @@ class WxAccount(BaseModel):
     # (BaseModel only provides id + timestamps; tenant_id is a
     # project-wide convention, see models/image_generation.py /
     # models/knowledge.py).
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
-    app_id = Column(String(50), nullable=False)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False, index=True
+    )
+    app_id: Mapped[str] = mapped_column(String(50), nullable=False)
     # Spec §3.1: VARBINARY(512) — AppSecret is encrypted with
     # cryptography.fernet before being persisted. SQLAlchemy's
     # ``LargeBinary(length=512)`` maps to VARBINARY(512) in MySQL
     # (same pattern as image_generation.py:34's MEDIUMBLOB thumbnail).
-    app_secret_encrypted = Column(
+    app_secret_encrypted: Mapped[bytes] = mapped_column(
         LargeBinary(length=512),  # type: ignore[arg-type]
         nullable=False,
     )
-    name = Column(String(100), nullable=False)
-    account_type = Column(String(20), nullable=False, default="subscription")
-    is_mock = Column(Boolean, nullable=False, default=True)
-    access_token = Column(String(512), nullable=True)
-    access_token_expires_at = Column(DateTime, nullable=True)
-    ip_whitelist = Column(Text, nullable=True)
-    last_verified_at = Column(DateTime, nullable=True)
-    is_active = Column(Boolean, nullable=False, default=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    account_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="subscription"
+    )
+    is_mock: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    access_token: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    access_token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True
+    )
+    ip_whitelist: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     # Phase 1 Group A 3.4 (2026-09-04):VIRTUAL GENERATED 列,active 行 =
     # 原 app_id,弱删行(``is_active=0``)= NULL;让
     # ``uk_wx_accounts_tenant_appid`` UNIQUE 落在 dedup 列上,实现"弱删后
     # 同 tenant 内 app_id 可复用"。
-    wx_accounts_dedup_key = Column(
+    wx_accounts_dedup_key: Mapped[str | None] = mapped_column(
         String(50),
         Computed(
             "CASE WHEN is_active = 1 THEN app_id ELSE NULL END",
@@ -83,22 +93,26 @@ class WxAccount(BaseModel):
 class WxTemplate(BaseModel):
     __tablename__ = "wx_templates"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    name = Column(String(100), nullable=False)
-    category = Column(String(50), nullable=False, index=True)
-    description = Column(String(500), nullable=True)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    category: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     # Spec §3.2: LONGTEXT for HTML body (multi-MB templates expected
     # for magazine-style designs). Use MySQL-specific LONGTEXT type so
     # ``Base.metadata.create_all`` produces the right column type on
     # our MySQL deployment.
-    html_body = Column(LONGTEXT, nullable=False)
-    css_variables = Column(JSON, nullable=False)
-    preview_html = Column(LONGTEXT, nullable=True)
+    html_body: Mapped[str] = mapped_column(LONGTEXT, nullable=False)
+    css_variables: Mapped[dict] = mapped_column(JSON, nullable=False)
+    preview_html: Mapped[str | None] = mapped_column(LONGTEXT, nullable=True)
     # Spec §3.2: MEDIUMBLOB (16MB cap). 256x256 JPEG ~10-30KB, well under.
-    thumbnail = Column(MEDIUMBLOB, nullable=True)
-    is_system = Column(Boolean, nullable=False, default=False)
-    created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
-    usage_count = Column(Integer, nullable=False, default=0)
+    thumbnail: Mapped[bytes | None] = mapped_column(MEDIUMBLOB, nullable=True)
+    is_system: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False
+    )
+    usage_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     __table_args__ = (
         Index("idx_wx_templates_tenant_category", "tenant_id", "category"),
@@ -108,49 +122,57 @@ class WxTemplate(BaseModel):
 class WxDraft(BaseModel):
     __tablename__ = "wx_drafts"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False, index=True
+    )
     # Spec §3.3: account_id ON DELETE SET NULL — removing the bound
     # account should not cascade-delete the draft (we keep the draft
     # and let the user re-bind a different account).
-    account_id = Column(
+    account_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("wx_accounts.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
-    template_id = Column(
+    template_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("wx_templates.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
-    title = Column(String(200), nullable=False)
-    summary = Column(String(500), nullable=True)
-    author = Column(String(50), nullable=True)
-    content_markdown = Column(LONGTEXT, nullable=False)
-    content_html = Column(LONGTEXT, nullable=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    summary: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    author: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    content_markdown: Mapped[str] = mapped_column(LONGTEXT, nullable=False)
+    content_html: Mapped[str | None] = mapped_column(LONGTEXT, nullable=True)
     # Spec §3.3: cover_image_id FK to generated_images, SET NULL on delete.
-    cover_image_id = Column(
+    cover_image_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("generated_images.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
-    cover_url = Column(String(500), nullable=True)
-    status = Column(String(20), nullable=False, default="draft", index=True)
+    cover_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="draft", index=True
+    )
     # Spec §3.3: kb_id FK to knowledge_bases, SET NULL on delete.
-    kb_id = Column(
+    kb_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("knowledge_bases.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
-    tags = Column(JSON, nullable=True)
-    scheduled_at = Column(DateTime, nullable=True, index=True)
-    published_at = Column(DateTime, nullable=True)
-    wechat_media_id = Column(String(100), nullable=True)
-    error_message = Column(Text, nullable=True)
+    tags: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    scheduled_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, index=True
+    )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    wechat_media_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (
         Index("idx_wx_drafts_tenant_status", "tenant_id", "status"),
@@ -161,23 +183,25 @@ class WxDraft(BaseModel):
 class WxDraftSection(BaseModel):
     __tablename__ = "wx_draft_sections"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False, index=True
+    )
     # Spec §3.4: draft_id ON DELETE CASCADE — sections are owned by their
     # draft; deleting a draft sweeps its sections atomically.
-    draft_id = Column(
+    draft_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("wx_drafts.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
-    order_index = Column(Integer, nullable=False)
-    heading = Column(String(200), nullable=True)
-    content_markdown = Column(LONGTEXT, nullable=False)
-    content_html = Column(LONGTEXT, nullable=True)
-    ai_prompt = Column(Text, nullable=True)
+    order_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    heading: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    content_markdown: Mapped[str] = mapped_column(LONGTEXT, nullable=False)
+    content_html: Mapped[str | None] = mapped_column(LONGTEXT, nullable=True)
+    ai_prompt: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Spec §3.4: ai_model_config_id FK to model_configs, SET NULL on delete
     # (deleting an old model shouldn't nuke section history).
-    ai_model_config_id = Column(
+    ai_model_config_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("model_configs.id", ondelete="SET NULL"),
         nullable=True,
@@ -196,22 +220,26 @@ class WxDraftSection(BaseModel):
 class WxMaterial(BaseModel):
     __tablename__ = "wx_materials"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
-    title = Column(String(200), nullable=False)
-    content = Column(LONGTEXT, nullable=False)
-    source_type = Column(String(20), nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False, index=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[str] = mapped_column(LONGTEXT, nullable=False)
+    source_type: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     # Spec §3.5: kb_chunk_id FK to document_chunks, SET NULL on delete
     # (deleting a KB chunk shouldn't cascade-delete the material —
     # the material still has its own copy of the content).
-    kb_chunk_id = Column(
+    kb_chunk_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("document_chunks.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
-    tags = Column(JSON, nullable=True)
-    is_used = Column(Boolean, nullable=False, default=False)
+    tags: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    is_used: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     __table_args__ = (
         Index("idx_wx_materials_tenant_source", "tenant_id", "source_type"),
@@ -221,11 +249,13 @@ class WxMaterial(BaseModel):
 class WxPublishRecord(BaseModel):
     __tablename__ = "wx_publish_records"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False, index=True
+    )
     # Spec §3.6: draft_id ON DELETE CASCADE — the publish record is
     # useless without its source draft, and "soft-deleted" drafts are
     # handled via wx_drafts.status, not row deletion.
-    draft_id = Column(
+    draft_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("wx_drafts.id", ondelete="CASCADE"),
         nullable=False,
@@ -234,17 +264,19 @@ class WxPublishRecord(BaseModel):
     # Spec §3.6: account_id ON DELETE RESTRICT — never allow an account
     # to be hard-deleted while publish history still references it
     # (audit trail integrity).
-    account_id = Column(
+    account_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("wx_accounts.id", ondelete="RESTRICT"),
         nullable=False,
     )
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
-    wechat_media_id = Column(String(100), nullable=True)
-    wechat_msg_id = Column(String(100), nullable=True)
-    status = Column(String(20), nullable=False, index=True)
-    error_code = Column(String(50), nullable=True)
-    error_message = Column(Text, nullable=True)
-    duration_ms = Column(Integer, nullable=True)
-    started_at = Column(DateTime, nullable=True)
-    completed_at = Column(DateTime, nullable=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=False, index=True
+    )
+    wechat_media_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    wechat_msg_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    error_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

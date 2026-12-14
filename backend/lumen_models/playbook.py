@@ -11,28 +11,33 @@ are not editable / deletable by tenants — the API guards these.
 
 Spec: docs-internal/superpowers/specs/M35-playbook-schema.md
 """
-from sqlalchemy import Column, Integer, String, Text, JSON, ForeignKey, Index, Boolean
+from sqlalchemy import Integer, String, Text, JSON, ForeignKey, Index, Boolean
+from sqlalchemy.orm import Mapped, mapped_column
 from lumen_models.base import BaseModel
 
 
 class Playbook(BaseModel):
     __tablename__ = "playbooks"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    name = Column(String(100), nullable=False, index=True)
-    description = Column(Text, nullable=True)
-    yaml_content = Column(Text, nullable=False)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    yaml_content: Mapped[str] = mapped_column(Text, nullable=False)
     # Parsed style tokens (dict). Populated by PlaybookService on create/update.
-    style_tokens = Column(JSON, nullable=True)
+    style_tokens: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Scope: list[str] of applicable targets, e.g. ["image", "tts", "video"].
     # Used by the API filter ``?scope=image`` and the inject helper's
     # ``validate_scope`` check.
-    scope = Column(JSON, nullable=True)
+    scope: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Built-in playbooks are seeded by lumen_scripts.seed_m35_default_models.
     # API endpoints refuse to update or delete these.
-    is_builtin = Column(Boolean, nullable=False, default=False)
+    is_builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Nullable: built-ins don't have a creator.
-    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id"), nullable=True
+    )
 
     __table_args__ = (
         # A tenant can have many playbooks but only one with a given name

@@ -27,8 +27,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import (
-    Column,
     DateTime,
     Float,
     ForeignKey,
@@ -38,6 +39,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+
+from sqlalchemy.orm import Mapped, mapped_column
 
 from lumen_models.base import BaseModel
 
@@ -93,35 +96,37 @@ class AgentReflection(BaseModel):
     __tablename__ = "agent_reflections"
 
     # === 归属 ===
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False, index=True
+    )
 
     # === 作用域(lesson 03 scope 政策)===
-    scope = Column(String(20), nullable=False, index=True)
-    scope_key = Column(String(128), nullable=False)
+    scope: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    scope_key: Mapped[str] = mapped_column(String(128), nullable=False)
     #: 任务类名 —— 即使 scope 是 user,也要记住这条教训属于哪类任务。
-    task_class = Column(String(128), nullable=False, index=True)
+    task_class: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
 
-    agent_id = Column(Integer, nullable=True, index=True)
-    user_id = Column(Integer, nullable=True, index=True)
+    agent_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
 
     # === 试次(lesson 03:TTL 按试次计数,不按墙钟)===
     #: 来源试次标识 —— ``agent_runs.run_id``(trace_id 同源)。
-    trial_id = Column(String(64), nullable=True, index=True)
+    trial_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     #: 写下这条教训时的作用域内试次序号。
-    trial_seq = Column(Integer, nullable=False, default=0)
+    trial_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     #: 还能活多少次试次(默认 10;课程建议值)。
-    ttl_trials = Column(Integer, nullable=False, default=10)
+    ttl_trials: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
 
     # === 内容 ===
-    content = Column(Text, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
     #: 触发这次反思的失败类型,见 ``FailureKind``。
-    failure_kind = Column(String(32), nullable=False, index=True)
+    failure_kind: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     #: 评估器给的分数(如果有)—— 低于阈值才允许反思。
-    evaluator_score = Column(Float, nullable=True)
+    evaluator_score: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     # === 失效(去重淘汰 / 压缩合并时用;行留着可审计)===
-    invalidated_at = Column(DateTime, nullable=True)
-    invalidated_reason = Column(String(255), nullable=True)
+    invalidated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    invalidated_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     __table_args__ = (
         # 主读取路径:按作用域取最近若干条,再按试次序号判 TTL。
@@ -153,10 +158,12 @@ class AgentReflectionCounter(BaseModel):
 
     __tablename__ = "agent_reflection_counters"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False)
-    scope = Column(String(20), nullable=False)
-    scope_key = Column(String(128), nullable=False)
-    trial_seq = Column(Integer, nullable=False, default=0)
+    tenant_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("tenants.id"), nullable=False
+    )
+    scope: Mapped[str] = mapped_column(String(20), nullable=False)
+    scope_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    trial_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     __table_args__ = (
         UniqueConstraint(

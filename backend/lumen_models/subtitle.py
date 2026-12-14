@@ -7,30 +7,32 @@ GeneratedAudio row, useful for "Generate+Subtitle" composite actions.
 
 Spec: docs-internal/superpowers/specs/M35-overview.md
 """
-from sqlalchemy import Column, Integer, String, Text, ForeignKey, Index
+from sqlalchemy import Integer, String, Text, ForeignKey, Index
+from sqlalchemy.orm import Mapped, mapped_column
+
 from lumen_models.base import BaseModel
 
 
 class Subtitle(BaseModel):
     __tablename__ = "subtitles"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     # Optional link back to the TTS job that produced the audio track
-    tts_job_id = Column(
+    tts_job_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("generated_audios.id", ondelete="SET NULL"),
         nullable=True, index=True,
     )
 
-    source_type = Column(String(20), nullable=False, default="script")
+    source_type: Mapped[str] = mapped_column(String(20), nullable=False, default="script")
     # Currently only "script" (M35); M36 will add "audio" (Whisper path).
-    language = Column(String(10), nullable=False, default="zh-CN")
-    format = Column(String(10), nullable=False, default="srt")
+    language: Mapped[str] = mapped_column(String(10), nullable=False, default="zh-CN")
+    format: Mapped[str] = mapped_column(String(10), nullable=False, default="srt")
 
-    content = Column(Text, nullable=False)
-    cue_count = Column(Integer, nullable=False, default=0)
-    duration_ms = Column(Integer, nullable=False, default=0)
-    char_count = Column(Integer, nullable=False, default=0)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    cue_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    char_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
     __table_args__ = (
         Index(

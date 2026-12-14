@@ -6,47 +6,51 @@ running → completed/failed and writes the audio bytes to disk.
 
 Spec: docs-internal/superpowers/specs/M35-overview.md
 """
+from datetime import datetime
+
 from sqlalchemy import (
-    Column, Integer, String, Text, JSON, ForeignKey, Index, DateTime,
+    Integer, String, Text, JSON, ForeignKey, Index, DateTime,
 )
+from sqlalchemy.orm import Mapped, mapped_column
+
 from lumen_models.base import BaseModel
 
 
 class GeneratedAudio(BaseModel):
     __tablename__ = "generated_audios"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     # Optional link back to a chat conversation that triggered the request
-    conversation_id = Column(Integer, ForeignKey("conversations.id"), nullable=True, index=True)
+    conversation_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("conversations.id"), nullable=True, index=True)
     # The TTS-capable ModelConfig that produced (or is producing) the audio
-    model_config_id = Column(
+    model_config_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("model_configs.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
     # Optional playbook that enriched the input (style direction, voice tone)
-    playbook_id = Column(Integer, ForeignKey("playbooks.id"), nullable=True, index=True)
+    playbook_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("playbooks.id"), nullable=True, index=True)
 
-    text = Column(Text, nullable=False)
-    voice = Column(String(100), nullable=False, default="default")
-    speed = Column(String(10), nullable=False, default="1.0")
-    format = Column(String(10), nullable=False, default="mp3")
-    params = Column(JSON, nullable=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    voice: Mapped[str] = mapped_column(String(100), nullable=False, default="default")
+    speed: Mapped[str] = mapped_column(String(10), nullable=False, default="1.0")
+    format: Mapped[str] = mapped_column(String(10), nullable=False, default="mp3")
+    params: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
-    file_path = Column(String(500), nullable=False, default="")
-    file_size = Column(Integer, nullable=False, default=0)
-    mime_type = Column(String(50), nullable=False, default="audio/mpeg")
-    duration_ms = Column(Integer, nullable=True)
-    char_count = Column(Integer, nullable=False, default=0)
-    cost_usd = Column(String(20), nullable=True)
+    file_path: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    mime_type: Mapped[str] = mapped_column(String(50), nullable=False, default="audio/mpeg")
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    char_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cost_usd: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
-    status = Column(String(20), nullable=False, default="pending")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     # pending / running / completed / failed / cancelled
-    error_message = Column(Text, nullable=True)
-    started_at = Column(DateTime, nullable=True)
-    finished_at = Column(DateTime, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (
         Index(

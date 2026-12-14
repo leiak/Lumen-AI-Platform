@@ -1,4 +1,7 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, JSON, Index
+from datetime import datetime
+
+from sqlalchemy import Integer, String, Text, DateTime, ForeignKey, JSON, Index
+from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 from lumen_models.base import Base
 
@@ -7,16 +10,16 @@ class MCPServer(Base):
     """MCP Server configuration stored in database"""
     __tablename__ = "mcp_servers"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    name = Column(String(100), nullable=False)
-    url = Column(String(500), nullable=False)
-    auth_token = Column(String(500), nullable=True)  # Encrypted
-    status = Column(String(20), default="disconnected")  # connected, disconnected, error
-    capabilities = Column(JSON, nullable=True)  # Server capabilities
-    config = Column(JSON, nullable=True)  # Additional config
-    created_at = Column(DateTime, server_default=func.now())
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    url: Mapped[str] = mapped_column(String(500), nullable=False)
+    auth_token: Mapped[str | None] = mapped_column(String(500), nullable=True)  # Encrypted
+    status: Mapped[str | None] = mapped_column(String(20), default="disconnected")  # connected, disconnected, error
+    capabilities: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # Server capabilities
+    config: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # Additional config
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
     __table_args__ = (
         Index("idx_mcp_tenant_name", "tenant_id", "name", unique=True),
@@ -30,16 +33,16 @@ class MCPTool(Base):
     """MCP Tool definition stored in database"""
     __tablename__ = "mcp_tools"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    server_id = Column(Integer, ForeignKey("mcp_servers.id"), nullable=False)
-    name = Column(String(100), nullable=False)
-    description = Column(Text, nullable=True)
-    input_schema = Column(JSON, nullable=False)  # JSON Schema for tool input
-    output_schema = Column(JSON, nullable=True)  # JSON Schema for tool output
-    is_enabled = Column(Integer, default=1)  # 1= enabled, 0=disabled
-    created_at = Column(DateTime, server_default=func.now())
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    server_id: Mapped[int] = mapped_column(Integer, ForeignKey("mcp_servers.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    input_schema: Mapped[dict] = mapped_column(JSON, nullable=False)  # JSON Schema for tool input
+    output_schema: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # JSON Schema for tool output
+    is_enabled: Mapped[int | None] = mapped_column(Integer, default=1)  # 1= enabled, 0=disabled
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
     __table_args__ = (
         Index("idx_mcp_tool_tenant_server", "tenant_id", "server_id"),
@@ -54,16 +57,16 @@ class MCPToolExecution(Base):
     """MCP Tool execution log for debugging and analytics"""
     __tablename__ = "mcp_tool_executions"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    tool_id = Column(Integer, ForeignKey("mcp_tools.id"), nullable=False)
-    server_id = Column(Integer, ForeignKey("mcp_servers.id"), nullable=False)
-    input_data = Column(JSON, nullable=False)
-    output_data = Column(JSON, nullable=True)
-    error = Column(Text, nullable=True)
-    status = Column(String(20), default="pending")  # pending, success, error
-    execution_time_ms = Column(Integer, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    tool_id: Mapped[int] = mapped_column(Integer, ForeignKey("mcp_tools.id"), nullable=False)
+    server_id: Mapped[int] = mapped_column(Integer, ForeignKey("mcp_servers.id"), nullable=False)
+    input_data: Mapped[dict] = mapped_column(JSON, nullable=False)
+    output_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str | None] = mapped_column(String(20), default="pending")  # pending, success, error
+    execution_time_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime | None] = mapped_column(DateTime, server_default=func.now())
 
     __table_args__ = (
         Index("idx_mcp_exec_tenant_tool", "tenant_id", "tool_id"),

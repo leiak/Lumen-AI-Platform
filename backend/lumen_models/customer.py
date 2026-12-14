@@ -7,8 +7,9 @@ Plan: docs/superpowers/plans/2026-06-20-customer-management.md
 - CustomerFieldDefinition 不依赖 Customer(独立表)
 - CustomerFollowUp.cutomer_id → Customer.id ON DELETE CASCADE
 """
+from datetime import date, datetime
+
 from sqlalchemy import (
-    Column,
     Computed,
     Integer,
     String,
@@ -20,6 +21,8 @@ from sqlalchemy import (
     ForeignKey,
     Index,
 )
+from sqlalchemy.orm import Mapped, mapped_column
+
 from lumen_models.base import BaseModel
 
 
@@ -35,23 +38,23 @@ class CustomerFieldDefinition(BaseModel):
     """
     __tablename__ = "customer_field_definitions"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    field_key = Column(String(50), nullable=False)
-    field_label = Column(String(100), nullable=False)
+    tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    field_key: Mapped[str] = mapped_column(String(50), nullable=False)
+    field_label: Mapped[str] = mapped_column(String(100), nullable=False)
     # Spec §3.3:6 种字段类型(text / number / date / select / multiselect / textarea)
-    field_type = Column(String(20), nullable=False)
+    field_type: Mapped[str] = mapped_column(String(20), nullable=False)
     # select / multiselect 的选项 list;其他类型为 NULL
-    options = Column(JSON, nullable=True)
-    required = Column(Boolean, nullable=False, default=False)
-    order_index = Column(Integer, nullable=False, default=0)
-    is_active = Column(Boolean, nullable=False, default=True)
-    created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    options: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    order_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
 
     # Phase 1 Group A 3.4 (2026-09-04):VIRTUAL GENERATED 列,active 行 =
     # 原 field_key,弱删行(``is_active=0``)= NULL;让
     # ``uk_customer_fields_tenant_key`` UNIQUE 落在 dedup 列上,实现
     # "弱删后同 tenant 内 field_key 可复用"。
-    cfd_dedup_key = Column(
+    cfd_dedup_key: Mapped[str | None] = mapped_column(
         String(50),
         Computed(
             "CASE WHEN is_active = 1 THEN field_key ELSE NULL END",
@@ -91,42 +94,42 @@ class Customer(BaseModel):
     """
     __tablename__ = "customers"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
     # 负责人(销售) — 必填,选 owner 时不能为空
-    owner_user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
-    created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    owner_user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    created_by: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
 
     # ---- 基础信息 ----
-    name = Column(String(100), nullable=False, index=True)
-    phone = Column(String(50), nullable=True, index=True)
-    email = Column(String(200), nullable=True)
-    wechat = Column(String(100), nullable=True)
-    avatar_url = Column(String(500), nullable=True)
-    gender = Column(String(10), nullable=True)  # M / F / U
-    birthday = Column(Date, nullable=True)
-    address = Column(String(500), nullable=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    phone: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
+    email: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    wechat: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    gender: Mapped[str | None] = mapped_column(String(10), nullable=True)  # M / F / U
+    birthday: Mapped[date | None] = mapped_column(Date, nullable=True)
+    address: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     # ---- 公司信息 ----
-    company_name = Column(String(200), nullable=True, index=True)
-    company_position = Column(String(100), nullable=True)
-    industry = Column(String(100), nullable=True, index=True)
-    company_size = Column(String(50), nullable=True)  # 1-10/11-50/51-200/201-1000/1000+
-    company_website = Column(String(500), nullable=True)
+    company_name: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
+    company_position: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    industry: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    company_size: Mapped[str | None] = mapped_column(String(50), nullable=True)  # 1-10/11-50/51-200/201-1000/1000+
+    company_website: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     # ---- 客户属性 ----
-    level = Column(String(20), nullable=False, default="potential", index=True)
+    level: Mapped[str] = mapped_column(String(20), nullable=False, default="potential", index=True)
     # vip / normal / potential / lost
-    source = Column(String(50), nullable=True, index=True)
+    source: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
     # referral / website / exhibition / ad / other
-    tags = Column(JSON, nullable=True)  # List[str]
-    custom_fields = Column(JSON, nullable=True)  # Dict[str, Any] 按 schema 校验
-    remark = Column(Text, nullable=True)
+    tags: Mapped[list | None] = mapped_column(JSON, nullable=True)  # List[str]
+    custom_fields: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # Dict[str, Any] 按 schema 校验
+    remark: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # ---- 跟进时间聚合(follow_up_service 同步) ----
-    last_follow_up_at = Column(DateTime, nullable=True, index=True)
-    next_follow_up_at = Column(DateTime, nullable=True, index=True)
+    last_follow_up_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    next_follow_up_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
 
-    is_active = Column(Boolean, nullable=False, default=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     __table_args__ = (
         # 列表页常用复合过滤
@@ -150,22 +153,22 @@ class CustomerFollowUp(BaseModel):
     """
     __tablename__ = "customer_follow_ups"
 
-    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
-    customer_id = Column(
+    tenant_id: Mapped[int] = mapped_column(Integer, ForeignKey("tenants.id"), nullable=False, index=True)
+    customer_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("customers.id", ondelete="CASCADE"),
         nullable=False,
         index=True,
     )
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
 
     # 跟进类型:phone / wechat / email / meeting / other
-    follow_up_type = Column(String(30), nullable=False, index=True)
-    content = Column(Text, nullable=False)
-    next_step = Column(Text, nullable=True)
-    next_follow_up_at = Column(DateTime, nullable=True)
+    follow_up_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    next_step: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_follow_up_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # 是否由 AI 智能建议触发的跟进(采纳 AIAdvisor.suggest 时设 True)
-    ai_suggested = Column(Boolean, nullable=False, default=False)
+    ai_suggested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     __table_args__ = (
         # timeline 查询常用(customer_id + 时间倒序)
