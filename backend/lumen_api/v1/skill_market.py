@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
-from typing import List, Optional
+from typing import Optional
 from lumen_core.database import get_db
 from lumen_api.v1.auth import get_current_user
 from lumen_models.user import User
@@ -1143,7 +1143,6 @@ async def list_marketplace_skills(
 
     total = query.count()
     start = (page - 1) * page_size
-    end = start + page_size
 
     skills = query.offset(start).limit(page_size).all()
 
@@ -1387,7 +1386,6 @@ async def list_installed_skills(
 
     total = query.count()
     start = (page - 1) * page_size
-    end = start + page_size
 
     results = query.offset(start).limit(page_size).all()
 

@@ -10,7 +10,6 @@ service entrypoint can ``await`` it.
 
 Spec: docs-internal/superpowers/specs/M35-overview.md §3.2
 """
-import asyncio
 import io
 import logging
 from typing import List, Optional, Dict, Any

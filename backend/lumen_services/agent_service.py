@@ -1,17 +1,16 @@
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict
 import logging
 from sqlalchemy.orm import Session, joinedload
 from lumen_models.agent import Agent, AgentTool, AgentKnowledgeBase
 from lumen_models.user import User
 from lumen_models.model_config import ModelConfig
-
-logger = logging.getLogger(__name__)
 from lumen_models.knowledge import KnowledgeBase
 from lumen_schemas.agent import AgentCreate, AgentUpdate
-from lumen_core.tenant import TenantContext
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 from lumen_tools.vector_store_factory import VectorStoreFactory
 from lumen_services.model_loader import create_chat_model
+
+logger = logging.getLogger(__name__)
 
 # NOTE: the memory / tool_choice helpers live in app.services.agents.*.
 # Importing them at module load time would create a circular import
@@ -158,7 +157,7 @@ class AgentService:
         # Try exact match on model_name first
         config = db.query(ModelConfig).filter(
             ModelConfig.model_name == model_name,
-            ModelConfig.is_active == True,
+            ModelConfig.is_active.is_(True),
             (ModelConfig.tenant_id == tenant_id) | (ModelConfig.tenant_id.is_(None))
         ).first()
 
@@ -170,31 +169,31 @@ class AgentService:
         if "minimax" in model_lower:
             config = db.query(ModelConfig).filter(
                 ModelConfig.model_type == "minimax",
-                ModelConfig.is_active == True,
+                ModelConfig.is_active.is_(True),
                 (ModelConfig.tenant_id == tenant_id) | (ModelConfig.tenant_id.is_(None))
             ).first()
         elif "gpt" in model_lower or "openai" in model_lower:
             config = db.query(ModelConfig).filter(
                 ModelConfig.model_type == "openai",
-                ModelConfig.is_active == True,
+                ModelConfig.is_active.is_(True),
                 (ModelConfig.tenant_id == tenant_id) | (ModelConfig.tenant_id.is_(None))
             ).first()
         elif "claude" in model_lower or "anthropic" in model_lower:
             config = db.query(ModelConfig).filter(
                 ModelConfig.model_type == "anthropic",
-                ModelConfig.is_active == True,
+                ModelConfig.is_active.is_(True),
                 (ModelConfig.tenant_id == tenant_id) | (ModelConfig.tenant_id.is_(None))
             ).first()
         elif "glm" in model_lower or "zhipu" in model_lower:
             config = db.query(ModelConfig).filter(
                 ModelConfig.model_type == "zhipu",
-                ModelConfig.is_active == True,
+                ModelConfig.is_active.is_(True),
                 (ModelConfig.tenant_id == tenant_id) | (ModelConfig.tenant_id.is_(None))
             ).first()
         elif "ollama" in model_lower:
             config = db.query(ModelConfig).filter(
                 ModelConfig.model_type == "ollama",
-                ModelConfig.is_active == True,
+                ModelConfig.is_active.is_(True),
                 (ModelConfig.tenant_id == tenant_id) | (ModelConfig.tenant_id.is_(None))
             ).first()
 

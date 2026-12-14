@@ -454,7 +454,7 @@ def assert_perm_via_document(
 ) -> None:
     """``document_id`` → doc → kb → check permission。"""
     from fastapi import HTTPException
-    from lumen_models.knowledge import Document, KnowledgeBase
+    from lumen_models.knowledge import Document
 
     if user is None:
         return

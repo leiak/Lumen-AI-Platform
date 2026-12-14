@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -165,7 +164,6 @@ def _histogram_violation_rate(buckets: List[tuple[float, float]], threshold: flo
     # 找 le 首次 ≥ threshold 的 bucket;该 bucket cumulative count 是
     # "≤ 该 le 的样本数",即"violation 起点前的样本数"。violation rate
     # = 1 - (cumulative_below_threshold / total)。线性插值修正。
-    cum_below = 0.0
     prev_le = 0.0
     prev_cum = 0.0
     for le, cum in finite_buckets:

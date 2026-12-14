@@ -1,13 +1,9 @@
-import os
 from typing import List, Optional, Dict, Any
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from lumen_models.knowledge import KnowledgeBase, Document, DocumentChunk
-from lumen_models.user import User
 from lumen_models.model_config import ModelConfig
 from lumen_schemas.knowledge import KnowledgeBaseCreate, KnowledgeBaseUpdate
-from lumen_core.tenant import TenantContext
-from lumen_core.config import settings
 from lumen_services.chunking_service import get_chunking_service
 
 

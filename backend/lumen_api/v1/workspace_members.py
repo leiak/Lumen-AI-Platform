@@ -23,9 +23,8 @@ Spec: ``docs-internal/superpowers/specs/2026-08-27-workspace-rbac.md`` § 5.1.
 """
 from __future__ import annotations
 
-from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from lumen_api.v1.auth import get_current_user

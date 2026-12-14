@@ -383,7 +383,7 @@ class GeneralParser(BaseParser):
     def _extract_title(self, result) -> str:
         try:
             return result.document.metadata.get("title", "")
-        except:
+        except Exception:
             return ""
 
 
@@ -413,14 +413,14 @@ class PaperParser(BaseParser):
     def _extract_title(self, result) -> str:
         try:
             return result.document.metadata.get("title", "")
-        except:
+        except Exception:
             return ""
 
     def _extract_authors(self, result) -> List[str]:
         try:
             authors = result.document.metadata.get("authors", [])
             return [a.get("name", "") for a in authors] if isinstance(authors, list) else []
-        except:
+        except Exception:
             return []
 
     def _extract_sections(self, text: str) -> List[Dict[str, str]]:
@@ -466,7 +466,7 @@ class QAParser(BaseParser):
     def _extract_title(self, result) -> str:
         try:
             return result.document.metadata.get("title", "")
-        except:
+        except Exception:
             return ""
 
     def _extract_qa_pairs(self, text: str) -> List[Dict[str, str]]:
@@ -534,13 +534,13 @@ class TableParser(BaseParser):
     def _extract_title(self, result) -> str:
         try:
             return result.document.metadata.get("title", "")
-        except:
+        except Exception:
             return ""
 
     def _table_to_markdown(self, table) -> str:
         try:
             return table.export_to_markdown()
-        except:
+        except Exception:
             return ""
 
 
@@ -572,7 +572,7 @@ class ManualParser(BaseParser):
     def _extract_title(self, result) -> str:
         try:
             return result.document.metadata.get("title", "")
-        except:
+        except Exception:
             return ""
 
     def _extract_steps(self, text: str) -> List[str]:
@@ -632,7 +632,7 @@ class LawsParser(BaseParser):
     def _extract_title(self, result) -> str:
         try:
             return result.document.metadata.get("title", "")
-        except:
+        except Exception:
             return ""
 
     def _extract_articles(self, text: str) -> List[Dict[str, Any]]:

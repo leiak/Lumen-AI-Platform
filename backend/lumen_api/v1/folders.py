@@ -13,7 +13,7 @@ Spec: ``docs-internal/superpowers/specs/2026-08-26-kb-workspace-folder.md``
 """
 from __future__ import annotations
 
-from typing import List, Optional, Union
+from typing import List, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session

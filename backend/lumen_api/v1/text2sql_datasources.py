@@ -8,7 +8,6 @@ Spec: docs/superpowers/specs/2026-06-20-text2sql-design.md §6.1
 # always plain Python. See text2sql.py for the rationale.
 from __future__ import annotations
 
-from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session

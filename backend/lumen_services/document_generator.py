@@ -7,7 +7,6 @@ class DocumentGenerator:
     def generate_word(self, title: str, content: str) -> bytes:
         """Generate a Word document"""
         from docx import Document
-        from docx.shared import Pt
 
         doc = Document()
         doc.add_heading(title, 0)

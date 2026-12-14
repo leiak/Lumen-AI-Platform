@@ -22,7 +22,6 @@ The service is a thin orchestration layer over ``Text2SqlEngine``:
 # Python. Same pattern as M22 image_generation.
 from __future__ import annotations
 
-import json
 import logging
 from typing import List, Optional, Tuple
 

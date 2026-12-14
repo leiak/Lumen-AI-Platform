@@ -67,7 +67,7 @@ def issue_token(
     app = db.scalar(
         select(ExternalApp).where(
             ExternalApp.app_key == req.app_key,
-            ExternalApp.is_active == True,  # noqa: E712
+            ExternalApp.is_active.is_(True),
         )
     )
     if not app:
@@ -147,7 +147,7 @@ def _resolve_agent_summaries(db: Session, ids: list[int]) -> list[ExternalAgentS
         return []
     rows = (
         db.query(Agent)
-        .filter(Agent.id.in_(ids), Agent.is_active == True)  # noqa: E712
+        .filter(Agent.id.in_(ids), Agent.is_active.is_(True))
         .all()
     )
     return [
@@ -167,7 +167,7 @@ def _resolve_team_summaries(db: Session, ids: list[int]) -> list[ExternalAgentSu
         return []
     rows = (
         db.query(AgentTeam)
-        .filter(AgentTeam.id.in_(ids), AgentTeam.is_active == True)  # noqa: E712
+        .filter(AgentTeam.id.in_(ids), AgentTeam.is_active.is_(True))
         .all()
     )
     return [

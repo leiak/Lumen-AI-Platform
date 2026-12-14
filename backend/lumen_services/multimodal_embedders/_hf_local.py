@@ -18,7 +18,7 @@ class adds more complexity than it saves given only two impls.
 from __future__ import annotations
 
 import os
-from typing import Any, List, Sequence
+from typing import List, Sequence
 
 import numpy as np
 from PIL import Image

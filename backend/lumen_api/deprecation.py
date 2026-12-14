@@ -70,7 +70,6 @@ from typing import Dict, Iterable, Optional, Tuple
 from fastapi import Response
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.types import ASGIApp
 
 
 # 2.0 spec §3.1 兼容期终点 → 所有旧 endpoint 在该日期切 410 Gone。

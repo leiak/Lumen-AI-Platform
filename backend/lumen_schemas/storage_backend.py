@@ -27,7 +27,7 @@ Spec: docs-internal/superpowers/specs/2026-09-07-lumen-2.1-spec.md §Phase 0 C.4
 """
 from __future__ import annotations
 
-from typing import Dict, Literal, Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 

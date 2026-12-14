@@ -7,7 +7,7 @@ from lumen_models.user import User
 from lumen_models.vision_training import VisionClassification, VisionImage
 from lumen_schemas.vision_training import (
     VisionClassificationCreate, VisionClassificationResponse,
-    VisionImageCreate, VisionImageResponse
+    VisionImageResponse
 )
 from lumen_schemas.common import SingleResponse, PaginatedResponse
 from lumen_services.vision_training_service import VisionTrainingService

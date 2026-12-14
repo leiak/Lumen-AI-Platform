@@ -4,7 +4,6 @@ This is the mirror of /chat/stream but bound to an ExternalApp +
 ExternalVisitor instead of a User. The auth dep (``get_current_external_app``)
 resolves the ExternalAppContext.
 """
-import json
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session

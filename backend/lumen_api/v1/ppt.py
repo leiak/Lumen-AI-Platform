@@ -3,7 +3,6 @@
 Spec: docs-internal/superpowers/specs/m35-ppt-generation.md
 """
 import uuid
-from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -14,7 +13,7 @@ from lumen_core.database import get_db
 from lumen_models.ppt_task import PptTask
 from lumen_models.user import User
 from lumen_schemas.common import SingleResponse
-from lumen_schemas.ppt import PptGenerateRequest, PptSchema, PptTaskResponse
+from lumen_schemas.ppt import PptGenerateRequest, PptTaskResponse
 from lumen_tasks.ppt_task import generate_ppt_task
 
 router = APIRouter(prefix="/ppt", tags=["ppt"])

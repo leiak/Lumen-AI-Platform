@@ -52,8 +52,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-import time
-from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 from opentelemetry.sdk.trace import SpanProcessor
 
@@ -405,7 +404,6 @@ def setup_metrics(
             from opentelemetry import metrics
             from opentelemetry.sdk.metrics import MeterProvider
             from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-            from opentelemetry.sdk.resources import Resource
 
             from lumen_core.otel_config import build_resource
 

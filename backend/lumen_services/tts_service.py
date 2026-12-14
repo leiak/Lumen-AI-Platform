@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import subprocess
 import time
 import uuid
@@ -39,7 +38,6 @@ from lumen_models.tts import GeneratedAudio
 from lumen_services.notification_service import NotificationService
 from lumen_services.playbook_service import (
     get_for_tenant as get_playbook_for_tenant,
-    inject_into_prompt,
     validate_scope,
 )
 from lumen_services.tts_providers.factory import get_tts_provider

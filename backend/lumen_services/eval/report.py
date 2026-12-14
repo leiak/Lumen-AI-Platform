@@ -23,14 +23,12 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
 from lumen_models.eval_run import EvalRun, EvalRunResult
 from lumen_models.eval_dataset import EvalDatasetItem
-from lumen_models.knowledge import KnowledgeBase
 from lumen_models.model_config import ModelConfig
 from lumen_services.eval.metrics import aggregate
 

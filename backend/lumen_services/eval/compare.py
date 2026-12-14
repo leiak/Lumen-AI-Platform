@@ -50,7 +50,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from lumen_models.eval_run import EvalRun, EvalRunResult
-from lumen_models.eval_dataset import EvalDatasetItem
 
 logger = logging.getLogger(__name__)
 

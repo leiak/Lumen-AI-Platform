@@ -2,14 +2,12 @@
 日志服务 - 操作日志、审计日志、查询日志
 """
 import logging
-import json
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from enum import Enum
-from sqlalchemy import Column, String, Text, Integer, ForeignKey, JSON, DateTime, Index
+from sqlalchemy import Column, String, Text, Integer, ForeignKey, JSON, Index
 from sqlalchemy.orm import Session
 from lumen_models.base import BaseModel
-from lumen_core.database import Base
 
 
 class LogLevel(str, Enum):

@@ -36,7 +36,6 @@ from lumen_schemas.wx_publisher import (
     WxAccountPurgeResponse,
     WxAccountResponse,
     WxAccountUpdate,
-    WxAccountVerifyRequest,
     WxAccountVerifyResponse,
 )
 from lumen_services.wx_publisher.account_service import (

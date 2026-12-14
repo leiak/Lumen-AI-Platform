@@ -9,7 +9,7 @@ from fastapi import BackgroundTasks
 from PIL import Image
 from sqlalchemy.orm import Session
 
-from lumen_core.llm_call_context import LLMCallContext, set_call_context, reset_call_context
+from lumen_core.llm_call_context import LLMCallContext
 from lumen_core.storage import save_bytes, delete_relative
 from lumen_models.image_generation import GeneratedImage
 from lumen_models.model_config import ModelConfig
@@ -89,7 +89,6 @@ class ImageGenerationService:
         # produce the original).
         effective_prompt = prompt
         effective_negative = negative_prompt
-        playbook_applied = None
         if playbook_id is not None:
             from lumen_services.playbook_service import (
                 get_for_tenant as get_playbook_for_tenant,
@@ -106,7 +105,6 @@ class ImageGenerationService:
             enriched = inject_into_prompt(pb, prompt, "image_prompt")
             if enriched != prompt:
                 effective_prompt = enriched
-                playbook_applied = playbook_id
             # If the playbook has an "avoid" section, append it to the
             # negative prompt (most providers support it).
             avoid = (pb.style_tokens or {}).get("avoid") or []

@@ -26,7 +26,6 @@ Spec: ``docs-internal/superpowers/specs/2026-08-26-kb-workspace-folder.md``
 from __future__ import annotations
 
 from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text
-from sqlalchemy.orm import relationship
 
 from lumen_models.base import BaseModel
 

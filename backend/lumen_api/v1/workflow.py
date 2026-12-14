@@ -2,13 +2,12 @@ from datetime import datetime
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
-from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from lumen_core.database import get_db
 from lumen_api.v1.auth import get_current_user
 from lumen_models.user import User
-from lumen_models.workflow import Workflow, WorkflowRun, WorkflowNodeRun, WorkflowSchedule, WorkflowVersion
+from lumen_models.workflow import Workflow, WorkflowRun, WorkflowNodeRun, WorkflowSchedule
 from lumen_schemas.workflow import (
     WorkflowCreate, WorkflowUpdate, WorkflowResponse,
     WorkflowRunRequest, WorkflowRunResponse,

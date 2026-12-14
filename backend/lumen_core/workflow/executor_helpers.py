@@ -15,7 +15,6 @@ from pydantic import BaseModel
 
 from lumen_core.workflow.entities import BaseNodeData, NodeRunResult
 from lumen_core.workflow.retry import NodeRunError, RetryConfig
-from lumen_core.workflow.types import SegmentType
 
 DEFAULT_TIMEOUT_SECONDS = 60.0  # Was 30s; raised to 60s (2026-07-10) because
 # real LLM calls (model_config default inner timeout 120s, Ollama MiniMax

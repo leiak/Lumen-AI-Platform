@@ -11,9 +11,8 @@ Responsibilities:
 """
 from __future__ import annotations
 
-import json
 import logging
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
@@ -112,7 +111,7 @@ def _is_field_referenced(db: Session, tenant_id: int, field_key: str) -> bool:
         db.query(Customer)
         .filter(
             Customer.tenant_id == tenant_id,
-            Customer.is_active == True,  # noqa: E712
+            Customer.is_active.is_(True),
             Customer.custom_fields.isnot(None),
         )
         .limit(500)  # 防御性 LIMIT,实测远小于此
@@ -143,7 +142,7 @@ class CustomerFieldService:
             CustomerFieldDefinition.tenant_id == current_user.tenant_id
         )
         if not include_inactive:
-            q = q.filter(CustomerFieldDefinition.is_active == True)  # noqa: E712
+            q = q.filter(CustomerFieldDefinition.is_active.is_(True))
         return q.order_by(
             CustomerFieldDefinition.order_index.asc(),
             CustomerFieldDefinition.id.asc(),
@@ -298,7 +297,7 @@ def validate_custom_fields_dict(
         db.query(CustomerFieldDefinition)
         .filter(
             CustomerFieldDefinition.tenant_id == tenant_id,
-            CustomerFieldDefinition.is_active == True,  # noqa: E712
+            CustomerFieldDefinition.is_active.is_(True),
         )
         .all()
     )

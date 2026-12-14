@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from typing import Optional, List
 from datetime import datetime
@@ -162,7 +162,6 @@ async def get_llm_call_log_stats(
 ):
     """24h aggregate stats for the LLM Calls tab top cards."""
     from datetime import timedelta
-    from sqlalchemy import func
 
     now = datetime.utcnow()
     yesterday = now - timedelta(days=1)

@@ -22,190 +22,67 @@ from lumen_api.middleware.trace_id import TraceIdMiddleware  # Phase 0 Unit 5 4.
 from lumen_api.middleware.rate_limit import RateLimitMiddleware  # Phase 1 Group A 2.1
 from lumen_api.middleware.prometheus import PrometheusMiddleware  # Phase 0 Unit 5 4.3
 from lumen_api.deprecation import DeprecationHeadersMiddleware  # 2.1 A.1
-from lumen_core.database import (
-    create_tables,
-    ensure_workflow_runs_trigger_source,
-    ensure_workflow_indexes,  # M30a: composite indexes for list pages
-    ensure_document_chunks_embedding_status,
-    ensure_workflow_model_refs_migrated,
-    ensure_workflow_v2_migrated,
-    ensure_workflow_versions_table,  # M30b 2.0: workflow_versions 表
-    ensure_workflow_version_column,  # 2.1 B.1: workflows.version 列
-    bootstrap_workflow_versions,  # 2.1 B.1: 老 workflow 补 baseline
-    ensure_documents_created_by,
-    ensure_conversations_deleted_at,
-    ensure_conversations_team_id,
-    ensure_conversations_user_id_nullable,
-    ensure_conversations_external_fks,
-    ensure_external_apps_tables,
-    ensure_content_items_tables,  # M1: content_items / content_artifacts
-    ensure_model_configs_purpose_flags,
-    ensure_embedding_model_config_migrated,
-    ensure_global_memories_conversation_id,
-    ensure_messages_time_index,  # 2.1 C.9: aggregate_service Top active tenants 真算 messages
-    ensure_marketplace_type_column,
-    ensure_agent_kb_retrieval_config,  # M21
-    ensure_model_configs_image_flag,  # M22
-    ensure_model_configs_tts_subtitle_flags,  # M35
-    ensure_model_configs_video_flag,  # M36
-    ensure_settings_model_fk_columns,  # M31
-    ensure_generated_images_table,  # M22
-    ensure_generated_audios_table,  # M35
-    ensure_subtitles_table,  # M35
-    ensure_playbooks_table,  # M35
-    ensure_generated_videos_table,  # M36
-    ensure_stock_assets_table,  # M36.2.1
-    ensure_stock_musics_table,  # M36.2.2
-    ensure_llm_call_logs_table,  # M26
-    ensure_embedding_call_logs_table,  # M27
-    ensure_soft_delete_columns,  # M27
-    ensure_faq_entries_table,  # M31: Q&A entry feature
-    # M32: 公众号助手 - 6 张新表 wx_accounts / wx_templates / wx_drafts /
-    # wx_draft_sections / wx_materials / wx_publish_records
-    ensure_wx_accounts_table,
-    ensure_wx_templates_table,
-    ensure_wx_drafts_table,
-    ensure_wx_draft_sections_table,
-    ensure_wx_materials_table,
-    ensure_wx_publish_records_table,
-    # M33: 客户管理(CRM) - 3 张新表 customers / customer_follow_ups /
-    # customer_field_definitions
-    ensure_customers_table,
-    ensure_customer_follow_ups_table,
-    ensure_customer_field_definitions_table,
-    # M33: 智能问数(Text2SQL) - 2 张新表 text2sql_data_sources /
-    # text2sql_queries
-    ensure_text2sql_data_sources_table,
-    ensure_text2sql_queries_table,
-    # M34: 平台 KV 配置 - system_configs + 默认 skill_http_allowed_domains
-    ensure_system_configs_table,
-    # Skill 表租户隔离 - tenant_id 列 + 索引 + 回填
-    ensure_skills_tenant_id,
-    ensure_skill_type_column,
-    # M37.1: RAG 评测集管理 - eval_datasets + eval_dataset_items
-    ensure_eval_datasets_table,
-    # M37.2: 评测运行器 - eval_runs + eval_run_results
-    ensure_eval_runs_table,
-    # M38.2.x v2: workspace RBAC grants table
-    ensure_workspace_member_permissions_table,
-    # P2-1: 分层记忆块表(scope / block_type / 版本链)
-    ensure_agent_memory_blocks_table,
-    # P2-3: 情节记忆表(agent_reflections + agent_reflection_counters)
-    ensure_agent_reflections_tables,
-    # P2-4: 技能版本化(skill_versions 历史表 + skill_dependencies 依赖边)
-    ensure_skill_versions_table,
-    ensure_skill_dependencies_table,
-    # Phase 1 Group A 1.5 (2026-09-03): failed_tasks DLQ table
-    ensure_failed_tasks_table,
-    # Phase 1 Group A 3.4 (2026-09-04): UNIQUE × soft-delete 冲突修复。
-    # 给 9 张表(users × 2 / model_configs / multimodal_embedding_configs /
-    # external_apps / wx_accounts / roles / skills /
-    # customer_field_definitions)加 dedup VIRTUAL GENERATED 列 + 重建 UNIQUE,
-    # 实现"软删后 identifier 可复用"。详见
-    # docs-internal/roadmap/2026-09-04-phase-1-3-4-unique-softdelete-fix.md。
-    ensure_users_unique_dedup,
-    ensure_model_configs_unique_dedup,
-    ensure_mec_unique_dedup,
-    ensure_external_apps_unique_dedup,
-    ensure_wx_accounts_unique_dedup,
-    ensure_roles_unique_dedup,
-    ensure_skills_unique_dedup,
-    ensure_customer_field_definitions_unique_dedup,
-    # M38.1: documents.asset_storage_key + storage_backend 列 + 索引
-    ensure_documents_storage_columns,
-    # M30b 2.0 (2026-09-07): workflow_versions 表 + 唯一索引。
-    # 顺序:workflow 表先迁完 (ensure_workflow_v2_migrated 在 line 489) 再建版本表。
-    ensure_workflow_versions_table,
-    # M38.2: workspaces / document_folders 表 + knowledge_bases.workspace_id
-    # / documents.folder_id 列。Order matters — workspace/folder 表先建,
-    # 后两步才能 ALTER 加 FK 列。
-    ensure_workspaces_table,
-    ensure_document_folders_table,
-    ensure_knowledge_bases_workspace_column,
-    ensure_documents_folder_column,
-    # M38.4: multimodal embedding configs + image_assets + documents /
-    # document_chunks / knowledge_bases multimodal 列。Order matters —
-    # multimodal_embedding_configs 表先建,knowledge_bases.multimodal_config_id
-    # FK 才能解析;documents / document_chunks 列加完才能让 image_assets FK
-    # 解析。
-    ensure_multimodal_embedding_configs_table,
-    ensure_image_assets_table,
-    ensure_documents_multimodal_columns,
-    ensure_document_chunks_multimodal_columns,
-    ensure_knowledge_bases_multimodal_columns,
-    # M39 T1.7 (2026-09-29):agent_team_runs 表 + Conversation.last_run_id /
-    # Message.run_id FK 列。Plan-spec 原本走 Alembic,项目无 alembic,
-    # 沿用 ensure_* 惯例。Order matters:agent_team_runs 表先建,
-    # 否则 conversations.last_run_id / messages.run_id FK 字符串在
-    # query compile 时 NoReferencedTableError(T1.6 implementer 在
-    # chat.py:9 加 workaround import 的根因)。
-    ensure_agent_team_runs_table,
-    ensure_conversations_last_run_id,
-    ensure_messages_run_id,
-)
-from lumen_core.notification_migration import ensure_notifications_table
 from lumen_api.v1 import router as v1_router
 
 # Import all models to ensure they are registered with SQLAlchemy Base before create_tables()
 # IMPORTANT: Tenant must be imported first because other models have relationships to it
-from lumen_models.tenant import Tenant
-from lumen_models.agent import Agent, AgentTool, AgentKnowledgeBase
-from lumen_models.agent_team import AgentTeam, AgentTeamMember, AgentTeamRoute  # Multi-agent team
-from lumen_models.agent_team_run import AgentRun  # M39 T1.5/T1.7: AgentRun Table must register before chat.py so Conversation.last_run_id / Message.run_id FK strings resolve at query compile time. T1.6 used to be a workaround import inside chat.py:9; T1.7 moved it here to match the import-order pattern.
-from lumen_models.external_app import ExternalApp, ExternalVisitor  # Must come before chat.py so FK refs resolve
-from lumen_models.chat import Conversation, Message
-from lumen_models.content import ContentItem, ContentArtifact  # M1: content-object aggregate root
-from lumen_models.knowledge import KnowledgeBase, Document, DocumentChunk
-from lumen_models.knowledge import FAQEntry  # M31
-from lumen_models.memory import ConversationMemory, GlobalMemory  # New memory models
-from lumen_models.model_config import ModelConfig
-from lumen_models.nlp_training import NLPTrainingClassification, NLPAnnotation, NLPQA
-from lumen_models.role import Role, Permission
-from lumen_models.settings import SystemSettings as Settings, SecuritySettings
-from lumen_models.skill import Skill
-from lumen_models.tenant import Tenant
-from lumen_models.user import User
-from lumen_models.vision_training import VisionClassification, VisionImage
-from lumen_models.workflow import Workflow, WorkflowRun, WorkflowSchedule, WorkflowVersion  # M30b 2.0: 版本表注册到 Base.metadata
-from lumen_models.workflow_template import WorkflowTemplate
-from lumen_models.mcp import MCPServer, MCPTool, MCPToolExecution  # MCP models
-from lumen_models.skill_marketplace import SkillMarketplace, InstalledSkill  # Skill marketplace models
-from lumen_models.notification import Notification  # In-app notification model
-from lumen_models.image_generation import GeneratedImage  # M22: image generation
-from lumen_models.tts import GeneratedAudio  # M35: TTS
-from lumen_models.subtitle import Subtitle  # M35: subtitle
-from lumen_models.playbook import Playbook  # M35: playbook
-from lumen_models.stock_asset import StockAsset  # M36.2.1: stock footage library
-from lumen_models.stock_music import StockMusic  # M36.2.2: stock background music library
-from lumen_models.eval_dataset import EvalDataset, EvalDatasetItem  # M37.1: RAG 评测集
-from lumen_models.eval_run import EvalRun, EvalRunResult  # M37.2: 评测运行器
+from lumen_models.tenant import Tenant  # noqa: F401
+from lumen_models.agent import Agent, AgentTool, AgentKnowledgeBase  # noqa: F401
+from lumen_models.agent_team import AgentTeam, AgentTeamMember, AgentTeamRoute  # noqa: F401  # Multi-agent team
+from lumen_models.agent_team_run import AgentRun  # noqa: F401  # M39 T1.5/T1.7: AgentRun Table must register before chat.py so Conversation.last_run_id / Message.run_id FK strings resolve at query compile time. T1.6 used to be a workaround import inside chat.py:9; T1.7 moved it here to match the import-order pattern.
+from lumen_models.external_app import ExternalApp, ExternalVisitor  # noqa: F401  # Must come before chat.py so FK refs resolve
+from lumen_models.chat import Conversation, Message  # noqa: F401
+from lumen_models.content import ContentItem, ContentArtifact  # noqa: F401  # M1: content-object aggregate root
+from lumen_models.knowledge import KnowledgeBase, Document, DocumentChunk  # noqa: F401
+from lumen_models.knowledge import FAQEntry  # noqa: F401  # M31
+from lumen_models.memory import ConversationMemory, GlobalMemory  # noqa: F401  # New memory models
+from lumen_models.model_config import ModelConfig  # noqa: F401
+from lumen_models.nlp_training import NLPTrainingClassification, NLPAnnotation, NLPQA  # noqa: F401
+from lumen_models.role import Role, Permission  # noqa: F401
+from lumen_models.settings import SystemSettings as Settings, SecuritySettings  # noqa: F401
+from lumen_models.skill import Skill  # noqa: F401
+from lumen_models.user import User  # noqa: F401
+from lumen_models.vision_training import VisionClassification, VisionImage  # noqa: F401
+from lumen_models.workflow import Workflow, WorkflowRun, WorkflowSchedule, WorkflowVersion  # noqa: F401  # M30b 2.0: 版本表注册到 Base.metadata
+from lumen_models.workflow_template import WorkflowTemplate  # noqa: F401
+from lumen_models.mcp import MCPServer, MCPTool, MCPToolExecution  # noqa: F401  # MCP models
+from lumen_models.skill_marketplace import SkillMarketplace, InstalledSkill  # noqa: F401  # Skill marketplace models
+from lumen_models.notification import Notification  # noqa: F401  # In-app notification model
+from lumen_models.image_generation import GeneratedImage  # noqa: F401  # M22: image generation
+from lumen_models.tts import GeneratedAudio  # noqa: F401  # M35: TTS
+from lumen_models.subtitle import Subtitle  # noqa: F401  # M35: subtitle
+from lumen_models.playbook import Playbook  # noqa: F401  # M35: playbook
+from lumen_models.stock_asset import StockAsset  # noqa: F401  # M36.2.1: stock footage library
+from lumen_models.stock_music import StockMusic  # noqa: F401  # M36.2.2: stock background music library
+from lumen_models.eval_dataset import EvalDataset, EvalDatasetItem  # noqa: F401  # M37.1: RAG 评测集
+from lumen_models.eval_run import EvalRun, EvalRunResult  # noqa: F401  # M37.2: 评测运行器
 from lumen_models.wx_publisher import (  # M32: 公众号助手
-    WxAccount,
-    WxTemplate,
-    WxDraft,
-    WxDraftSection,
-    WxMaterial,
-    WxPublishRecord,
+    WxAccount,  # noqa: F401
+    WxTemplate,  # noqa: F401
+    WxDraft,  # noqa: F401
+    WxDraftSection,  # noqa: F401
+    WxMaterial,  # noqa: F401
+    WxPublishRecord,  # noqa: F401
 )
 from lumen_models.customer import (  # M33: 客户管理(CRM)
-    Customer,
-    CustomerFollowUp,
-    CustomerFieldDefinition,
+    Customer,  # noqa: F401
+    CustomerFollowUp,  # noqa: F401
+    CustomerFieldDefinition,  # noqa: F401
 )
 from lumen_models.text2sql import (  # M33: 智能问数(Text2SQL)
-    Text2SqlDataSource,
-    Text2SqlQuery,
+    Text2SqlDataSource,  # noqa: F401
+    Text2SqlQuery,  # noqa: F401
 )
-from lumen_models.system_config import SystemConfig  # M34: 平台 KV 配置
-from lumen_models.llm_call_log import LLMCallLog  # M26: LLM call observability
-from lumen_models.embedding_call_log import EmbeddingCallLog  # M27: Embedding call observability
-from lumen_models.agent_run import AgentRunRecord, AgentStepRecord  # P0-2: agent_runs / agent_steps 表注册(单智能体回合记录)
-from lumen_services.logging_service import AuditLog, OperationLog, QueryLog  # Logging models
-from lumen_models.workspace import Workspace, DocumentFolder  # M38.2: 注册 workspaces / document_folders 表到 Base.metadata,否则 knowledge_bases.workspace_id 和 documents.folder_id FK 无法解析(M38.2 ship 漏项,2026-08-27 回归补)
-from lumen_models.workspace_member_permission import WorkspaceMemberPermission  # M38.2.x v2: workspace RBAC grants
-from lumen_models.multimodal_embedding_config import MultimodalEmbeddingConfig  # M38.4: multimodal embedding configs 表注册
-from lumen_models.image_asset import ImageAsset  # M38.4: image_assets 表注册
-from lumen_models.failed_task import FailedTask  # Phase 1 Group A 1.5 (2026-09-03): failed_tasks DLQ 表注册
+from lumen_models.system_config import SystemConfig  # noqa: F401  # M34: 平台 KV 配置
+from lumen_models.llm_call_log import LLMCallLog  # noqa: F401  # M26: LLM call observability
+from lumen_models.embedding_call_log import EmbeddingCallLog  # noqa: F401  # M27: Embedding call observability
+from lumen_models.agent_run import AgentRunRecord, AgentStepRecord  # noqa: F401  # P0-2: agent_runs / agent_steps 表注册(单智能体回合记录)
+from lumen_services.logging_service import AuditLog, OperationLog, QueryLog  # noqa: F401  # Logging models
+from lumen_models.workspace import Workspace, DocumentFolder  # noqa: F401  # M38.2: 注册 workspaces / document_folders 表到 Base.metadata,否则 knowledge_bases.workspace_id 和 documents.folder_id FK 无法解析(M38.2 ship 漏项,2026-08-27 回归补)
+from lumen_models.workspace_member_permission import WorkspaceMemberPermission  # noqa: F401  # M38.2.x v2: workspace RBAC grants
+from lumen_models.multimodal_embedding_config import MultimodalEmbeddingConfig  # noqa: F401  # M38.4: multimodal embedding configs 表注册
+from lumen_models.image_asset import ImageAsset  # noqa: F401  # M38.4: image_assets 表注册
+from lumen_models.failed_task import FailedTask  # noqa: F401  # Phase 1 Group A 1.5 (2026-09-03): failed_tasks DLQ 表注册
 
 app = FastAPI(
     title=settings.APP_NAME,
@@ -646,8 +523,9 @@ def _run_ensure_migrations() -> None:
         ensure_roles_unique_dedup,
         ensure_skills_unique_dedup,
         ensure_customer_field_definitions_unique_dedup,
+        # M1: content_items / content_artifacts 表
+        ensure_content_items_tables,
     )
-    from lumen_models.tenant import Tenant  # noqa: F401  # 触发 Tenant 类注册(Base.metadata FK 解析需要)
     from lumen_core.notification_migration import ensure_notifications_table
     from lumen_scripts.seed_external_app import seed_dev_external_app
 

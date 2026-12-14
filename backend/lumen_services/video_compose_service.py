@@ -233,7 +233,7 @@ class VideoComposeService:
         try:
             compose_inline(db, row.id)
             db.refresh(row)
-        except Exception as e:
+        except Exception:
             log.exception("Inline composition crashed for video %s", row.id)
             db.refresh(row)
             # compose_inline already wrote status=failed + error_message,
@@ -373,7 +373,6 @@ def _resolve_asset_to_path(
         # read. The temp file lives in settings.STORAGE_DIR / "_tmp/" so
         # it's isolated from the rest of storage.
         from lumen_core.config import settings
-        from pathlib import Path
         tmp_dir = settings.STORAGE_DIR / "_tmp" / "subtitles"
         tmp_dir.mkdir(parents=True, exist_ok=True)
         ext = (row.format or "srt").lower()

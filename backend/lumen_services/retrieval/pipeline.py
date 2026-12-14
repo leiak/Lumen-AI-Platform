@@ -183,7 +183,6 @@ class RetrievalPipeline:
         else:
             bm25_ids = [str(v) for v in vector_ids]
 
-        from lumen_services.retrieval.bm25_index import BM25Index  # local alias
         # Reuse the add_texts implementation
         self.bm25_index.add_texts(
             texts=texts, metadatas=metadatas, ids=bm25_ids

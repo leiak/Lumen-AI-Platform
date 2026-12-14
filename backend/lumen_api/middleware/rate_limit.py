@@ -144,7 +144,6 @@ def _resolve_identity(request: Request) -> Tuple[str, str]:
     if token:
         try:
             from jose import jwt
-            from lumen_core.config import settings as cfg
             payload = jwt.get_unverified_claims(token)
             tid = payload.get("tenant_id")
             uid = payload.get("sub") or payload.get("user_id")

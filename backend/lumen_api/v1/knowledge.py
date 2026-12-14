@@ -3,8 +3,6 @@ from sqlalchemy.orm import Session
 from typing import List, Optional
 import logging
 from lumen_core.database import get_db
-
-logger = logging.getLogger(__name__)
 from lumen_api.v1.auth import get_current_user
 from lumen_models.user import User
 from lumen_schemas.knowledge import (
@@ -26,6 +24,8 @@ from lumen_tools.vector_store_factory import VectorStoreFactory
 import os
 import re
 import json
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
@@ -81,7 +81,6 @@ async def list_knowledge_bases(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    from lumen_models.knowledge import KnowledgeBase
     service = KnowledgeService()
     # Service still returns all KBs in the tenant; we filter
     # here so the service signature stays simple and matches the
@@ -319,7 +318,6 @@ async def upload_document(
     db: Session = Depends(get_db)
 ):
     from lumen_models.knowledge import KnowledgeBase, Document
-    from lumen_models.tenant import Tenant  # Import Tenant to resolve SQLAlchemy relationship
     from lumen_core.config import settings
 
     # M38.2.x v2: ``document.create`` permission is required via KB.

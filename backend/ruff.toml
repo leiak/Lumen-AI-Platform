@@ -1,0 +1,18 @@
+# Backend lint 配置 —— ruff
+#
+# 默认规则集 = E4 / E7 / E9 / F(pyflakes + 部分 pycodestyle),与 CI 的
+# `cd backend && python -m ruff check lumen_api lumen_services lumen_models
+#  lumen_core lumen_schemas lumen_main.py` 一致。
+#
+# 这里只做**逐文件豁免**,不调全局 select —— 全局放宽会让门禁失去意义。
+# 新增豁免时必须写清楚"为什么这个文件合理地违反这条规则"。
+
+[lint.per-file-ignores]
+# lumen_main.py:`load_dotenv()` 必须在 `from lumen_core.config import settings`
+# 之前跑(见文件头注释:Settings 自己 parse .env 但不 publish 到 os.environ),
+# 所以 import 块故意不在文件顶部。
+"lumen_main.py" = ["E402"]
+# lumen_api/v1/__init__.py:按业务分组登记 router —— 每组「import 一批 +
+# include_router 一批」交替出现,import 无法全部提到文件顶部(分组注释本身
+# 就是可读性来源)。
+"lumen_api/v1/__init__.py" = ["E402"]

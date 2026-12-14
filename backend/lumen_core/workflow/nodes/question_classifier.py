@@ -1,6 +1,5 @@
 """QuestionClassifierNode — LLM-based 问题分类(用户定义类别列表)。"""
 import uuid
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 

@@ -13,7 +13,6 @@ downloadable file. This matches the existing pattern in
 """
 from __future__ import annotations
 
-import asyncio
 import io
 import logging
 

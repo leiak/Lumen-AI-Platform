@@ -1,4 +1,3 @@
-from pydantic import Field
 
 from lumen_core.workflow.entities import BaseNodeData, NodeRunResult, OutputVar
 from lumen_core.workflow.nodes.base import BaseNode

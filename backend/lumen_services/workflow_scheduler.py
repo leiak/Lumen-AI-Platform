@@ -227,7 +227,7 @@ class WorkflowSchedulerService:
         try:
             active = (
                 db.query(WorkflowSchedule)
-                .filter(WorkflowSchedule.is_active == True)  # noqa: E712
+                .filter(WorkflowSchedule.is_active.is_(True))
                 .all()
             )
         except Exception as exc:  # noqa: BLE001

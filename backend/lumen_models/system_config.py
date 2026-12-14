@@ -22,7 +22,7 @@ Schema:
   value     JSON NOT NULL                — typed payload (list / dict / scalar)
   created_at / updated_at                — inherited from BaseModel
 """
-from sqlalchemy import Column, Integer, String, JSON
+from sqlalchemy import Column, String, JSON
 from lumen_models.base import BaseModel
 
 

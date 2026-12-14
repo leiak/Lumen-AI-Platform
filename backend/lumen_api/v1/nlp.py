@@ -10,7 +10,7 @@ from lumen_schemas.nlp_training import (
     ClassificationCreate, ClassificationUpdate, ClassificationResponse,
     AnnotationCreate, AnnotationResponse,
     QACreate, QAUpdate, QAResponse,
-    TrainRequest, TrainResponse
+    TrainRequest
 )
 from lumen_schemas.common import SingleResponse, PaginatedResponse
 
@@ -257,7 +257,8 @@ async def train_model(
 async def predict(
     text: str,
     classification_id: int,
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
 ):
     """预测分类"""
     from lumen_services.nlp_training_service import NLPTrainingService

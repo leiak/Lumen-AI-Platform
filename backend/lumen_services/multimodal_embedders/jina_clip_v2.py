@@ -27,7 +27,6 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from .base import MultimodalEmbedder
 from ._hf_local import HFLocalMultimodalEmbedder
 
 

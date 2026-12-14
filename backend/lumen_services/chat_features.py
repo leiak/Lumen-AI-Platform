@@ -21,7 +21,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from lumen_schemas.chat import AttachmentRef, ChatRequest, Message as MessageSchema
+from lumen_schemas.chat import AttachmentRef, ChatRequest
 from lumen_schemas.citations import (
     CITATION_SNIPPET_CHARS,
     Citation,

@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import or_, and_, func
+from sqlalchemy import or_, func
 from sqlalchemy.orm import Session
 
 from lumen_models.customer import Customer, CustomerFieldDefinition, CustomerFollowUp
@@ -28,8 +28,6 @@ from lumen_schemas.customer import (
     CustomerListItem,
     CustomerUpdate,
     CustomFieldResolved,
-    Level,
-    Source,
 )
 from lumen_services.customer.field_service import (
     validate_custom_fields_dict,
@@ -399,7 +397,7 @@ class CustomerService:
             db.query(CustomerFieldDefinition)
             .filter(
                 CustomerFieldDefinition.tenant_id == current_user_tenant_id,
-                CustomerFieldDefinition.is_active == True,  # noqa: E712
+                CustomerFieldDefinition.is_active.is_(True),
             )
             .order_by(CustomerFieldDefinition.order_index.asc())
             .all()

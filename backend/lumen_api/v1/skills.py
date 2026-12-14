@@ -71,8 +71,8 @@ async def list_skills(
 ):
     # builtin 技能（tenant_id=NULL）平台可见；自定义技能租户可见
     query = db.query(Skill).filter(
-        Skill.is_active == True,
-        (Skill.is_builtin == True) | (Skill.tenant_id == current_user.tenant_id)
+        Skill.is_active.is_(True),
+        (Skill.is_builtin.is_(True)) | (Skill.tenant_id == current_user.tenant_id)
     )
 
     if category:
@@ -113,7 +113,7 @@ async def get_skill(
 ):
     skill = db.query(Skill).filter(
         Skill.id == skill_id,
-        (Skill.is_builtin == True) | (Skill.tenant_id == current_user.tenant_id)
+        (Skill.is_builtin.is_(True)) | (Skill.tenant_id == current_user.tenant_id)
     ).first()
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
@@ -128,7 +128,7 @@ async def update_skill(
 ):
     skill = db.query(Skill).filter(
         Skill.id == skill_id,
-        (Skill.is_builtin == True) | (Skill.tenant_id == current_user.tenant_id)
+        (Skill.is_builtin.is_(True)) | (Skill.tenant_id == current_user.tenant_id)
     ).first()
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
@@ -173,7 +173,7 @@ async def delete_skill(
 ):
     skill = db.query(Skill).filter(
         Skill.id == skill_id,
-        (Skill.is_builtin == True) | (Skill.tenant_id == current_user.tenant_id)
+        (Skill.is_builtin.is_(True)) | (Skill.tenant_id == current_user.tenant_id)
     ).first()
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
@@ -216,7 +216,7 @@ async def run_skill(
     """
     skill = db.query(Skill).filter(
         Skill.id == skill_id,
-        (Skill.is_builtin == True) | (Skill.tenant_id == current_user.tenant_id)
+        (Skill.is_builtin.is_(True)) | (Skill.tenant_id == current_user.tenant_id)
     ).first()
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")

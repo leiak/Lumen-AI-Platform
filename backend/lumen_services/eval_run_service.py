@@ -39,7 +39,6 @@ from lumen_models.eval_dataset import EvalDataset
 from lumen_models.eval_run import EvalRun, EvalRunResult
 from lumen_models.knowledge import KnowledgeBase
 from lumen_schemas.eval_run import (
-    EvalRunConfig,
     EvalRunCompareItemDelta,
     EvalRunCompareRequest,
     EvalRunCompareResponse,

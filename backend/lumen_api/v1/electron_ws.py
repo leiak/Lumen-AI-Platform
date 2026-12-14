@@ -11,7 +11,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from typing import List, Optional
+from typing import Optional
 from lumen_services.electron_service import electron_service, ElectronConnection
 from lumen_core.config import settings
 from lumen_api.v1.auth import get_current_user, require_admin

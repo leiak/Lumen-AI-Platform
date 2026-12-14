@@ -7,7 +7,7 @@ from lumen_schemas.user import TokenResponse
 from lumen_schemas.common import SingleResponse
 from lumen_schemas.user import UserResponse
 from lumen_services.auth_service import AuthService
-from typing import Optional
+from lumen_models.user import User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -28,7 +28,6 @@ async def get_current_user(
     username: str = payload.get("sub")
     if username is None:
         raise credentials_exception
-    from lumen_models.user import User
     user = db.query(User).filter(User.username == username).first()
     if user is None:
         raise credentials_exception
@@ -72,10 +71,8 @@ async def get_me_workspaces(
       tenant_id IS NULL`` legacy 默认开的 workspace
     """
     from lumen_models.workspace import Workspace
-    from lumen_models.workspace_member_permission import WorkspaceMemberPermission
     from lumen_services.permission_service import (
         PermissionService,
-        _workspace_member_perms,
     )
 
     q = db.query(Workspace).filter(Workspace.tenant_id == current_user.tenant_id)
@@ -83,8 +80,6 @@ async def get_me_workspaces(
     if not rows:
         return {"items": [], "total": 0}
 
-    # 一次性 pre-load grant 行
-    direct = _workspace_member_perms(db, current_user, [w.id for w in rows])
     owner_ids = {
         int(w.id) for w in rows if w.owner_id == current_user.id
     }

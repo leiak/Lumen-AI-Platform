@@ -35,10 +35,9 @@ metrics 模块协同。
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict
 
 logger = logging.getLogger(__name__)
 

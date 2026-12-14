@@ -12,7 +12,7 @@ Spec: docs-internal/superpowers/specs/M35-playbook-inject-node.md
 """
 from typing import Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict
 
 from lumen_core.workflow.entities import BaseNodeData, NodeRunResult, OutputVar
 from lumen_core.workflow.nodes.base import BaseNode

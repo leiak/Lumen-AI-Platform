@@ -3,7 +3,6 @@ import time
 from typing import Any
 from sqlalchemy.orm import Session
 from lumen_models.skill_marketplace import SkillMarketplace
-from lumen_services.skill_executors import get_executor
 from lumen_services.skill_executors.prompt import PromptExecutor
 from lumen_schemas.skill import SkillTestRunResult
 from lumen_core.skill_errors import SkillExecutionError
@@ -69,7 +68,7 @@ class SkillTestRunner:
 
         if skill.type == "knowledge_retrieval":
             from lumen_core.workflow.nodes.knowledge_retrieval import (
-                KnowledgeRetrievalNode, KnowledgeRetrievalNodeData
+                KnowledgeRetrievalNode
             )
             from lumen_schemas.skill import KnowledgeRetrievalTypeConfig
             cfg = KnowledgeRetrievalTypeConfig(**(skill.type_config or {}))
@@ -79,9 +78,6 @@ class SkillTestRunner:
                 query = query.replace("{{" + k + "}}", str(v))
             if not query or query == cfg.query_template:
                 query = next(iter(input_args.values()), "")
-            node_data = KnowledgeRetrievalNodeData(
-                kb_id=cfg.kb_id, top_k=cfg.top_k, score_threshold=cfg.score_threshold,
-            )
             node = KnowledgeRetrievalNode(
                 node_id=f"skill_{skill.id}", config={"tenant_id": tenant_id}, db=db,
             )

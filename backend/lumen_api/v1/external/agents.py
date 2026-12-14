@@ -34,7 +34,7 @@ async def list_agents(
     if ctx.allowed_agent_ids:
         rows = db.query(Agent).filter(
             Agent.id.in_(ctx.allowed_agent_ids),
-            Agent.is_active == True,  # noqa: E712
+            Agent.is_active.is_(True),
         ).all()
         for a in rows:
             out.append(ExternalAgentSummary(
@@ -47,7 +47,7 @@ async def list_agents(
     if ctx.allowed_team_ids:
         rows = db.query(AgentTeam).filter(
             AgentTeam.id.in_(ctx.allowed_team_ids),
-            AgentTeam.is_active == True,  # noqa: E712
+            AgentTeam.is_active.is_(True),
         ).all()
         for t in rows:
             out.append(ExternalAgentSummary(

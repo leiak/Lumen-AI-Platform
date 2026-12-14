@@ -19,7 +19,10 @@ import logging
 import os
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:  # pragma: no cover — 仅供类型标注,运行期不引入 OTel SDK
+    from opentelemetry.sdk.resources import Resource
 
 logger = logging.getLogger(__name__)
 

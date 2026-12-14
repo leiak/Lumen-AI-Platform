@@ -604,7 +604,6 @@ class ElectronService:
     async def tool_call(self, params: dict) -> dict:
         """Execute a tool via MCP integration"""
         tool_name = params.get("tool_name")
-        tool_params = params.get("params", {})
         connection_id = params.get("connection_id")
 
         if not tool_name:

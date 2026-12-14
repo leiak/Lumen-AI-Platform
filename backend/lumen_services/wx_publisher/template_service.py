@@ -291,8 +291,8 @@ class WxTemplateService:
 
         mc = db.query(ModelConfig).filter(
             ModelConfig.tenant_id == current_user.tenant_id,
-            ModelConfig.is_image_generation == True,  # noqa: E712
-            ModelConfig.is_active == True,  # noqa: E712
+            ModelConfig.is_image_generation.is_(True),
+            ModelConfig.is_active.is_(True),
         ).order_by(ModelConfig.id).first()
         if mc is None:
             raise HTTPException(

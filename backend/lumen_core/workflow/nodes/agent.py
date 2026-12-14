@@ -38,7 +38,6 @@ verbatim ``["current"]`` was a 1-element selector that violates
 
 import logging
 
-from pydantic import Field
 
 from lumen_core.workflow.entities import BaseNodeData, NodeRunResult, OutputVar
 from lumen_core.workflow.nodes.base import BaseNode

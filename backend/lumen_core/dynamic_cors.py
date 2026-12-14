@@ -37,7 +37,7 @@ class _CORSCache:
         db = SessionLocal()
         try:
             rows = db.scalars(select(ExternalApp).where(
-                ExternalApp.is_active == True  # noqa: E712
+                ExternalApp.is_active.is_(True)
             )).all()
             origins: set[str] = set()
             for r in rows:

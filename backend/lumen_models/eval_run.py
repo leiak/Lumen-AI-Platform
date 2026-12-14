@@ -20,8 +20,6 @@
 Spec: docs-internal/superpowers/specs/m37-rag-evaluation.md §4.2
 Plan: docs-internal/superpowers/plans/m37-plan.md CP3 T8
 """
-from datetime import datetime
-from typing import Any, Dict, List, Optional
 
 from sqlalchemy import (
     Column,

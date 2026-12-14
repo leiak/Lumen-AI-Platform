@@ -1,5 +1,4 @@
 from typing import Optional, List, Dict, Any, AsyncGenerator
-import json
 import logging
 import time
 from datetime import datetime
@@ -13,8 +12,6 @@ from langchain_ollama import ChatOllama
 from lumen_core.llm_call_context import (
     LLMCallContext,
     get_call_context,
-    set_call_context,
-    reset_call_context,
 )
 from lumen_core.genai_semconv import provider_name as _genai_provider
 from lumen_core.model_providers import get_openai_compatible_providers
@@ -24,10 +21,8 @@ from lumen_services.llm_call_logging import (
     extract_usage,
     extract_finish_reason,
     serialize_messages,
-    serialize_tools,
 )
 from lumen_services.llm_tracing import record_chat_span, finish_chat_span
-from lumen_models.llm_call_log import LLMCallLog
 
 # Derived from `MODEL_PROVIDERS` (filtered by `protocol="openai_compat"`).
 # All entries go through the `langchain_openai.ChatOpenAI` client with a

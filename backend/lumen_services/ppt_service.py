@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import uuid
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy.orm import Session
@@ -16,6 +16,9 @@ from lumen_models.model_config import ModelConfig
 from lumen_models.chat import Conversation
 from lumen_models.chat import Message as MessageModel
 from lumen_services.model_loader import create_chat_model
+
+if TYPE_CHECKING:  # pragma: no cover — 仅供类型标注,运行期用函数内延迟导入
+    from lumen_schemas.ppt import PptSchema
 
 logger = logging.getLogger(__name__)
 
@@ -69,29 +72,29 @@ def _get_default_model_config(db: Session, tenant_id: int):
     # 1. tenant 专属默认 chat 模型
     cfg = db.query(ModelConfig).filter(
         ModelConfig.tenant_id == tenant_id,
-        ModelConfig.is_default == True,  # noqa: E712
-        ModelConfig.is_chat == True,
+        ModelConfig.is_default.is_(True),
+        ModelConfig.is_chat.is_(True),
     ).first()
     # 2. 全局共享默认 chat 模型（tenant_id=NULL）
     if not cfg:
         cfg = db.query(ModelConfig).filter(
             ModelConfig.tenant_id.is_(None),
-            ModelConfig.is_default == True,  # noqa: E712
-            ModelConfig.is_chat == True,
+            ModelConfig.is_default.is_(True),
+            ModelConfig.is_chat.is_(True),
         ).first()
     # 3. tenant 任意 chat 模型（不限 ollama）
     if not cfg:
         cfg = db.query(ModelConfig).filter(
             ModelConfig.tenant_id == tenant_id,
-            ModelConfig.is_chat == True,
-            ModelConfig.is_active == True,
+            ModelConfig.is_chat.is_(True),
+            ModelConfig.is_active.is_(True),
         ).first()
     # 4. 全局任意 chat 模型
     if not cfg:
         cfg = db.query(ModelConfig).filter(
             ModelConfig.tenant_id.is_(None),
-            ModelConfig.is_chat == True,
-            ModelConfig.is_active == True,
+            ModelConfig.is_chat.is_(True),
+            ModelConfig.is_active.is_(True),
         ).first()
     return cfg
 

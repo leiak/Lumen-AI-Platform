@@ -1,6 +1,6 @@
 """Admin Skill Crud + test-run endpoint (M17)."""
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from pydantic import ValidationError
@@ -86,7 +86,9 @@ async def create_skill(
         type_config=data.type_config, version=data.version,
         provider=data.provider, is_verified=1 if data.is_verified else 0,
     )
-    db.add(skill); db.commit(); db.refresh(skill)
+    db.add(skill)
+    db.commit()
+    db.refresh(skill)
     return SingleResponse(data=_to_response(skill))
 
 
@@ -112,7 +114,8 @@ async def update_skill(
     skill.version = data.version
     skill.provider = data.provider
     skill.is_verified = 1 if data.is_verified else 0
-    db.commit(); db.refresh(skill)
+    db.commit()
+    db.refresh(skill)
     return SingleResponse(data=_to_response(skill))
 
 
@@ -135,7 +138,8 @@ async def delete_skill(
             status_code=409,
             detail=f"Skill in use by {n_installed} tenant(s); unmark is_verified to hide instead",
         )
-    db.delete(skill); db.commit()
+    db.delete(skill)
+    db.commit()
     return SingleResponse(message=f"Skill {skill_id} deleted")
 
 

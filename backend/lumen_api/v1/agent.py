@@ -1,11 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
-from typing import List
 import logging
 from lumen_core.database import get_db
-
-logger = logging.getLogger(__name__)
 from lumen_api.v1.auth import get_current_user, require_admin
 from lumen_models.user import User
 from lumen_models.agent import Agent
@@ -13,10 +9,12 @@ from lumen_models.model_config import ModelConfig
 from lumen_schemas.agent import (
     AgentCreate, AgentUpdate, AgentResponse,
     AgentUpdateModel, AgentModelUpdateResponse,
-    ChatRequest, ChatMessage
+    ChatRequest
 )
 from lumen_schemas.common import SingleResponse, PaginatedResponse
 from lumen_services.agent_service import AgentService
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 

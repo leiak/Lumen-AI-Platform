@@ -1,7 +1,6 @@
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from lumen_models.user import User
-from lumen_models.tenant import Tenant
 from lumen_schemas.user import UserCreate, UserUpdate
 from lumen_core.security import get_password_hash
 

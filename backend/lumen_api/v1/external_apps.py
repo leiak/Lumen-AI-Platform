@@ -10,7 +10,7 @@ to avoid id enumeration).
 import secrets
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from lumen_api.v1.auth import get_current_user

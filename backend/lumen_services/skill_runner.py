@@ -59,7 +59,7 @@ class SkillRunner:
           * Filter: InstalledSkill.tenant_id == tenant_id AND
                     InstalledSkill.status == 'active' AND
                     (InstalledSkill.skill_id IS NULL
-                     OR Skill.is_active == True).
+                     OR Skill.is_active.is_(True)).
           * Result ordered by Skill.id ASC for stable tests.
           * Dropped ids (unknown / unauthorized / inactive) emit a single
             logger.warning with the dropped id list and the tenant.
@@ -99,7 +99,7 @@ class SkillRunner:
                 InstalledSkill.tenant_id == tenant_id,
                 InstalledSkill.skill_id.in_(ids),
                 InstalledSkill.status == "active",
-                Skill.is_active == True,  # noqa: E712
+                Skill.is_active.is_(True),
             )
             .order_by(Skill.id.asc())
             .all()

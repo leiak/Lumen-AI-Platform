@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from typing import List, Dict, Any, Optional
+from typing import Dict, Any, Optional
 from lumen_core.database import get_db
 from lumen_api.v1.auth import get_current_user
 from lumen_models.user import User
@@ -157,15 +157,6 @@ async def list_tools(
     start = (page - 1) * page_size
     end = start + page_size
 
-    # Get server names for response
-    server_ids = set(t.server_id for t in tools[start:end])
-    from lumen_models.mcp import MCPServer
-    servers = db.query(MCPServer).filter(
-        MCPServer.id.in_(server_ids),
-        MCPServer.tenant_id == current_user.tenant_id
-    ).all() if server_ids else []
-    server_names = {s.id: s.name for s in servers}
-
     return PaginatedResponse(
         data=[MCPToolResponse(
             id=t.id,
@@ -282,7 +273,7 @@ async def install_marketplace_tool(
         raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found in marketplace")
 
     tool_info = tool_defs[tool_name]
-    tool = service.register_tool(
+    service.register_tool(
         db,
         current_user.tenant_id,
         server.id,

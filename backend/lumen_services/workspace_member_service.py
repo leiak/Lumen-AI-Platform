@@ -24,7 +24,6 @@ Spec: ``docs-internal/superpowers/specs/2026-08-27-workspace-rbac.md`` § 8.1.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import HTTPException

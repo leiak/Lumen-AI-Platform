@@ -1,6 +1,5 @@
 import os
 import joblib
-from typing import List
 
 from PIL import Image
 import numpy as np
@@ -61,7 +60,7 @@ class VisionTrainingService:
         Returns:
             Dict with status, message, and accuracy.
         """
-        from lumen_models.vision_training import VisionClassification, VisionImage
+        from lumen_models.vision_training import VisionImage
 
         # Validate classification_id is a positive integer
         if classification_id <= 0:

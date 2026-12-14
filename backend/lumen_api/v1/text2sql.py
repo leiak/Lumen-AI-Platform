@@ -21,7 +21,7 @@ this module focused on the ask / history workflow.
 # assignment is a poor trade for cleanliness here.
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session

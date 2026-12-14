@@ -4,7 +4,7 @@ import logging
 import time
 import uuid
 import warnings
-from langchain_core.messages import HumanMessage, AIMessage, SystemMessage
+from langchain_core.messages import HumanMessage, AIMessage
 from langchain_ollama import ChatOllama
 from lumen_core.config import settings
 from lumen_core.llm_call_context import LLMCallContext, set_call_context, reset_call_context
@@ -840,22 +840,18 @@ class ChatService:
         conversation is already loaded by the caller.
 
         Cross-module import from ``app.api.v1.chat`` for
-        ``_build_assistant_meta`` and ``_build_done_event`` is a known
-        code smell (service layer -> API layer) — a future refactor could
-        move these helpers to a shared module (e.g.
-        ``app/services/sse_events.py``). The MVP path doesn't use
-        ``_build_assistant_meta``; we still import it so future web
-        search / RAG wiring lands in one place.
+        ``_build_done_event`` is a known code smell (service layer ->
+        API layer) — a future refactor could move this helper to a
+        shared module (e.g. ``app/services/sse_events.py``).
         """
         from lumen_core.database import SessionLocal
         from lumen_models.chat import Conversation, Message as MessageModel
         from lumen_models.agent import Agent
         from lumen_models.model_config import ModelConfig
-        from lumen_api.v1.chat import _build_assistant_meta, _build_done_event
-        from lumen_services.memory_service import memory_service
-        # ``memory_service`` and ``_build_assistant_meta`` are imported
-        # for future use (web search + memory persistence parity with
-        # /chat/stream); the MVP path doesn't invoke them.
+        from lumen_api.v1.chat import _build_done_event
+        # ``memory_service`` / ``_build_assistant_meta`` 之前在这里"预导入
+        # 备用"(web search + 记忆落库与 /chat/stream 对齐),但 MVP 路径
+        # 从不调用 —— 留着只是误导,已删除(2026-12-14 lint 清理)。
 
         # Open a fresh session so the async generator's lifetime is
         # decoupled from the request's DB session.

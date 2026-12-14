@@ -22,7 +22,6 @@ preview at 50 rows; this avoids one mega-chunk for a 100k-row sheet.
 """
 from __future__ import annotations
 
-import os
 from typing import Any, Dict, List
 
 from . import BaseParser

@@ -50,7 +50,6 @@ import logging
 import uuid as _uuid
 from typing import Any, Dict, List, Optional, Tuple, cast
 
-from sqlalchemy import and_
 from sqlalchemy.orm import Session
 
 from lumen_models.knowledge import (

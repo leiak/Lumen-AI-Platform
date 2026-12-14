@@ -16,12 +16,16 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import List
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 from sqlalchemy.orm import Session
 
-from lumen_core.llm_call_context import LLMCallContext
+from lumen_core.llm_call_context import (
+    LLMCallContext,
+    reset_call_context,
+    set_call_context,
+)
 from lumen_models.skill import Skill
 from lumen_models.skill_marketplace import InstalledSkill, SkillMarketplace
 from lumen_models.user import User
@@ -189,6 +193,9 @@ def llm_refine(
         extra={"candidate_count": len(candidates)},
     )
 
+    # 把本次 LLM 调用挂进 LLM-call-logging 上下文 —— LoggingChatModel
+    # 在 invoke 时读 get_call_context() 写 llm_call_logs 行。
+    token = set_call_context(ctx)
     try:
         messages = [HumanMessage(content=prompt)]
         raw = chat.invoke(messages)
@@ -222,6 +229,8 @@ def llm_refine(
         candidates.sort(key=lambda x: x.confidence, reverse=True)
     except Exception as e:
         logger.warning("LLM refinement failed: %s — falling back to keyword results", e)
+    finally:
+        reset_call_context(token)
 
     return candidates
 
@@ -239,7 +248,7 @@ def get_installed_skills_for_tenant(
         .filter(
             InstalledSkill.tenant_id == tenant_id,
             InstalledSkill.status == "active",
-            Skill.is_active == True,
+            Skill.is_active.is_(True),
         )
         .all()
     )

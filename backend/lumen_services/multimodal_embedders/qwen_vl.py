@@ -58,14 +58,18 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import io
 import os
-from typing import Any, Dict, List, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Union
 
 import httpx
 
 from .base import MultimodalEmbeddingError
 from ._cloud_stub import _CloudStubEmbedder
+
+if TYPE_CHECKING:  # pragma: no cover — 仅供类型标注,运行期不导入 Pillow
+    from PIL import Image
 
 
 # Default DashScope multimodal-embedding endpoint. Pinned by spec A4
@@ -174,7 +178,7 @@ class QwenVLMultimodalEmbedder(_CloudStubEmbedder):
         return self._call_api({"text": text})
 
     def embed_image(
-        self, image: Union["PIL.Image.Image", str, bytes]
+        self, image: Union["Image.Image", str, bytes]
     ) -> List[float]:
         """Embed a single image via DashScope (or mock).
 
@@ -216,23 +220,21 @@ class QwenVLMultimodalEmbedder(_CloudStubEmbedder):
         return [x / norm for x in vec]
 
     @staticmethod
-    def _coerce_image_bytes(image: Union["PIL.Image.Image", str, bytes]) -> bytes:
+    def _coerce_image_bytes(image: Union["Image.Image", str, bytes]) -> bytes:
         """Normalise the three accepted image input types to PNG bytes."""
         if isinstance(image, bytes):
             return image
         if isinstance(image, str):
             with open(image, "rb") as f:
                 return f.read()
-        # PIL.Image path — encode to PNG. Importing PIL locally keeps
-        # the cloud embedder module importable on machines that never
-        # process images (M38.1.x memory: keep heavy imports out of
-        # __init__ when the class can be constructed without them).
-        try:
-            from PIL import Image as _PILImage  # type: ignore
-        except ImportError as exc:  # pragma: no cover - tested via test_qwen_vl_embedder
+        # PIL.Image path — encode to PNG. Probing availability locally
+        # keeps the cloud embedder module importable on machines that
+        # never process images (M38.1.x memory: keep heavy imports out
+        # of __init__ when the class can be constructed without them).
+        if importlib.util.find_spec("PIL") is None:  # pragma: no cover
             raise MultimodalEmbeddingError(
                 "PIL not installed; cannot coerce PIL image to PNG bytes"
-            ) from exc
+            )
         if not hasattr(image, "save"):
             raise MultimodalEmbeddingError(
                 f"Unsupported image type for qwen_vl embed: {type(image).__name__}"

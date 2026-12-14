@@ -2,9 +2,9 @@
 文本分块服务 - 支持多种分块策略
 """
 import re
-from typing import List, Dict, Any, Optional, Callable
+from typing import List, Dict, Any, Optional
 from abc import ABC, abstractmethod
-from langchain_text_splitters import RecursiveCharacterTextSplitter, Language
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 
 class ChunkingStrategy(ABC):
@@ -207,7 +207,7 @@ class DocumentStructureChunking(ChunkingStrategy):
                 if self.overlap > 0 and len(current_chunk_lines) > 1:
                     overlap_lines = current_chunk_lines[-1:]
                     current_chunk_lines = overlap_lines
-                    current_length = sum(len(l) for l in current_chunk_lines)
+                    current_length = sum(len(line) for line in current_chunk_lines)
                 else:
                     current_chunk_lines = []
                     current_length = 0

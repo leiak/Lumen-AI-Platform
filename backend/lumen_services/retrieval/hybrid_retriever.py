@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Phase 1 Group A 2.4 (2026-09-03): @degradable 装饰器替代 inline try/except,
 # 统一走 elasticsearch breaker + fallback 返 [] 模式(失败 5 次后 fast-fail,

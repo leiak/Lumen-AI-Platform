@@ -1,11 +1,11 @@
 import copy
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
 from lumen_models.workflow import Workflow, WorkflowRun, WorkflowVersion
-from lumen_schemas.workflow import WorkflowCreate, WorkflowDefinition, WorkflowUpdate
+from lumen_schemas.workflow import WorkflowCreate, WorkflowUpdate
 
 if TYPE_CHECKING:
     from lumen_models.user import User
@@ -397,7 +397,7 @@ class WorkflowService:
             if workflow.tenant_id is not None:
                 admin = (
                     db.query(User)
-                    .filter(User.tenant_id == tenant_id, User.is_active == True)  # noqa: E712
+                    .filter(User.tenant_id == tenant_id, User.is_active.is_(True))
                     .order_by(User.id.asc())
                     .first()
                 )

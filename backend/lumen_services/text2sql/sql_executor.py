@@ -28,7 +28,6 @@ Datetime / Decimal / bytes values are JSON-coerced so the
 """
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime

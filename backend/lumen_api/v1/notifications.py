@@ -15,7 +15,7 @@ from lumen_api.v1.auth import get_current_user
 from lumen_core.database import SessionLocal
 from lumen_models.notification import Notification
 from lumen_models.user import User
-from lumen_schemas.common import SingleResponse, PaginatedResponse
+from lumen_schemas.common import SingleResponse
 
 
 router = APIRouter()

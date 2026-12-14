@@ -23,7 +23,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Optional
 
 from sqlalchemy import (
     JSON,
@@ -37,10 +36,8 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    func,
 )
 
-from lumen_core.database import Base
 from lumen_models.base import BaseModel
 
 

@@ -3,7 +3,7 @@
 Spec: docs-internal/superpowers/specs/m35-ppt-generation.md
 """
 from typing import Optional, List, Literal, Any
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, model_validator
 
 
 class PptGenerateRequest(BaseModel):

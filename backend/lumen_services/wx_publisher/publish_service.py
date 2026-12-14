@@ -17,7 +17,6 @@ CP4 范围 (T21):
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from datetime import datetime
 from typing import Any, Dict, Optional
@@ -43,7 +42,6 @@ from lumen_services.workflow_scheduler import get_scheduler
 from lumen_services.wx_publisher.wechat_client.factory import get_wechat_client
 from lumen_services.wx_publisher.wechat_client.protocol import (
     WechatAPIError,
-    WechatClient,
 )
 
 log = logging.getLogger(__name__)

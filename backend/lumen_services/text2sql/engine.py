@@ -29,7 +29,6 @@ the same semantics as the standalone /text2sql/ask endpoint.
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
 import time
@@ -45,7 +44,6 @@ from lumen_core.llm_call_context import LLMCallContext, set_call_context, reset_
 from lumen_models.text2sql import Text2SqlDataSource
 from lumen_services.llm_call_logging import (
     get_llm_call_logging_service,
-    serialize_message,
 )
 from lumen_services.model_loader import create_chat_model
 from lumen_services.text2sql.prompts import (

@@ -181,7 +181,7 @@ def get_workspace(
     if not PermissionService().check(db, current_user, "workspace.read", workspace_id):
         raise HTTPException(
             status_code=403,
-            detail=f"无权限: workspace.read",
+            detail="无权限: workspace.read",
         )
     return SingleResponse(data=ws)
 
@@ -218,7 +218,7 @@ def update_workspace(
     if not PermissionService().check(db, current_user, "workspace.update", workspace_id):
         raise HTTPException(
             status_code=403,
-            detail=f"无权限: workspace.update",
+            detail="无权限: workspace.update",
         )
     return SingleResponse(data=ws)
 
@@ -256,7 +256,7 @@ def delete_workspace(
     if not PermissionService().check(db, current_user, "workspace.delete", workspace_id):
         raise HTTPException(
             status_code=403,
-            detail=f"无权限: workspace.delete",
+            detail="无权限: workspace.delete",
         )
     deleted = workspace_service.delete_workspace(
         db,
@@ -298,6 +298,6 @@ def get_workspace_tree(
     if not PermissionService().check(db, current_user, "workspace.read", workspace_id):
         raise HTTPException(
             status_code=403,
-            detail=f"无权限: workspace.read",
+            detail="无权限: workspace.read",
         )
     return SingleResponse(data=tree)

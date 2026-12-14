@@ -227,7 +227,7 @@ class FollowUpService:
             db.query(Customer)
             .filter(
                 Customer.tenant_id == current_user.tenant_id,
-                Customer.is_active == True,  # noqa: E712
+                Customer.is_active.is_(True),
                 Customer.owner_user_id == owner,
                 Customer.next_follow_up_at.isnot(None),
                 Customer.next_follow_up_at <= due_within,

@@ -16,7 +16,7 @@ Plan: docs-internal/superpowers/plans/m37-plan.md CP5 T16
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -25,7 +25,7 @@ from lumen_api.v1.auth import get_current_user
 from lumen_core.database import get_db
 from lumen_models.eval_run import EvalRun, EvalRunResult
 from lumen_models.user import User
-from lumen_schemas.common import PaginatedResponse, ResponseBase, SingleResponse
+from lumen_schemas.common import PaginatedResponse, SingleResponse
 from lumen_schemas.eval_run import (
     EvalRunCancel,
     EvalRunCompareRequest,

@@ -7,7 +7,7 @@ Bearer-protected; consumers must use ``fetch + Bearer + blob +
 createObjectURL`` (see MEMORY 2026-06-20).
 """
 from datetime import datetime
-from typing import List, Literal, Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict
 

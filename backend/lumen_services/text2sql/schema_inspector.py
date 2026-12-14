@@ -24,7 +24,7 @@ Why a dedicated module (instead of using ``sqlalchemy.inspect``)?
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session

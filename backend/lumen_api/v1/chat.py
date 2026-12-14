@@ -17,7 +17,6 @@ from lumen_services.agent_events import (
     build_tool_result_event,
 )
 
-logger = logging.getLogger(__name__)
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
@@ -25,7 +24,6 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from lumen_core.database import get_db
-from lumen_core.config import settings
 from lumen_core.llm_call_context import LLMCallContext, set_call_context, reset_call_context
 from lumen_core.embedding_call_context import (
     EmbeddingCallContext,
@@ -37,6 +35,8 @@ from lumen_models.user import User
 from lumen_schemas.chat import (
     Message, ConversationCreate, ConversationResponse, ChatRequest,
     ConversationUpdate, UploadResult,
+    RecommendSkillsRequest,
+    SkillRecommendationItem,
 )
 from lumen_services.chat_service import ChatService
 from lumen_services.agent_service import AgentService
@@ -44,8 +44,11 @@ from lumen_services.memory_service import memory_service
 from lumen_api.v1.memory import verify_conversation
 from lumen_services.document_parser import DocumentParser
 from lumen_services.chat_features import ChatFeatureService
+from lumen_services.skill_recommender import SkillRecommender
 from lumen_models.chat import Conversation, Message as MessageModel
 from lumen_schemas.common import SingleResponse
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -147,14 +150,6 @@ def _build_done_event(
         payload["stop_reason"] = stop_info.get("stop_reason")
         payload["truncated"] = bool(stop_info.get("truncated"))
     return payload
-
-
-from lumen_schemas.chat import (
-    RecommendSkillsRequest,
-    RecommendSkillsResponse,
-    SkillRecommendationItem,
-)
-from lumen_services.skill_recommender import SkillRecommender
 
 
 @router.post("/recommend-skills", response_model=SingleResponse[List[SkillRecommendationItem]])
@@ -473,8 +468,8 @@ async def chat_stream(
                 from lumen_models.model_config import ModelConfig
                 default_cfg = db.query(ModelConfig).filter(
                     ModelConfig.tenant_id == current_user.tenant_id,
-                    ModelConfig.is_default == True,  # noqa: E712
-                    ModelConfig.is_active == True,   # noqa: E712
+                    ModelConfig.is_default.is_(True),
+                    ModelConfig.is_active.is_(True),
                 ).first()
                 if default_cfg:
                     service.set_model(
@@ -1004,7 +999,7 @@ async def update_conversation(
             .filter(
                 Agent.id == data.agent_id,
                 Agent.tenant_id == current_user.tenant_id,
-                Agent.is_active == True,  # noqa: E712
+                Agent.is_active.is_(True),
             )
             .first()
         )

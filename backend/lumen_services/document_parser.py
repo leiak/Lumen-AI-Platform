@@ -1,6 +1,6 @@
 import os
 import logging
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List
 
 logger = logging.getLogger(__name__)
 
@@ -353,7 +353,7 @@ class DocumentParser:
             with open(file_path, 'r', encoding='utf-8') as f:
                 soup = BeautifulSoup(f.read(), 'html.parser')
                 return soup.get_text(separator=' ', strip=True)
-        except:
+        except Exception:
             return self._parse_text(file_path)
 
     def extract_metadata(self, file_path: str) -> Dict[str, Any]:

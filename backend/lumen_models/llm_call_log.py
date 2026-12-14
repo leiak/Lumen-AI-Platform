@@ -9,7 +9,6 @@ Spec: docs/superpowers/specs/2026-06-14-llm-call-logging-design.md §"数据模�
 from sqlalchemy import (
     Column, Integer, String, Text, JSON, Float, ForeignKey, Index, DateTime,
 )
-from sqlalchemy.sql import func
 
 from lumen_models.base import BaseModel
 

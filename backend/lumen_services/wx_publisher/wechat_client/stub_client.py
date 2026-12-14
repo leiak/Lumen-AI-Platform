@@ -13,7 +13,6 @@ import logging
 from uuid import uuid4
 
 from lumen_models.wx_publisher import WxAccount
-from lumen_services.wx_publisher.wechat_client.protocol import WechatClient
 
 log = logging.getLogger(__name__)
 

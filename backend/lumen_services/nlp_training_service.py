@@ -1,6 +1,5 @@
 import os
 import joblib
-from typing import List
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
@@ -15,7 +14,7 @@ class NLPTrainingService:
 
     def train_classification(self, classification_id: int, db, tenant_id: int) -> dict:
         """训练分类模型"""
-        from lumen_models.nlp_training import NLPTrainingClassification, NLPAnnotation
+        from lumen_models.nlp_training import NLPAnnotation
 
         # Validate classification_id is a positive integer
         if classification_id <= 0:

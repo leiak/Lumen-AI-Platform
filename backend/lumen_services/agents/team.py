@@ -16,11 +16,9 @@ Pipeline for one user turn:
 """
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -30,26 +28,22 @@ from lumen_models.agent_team import (
     AgentTeamMember,
     AgentTeamRoute,
 )
-from lumen_models.chat import Conversation, Message
+from lumen_models.chat import Conversation
 from lumen_models.user import User
 from lumen_schemas.agent_team import (
     AgentTeamChatRequest,
     AgentTeamChatResponse,
     AgentTeamCreate,
     AgentTeamMemberCreate,
-    AgentTeamResponse,
-    AgentTeamRouteCreate,
     AgentTeamSummary,
     AgentTeamUpdate,
     RoutePolicy,
     WorkerOutput,
 )
 from lumen_services.agent_service import AgentService
-from lumen_services.agents.manager import (
-    ManagerDecider,
-    ManagerDecision,
-    select_workers_by_policy,
-)
+# 再导出:``lumen_services.agents.__init__`` 从本模块取 ``ManagerDecision``
+# (对外 API 面是 ``from lumen_services.agents import ManagerDecision``)。
+from lumen_services.agents.manager import ManagerDecision  # noqa: F401
 
 logger = logging.getLogger(__name__)
 

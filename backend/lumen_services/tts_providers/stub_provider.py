@@ -14,7 +14,6 @@ file-like object supporting ``seek``.
 """
 import io
 import logging
-import struct
 import wave
 from typing import List, Optional, Dict, Any
 
