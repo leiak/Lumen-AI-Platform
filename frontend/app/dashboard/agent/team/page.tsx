@@ -30,6 +30,7 @@ import {
   MessageOutlined,
 } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
+import { useRouter } from "next/navigation";
 import {
   agentTeamApi,
   AgentTeam,
@@ -88,6 +89,7 @@ function convertDbMessagesToChat(
 }
 
 export default function AgentTeamPage() {
+  const router = useRouter();
   const [teams, setTeams] = useState<AgentTeamSummary[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(false);
@@ -463,7 +465,7 @@ export default function AgentTeamPage() {
     {
       title: "操作",
       key: "action",
-      width: 280,
+      width: 360,
       render: (_, record) => (
         <Space>
           <Button size="small" onClick={() => openChat(record)}>
@@ -471,6 +473,14 @@ export default function AgentTeamPage() {
           </Button>
           <Button size="small" onClick={() => openDetail(record.id)}>
             管理
+          </Button>
+          <Button
+            size="small"
+            onClick={() =>
+              router.push(`/dashboard/agent/team/runs?team_id=${record.id}`)
+            }
+          >
+            运行记录
           </Button>
           <Popconfirm title="确认删除?" onConfirm={() => handleDelete(record.id)}>
             <Button size="small" danger>

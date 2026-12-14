@@ -43,6 +43,17 @@ vi.mock("@/services/agentTeam", () => ({
   },
 }));
 
+// 页面里「运行记录」按钮用 router.push 跳到 /dashboard/agent/team/runs。
+// 测试没挂 app-router context,不 mock 的话 useRouter() 直接抛
+// "invariant expected app router to be mounted" —— 跟仓库里其它页面测试
+// 的 mock 方式一致(参考 __tests__/customer/customer-detail.test.tsx)。
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
+  useParams: () => ({}),
+  usePathname: () => "/dashboard/agent/team",
+  useSearchParams: () => new URLSearchParams(),
+}));
+
 vi.mock("@/services/agent", () => ({
   agentApi: {
     list: (...args: any[]) => mockListAgents(...args),
