@@ -45,11 +45,11 @@ async def list_agents(
                 knowledge_bases=[_kb_ref(b) for b in a.knowledge_bases],
             ))
     if ctx.allowed_team_ids:
-        rows = db.query(AgentTeam).filter(
+        team_rows = db.query(AgentTeam).filter(
             AgentTeam.id.in_(ctx.allowed_team_ids),
             AgentTeam.is_active.is_(True),
         ).all()
-        for t in rows:
+        for t in team_rows:
             out.append(ExternalAgentSummary(
                 id=t.id, name=t.name, description=t.description, type="team"
             ))

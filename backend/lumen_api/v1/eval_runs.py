@@ -16,7 +16,8 @@ Plan: docs-internal/superpowers/plans/m37-plan.md CP5 T16
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from datetime import datetime
+from typing import Any, Dict, Optional, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -167,13 +168,17 @@ def _to_result_read(row: EvalRunResult) -> EvalRunResultRead:
             retrieval_scores=list(getattr(row, "retrieval_scores", None) or []),
             retrieved_contexts=None,
             answer=getattr(row, "answer", None),
-            retrieval_metrics=getattr(row, "retrieval_metrics", None) or {},
+            # model_construct 跳过校验 —— 这里 cast 只是告诉类型检查器
+            # 「这个 dict 会被当作 RetrievalMetrics 用」,运行时不做转换。
+            retrieval_metrics=cast(
+                RetrievalMetrics, getattr(row, "retrieval_metrics", None) or {}
+            ),
             answer_metrics=getattr(row, "answer_metrics", None),
             llm_judge_calls=None,
             latency_ms=getattr(row, "latency_ms", None),
             embedding_call_log_ids=None,
             error_message=getattr(row, "error_message", None),
-            created_at=getattr(row, "created_at", None),
+            created_at=cast(datetime, getattr(row, "created_at", None)),
         )
 
 

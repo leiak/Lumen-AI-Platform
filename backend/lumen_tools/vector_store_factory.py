@@ -56,7 +56,7 @@ class VectorStoreFactory:
     def get_store(
         cls,
         kb_id: int,
-        model_config_id: int,
+        model_config_id: Optional[int],
         db: Session,
     ) -> VectorStoreBase:
         """Get a vector store instance for the (KB, model_config) pair.
@@ -66,6 +66,9 @@ class VectorStoreFactory:
             model_config_id: Embedding ModelConfig id. The factory
                 pulls the matching embedder + dim via
                 ``embedding_factory.get_embeddings_for_config``.
+                ``None`` 表示该 KB 还没绑 embedding 模型 —— 直接抛
+                ``ValueError``,让调用方拿到一句人话,而不是在
+                embedder 查找里炸一个 ``AttributeError``。
             db: SQLAlchemy session.
 
         Returns:
@@ -75,6 +78,12 @@ class VectorStoreFactory:
         """
         from lumen_core.config import settings
         from lumen_services.embedding_factory import get_embeddings_for_config
+
+        if model_config_id is None:
+            raise ValueError(
+                f"KB {kb_id} has no embedding model config bound "
+                f"(embedding_model_config_id is NULL) — 无法构建向量库"
+            )
 
         collection_name = f"kb_{kb_id}_mc_{model_config_id}"
         embeddings, dim = get_embeddings_for_config(model_config_id, db)

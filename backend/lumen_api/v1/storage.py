@@ -206,11 +206,13 @@ def storage_toggle_backend(
         )
 
     report = backend.health_check()
+    # health_check 的返回类型是 Dict[str, object],latency_ms 未必是数字
+    raw_latency = report.get("latency_ms")
     info = StorageBackendInfo(
         backend=str(report.get("backend", "unknown")),
         ok=bool(report.get("ok", False)),
         detail=str(report.get("detail", "")),
-        latency_ms=int(report.get("latency_ms", 0)),
+        latency_ms=int(raw_latency) if isinstance(raw_latency, (int, float)) else 0,
     )
     if not info.ok:
         # toggle 成功但 health_check 失败(典型:S3 credential 错误 → bucket

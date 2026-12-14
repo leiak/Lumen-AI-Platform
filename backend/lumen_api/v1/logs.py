@@ -190,7 +190,10 @@ async def get_llm_call_log_stats(
             duration_sum += row.duration_ms
             duration_count += 1
         # Module bucketing
+        # call_type 列可空 —— 为 None 时不归入任何模块(以前会 AttributeError)
         for mod, prefix in _MODULE_TO_PREFIX.items():
+            if row.call_type is None:
+                continue
             if prefix.endswith(".") and row.call_type.startswith(prefix):
                 by_module[mod] += 1
                 break

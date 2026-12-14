@@ -1,6 +1,6 @@
 import logging
 from datetime import datetime
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -130,7 +130,7 @@ class WorkflowSchedulerService:
         workflow_id: int,
         tenant_id: int,
         cron_expression: str,
-        input_data: dict = None,
+        input_data: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Add a scheduled job and persist ``next_run_at`` on the schedule row."""
         from lumen_models.workflow import WorkflowSchedule
@@ -205,8 +205,8 @@ class WorkflowSchedulerService:
         workflow_id: int,
         tenant_id: int,
         cron_expression: str,
-        input_data: dict = None,
-        is_active: bool = True
+        input_data: Optional[Dict[str, Any]] = None,
+        is_active: Optional[bool] = True,
     ) -> bool:
         """Update a scheduled job"""
         if not is_active:

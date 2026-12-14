@@ -95,7 +95,7 @@ class ElectronService:
     def register_connection(
         self,
         websocket: WebSocket,
-        connection_id: str = None,
+        connection_id: Optional[str] = None,
         user_id: Optional[int] = None,
         tenant_id: Optional[int] = None,
         username: Optional[str] = None,

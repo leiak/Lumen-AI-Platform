@@ -41,7 +41,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Awaitable, Callable, Optional
+from typing import Awaitable, Callable, Optional, cast
 
 import redis
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -102,7 +102,10 @@ def _make_key(tenant_id: Optional[int], idem_key: str) -> str:
 def _try_get_cached(client: redis.Redis, key: str) -> Optional[dict]:
     """查已 cache 的 response;complete 时返 body + status。"""
     try:
-        raw = client.hgetall(key)
+        # redis-py 的 hgetall 在 async / sync client 上返回类型不同
+        # (Awaitable[dict] | dict)。这里用的是同步 client,cast 一下
+        # 让类型收敛到 dict。
+        raw = cast(dict, client.hgetall(key))
     except Exception as e:  # noqa: BLE001
         logger.warning("idempotency: Redis hgetall failed (%s); fail-open", e)
         return None
@@ -256,13 +259,17 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         # BaseHTTPMiddleware 把 downstream 包成 _StreamingResponse,
         # response.body 不存在,要读 body_iterator 才能拿到 bytes。
         # 读完后 body_iterator 被消费,需用新 Response 包回去给客户端。
+        # 注意:body_iterator 只在 StreamingResponse 上有,Response 类型签名
+        # 上没有 —— 用 getattr 拿,拿不到就跳过 cache(下方 except 分支)。
         body_bytes = b""
         try:
             chunks: list[bytes] = []
-            async for chunk in response.body_iterator:
-                if isinstance(chunk, str):
-                    chunk = chunk.encode("utf-8")
-                chunks.append(chunk)
+            body_iterator = getattr(response, "body_iterator", None)
+            if body_iterator is not None:
+                async for chunk in body_iterator:
+                    if isinstance(chunk, str):
+                        chunk = chunk.encode("utf-8")
+                    chunks.append(chunk)
             body_bytes = b"".join(chunks)
             # 重新组装一个非流式 Response,把 body 喂回去
             response = Response(

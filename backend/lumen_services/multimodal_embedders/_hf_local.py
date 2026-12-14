@@ -17,6 +17,7 @@ class adds more complexity than it saves given only two impls.
 """
 from __future__ import annotations
 
+import io
 import os
 from typing import List, Sequence
 
@@ -36,7 +37,8 @@ def load_pil(image: ImageInput) -> Image.Image:
 
     Path strings are opened in RGB mode (matches what HF processors
     expect — CMYK / RGBA / P-mode JPEGs come up occasionally and need
-    to be flattened). Already-PIL inputs are returned unchanged.
+    to be flattened). Raw bytes are wrapped in a ``BytesIO`` first.
+    Already-PIL inputs are returned unchanged.
     """
     if isinstance(image, Image.Image):
         return image
@@ -44,8 +46,17 @@ def load_pil(image: ImageInput) -> Image.Image:
         if not os.path.exists(image):
             raise FileNotFoundError(f"image path does not exist: {image}")
         return Image.open(image).convert("RGB")
+    if isinstance(image, (bytes, bytearray)):
+        # ``/image-search`` 直接把上传文件读成 bytes 传进来 —— 这里
+        # 解码成 PIL,本地 HF provider 也能吃。
+        try:
+            return Image.open(io.BytesIO(bytes(image))).convert("RGB")
+        except Exception as exc:  # noqa: BLE001
+            raise MultimodalEmbeddingError(
+                f"failed to decode image bytes: {type(exc).__name__}: {exc}"
+            ) from exc
     raise MultimodalEmbeddingError(
-        f"ImageInput must be PIL.Image or path string, got {type(image).__name__}"
+        f"ImageInput must be PIL.Image, path string or bytes, got {type(image).__name__}"
     )
 
 

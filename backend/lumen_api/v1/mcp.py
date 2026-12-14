@@ -261,7 +261,10 @@ async def install_marketplace_tool(
         )
 
     # Register the tool
-    tool_defs = {
+    # 显式标注 Dict[str, Dict[str, Any]] —— 否则 mypy 会把 value 的
+    # 异构 dict join 成 Collection[str],tool_info["description"] 就退化成
+    # "一堆字符串",传给 register_tool(str) / (dict) 全都报 arg-type。
+    tool_defs: Dict[str, Dict[str, Any]] = {
         "filesystem": {"description": "File system operations", "input_schema": {"type": "object"}},
         "http_request": {"description": "Make HTTP requests", "input_schema": {"type": "object"}},
         "code_executor": {"description": "Execute code snippets", "input_schema": {"type": "object"}},

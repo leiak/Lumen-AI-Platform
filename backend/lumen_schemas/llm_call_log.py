@@ -36,6 +36,9 @@ class LLMCallLogItem(BaseModel):
     image_id: Optional[int] = None
     model_type: Optional[str] = None
     model_name: str
+    # 命中哪条模型配置(embedding 走的是 embedding_call_logs 那套,
+    # 这里给 LLM 侧的 model_config_id,让 UI 能定位到具体配置)。
+    model_config_id: Optional[int] = None
     temperature: Optional[float] = None
     user_message_preview: Optional[str] = None
     response_preview: Optional[str] = None

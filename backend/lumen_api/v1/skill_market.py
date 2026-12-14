@@ -1288,7 +1288,8 @@ async def install_skill(
     db.add(installed)
 
     # Update download count
-    marketplace_skill.downloads += 1
+    # downloads 列可空 —— 首次安装时可能是 NULL,先兜底再加
+    marketplace_skill.downloads = (marketplace_skill.downloads or 0) + 1
 
     db.commit()
 

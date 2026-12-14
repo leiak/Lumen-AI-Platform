@@ -15,12 +15,12 @@ Design choices:
   symmetric with ``langchain_core.embeddings.Embeddings`` so the chunking
   / vector store layer can swap providers without rewriting loops.
 - **Input types are permissive.** ``TextInput`` is ``str``; ``ImageInput``
-  is either a ``PIL.Image.Image`` (already in memory) or a local path
-  string (``PIL`` opens it lazily). This matches the two ways callers
-  hit the embedder:
+  is a ``PIL.Image.Image`` (already in memory), a local path string
+  (``PIL`` opens it lazily), or raw image ``bytes``. This matches the
+  three ways callers hit the embedder:
     - KB image parser hands over a PIL Image it just extracted
-    - ``/image-search`` endpoint hands over a temp path (the uploaded
-      query image)
+    - ``/image-search`` endpoint hands over the uploaded query image
+      bytes (read straight off the request)
 - **Dimension is fixed at construction time** and surfaces via the
   ``dimension`` attribute — never re-probed. The factory caches it in
   the ``MultimodalEmbeddingConfig.dimension`` column after the first
@@ -46,11 +46,12 @@ from typing import List, Sequence, Union
 from PIL import Image
 
 
-# PIL Image (preferred, no extra I/O) or a filesystem path string
-# (loaded on demand inside the embedder). Both are equivalent — the
-# concrete provider may prefer one (e.g. CLIP's ``AutoProcessor``
-# accepts PIL directly).
-ImageInput = Union[Image.Image, str]
+# PIL Image (preferred, no extra I/O), a filesystem path string
+# (loaded on demand inside the embedder), or raw image bytes (the
+# ``/image-search`` endpoint reads the uploaded file into memory).
+# All three are equivalent — the concrete provider may prefer one
+# (e.g. CLIP's ``AutoProcessor`` accepts PIL directly).
+ImageInput = Union[Image.Image, str, bytes]
 TextInput = str
 
 

@@ -1,4 +1,4 @@
-from typing import List, Optional, Dict
+from typing import Any, Dict, List, Optional
 import logging
 from sqlalchemy.orm import Session, joinedload
 from lumen_models.agent import Agent, AgentTool, AgentKnowledgeBase
@@ -205,7 +205,7 @@ class AgentService:
         agent_id: int,
         tenant_id: int,
         message: str,
-        history: List[Dict[str, str]] = None,
+        history: Optional[List[Dict[str, Any]]] = None,
         user: Optional[User] = None,
     ) -> str:
         logger.info("[AgentService.chat] agent_id=%s, tenant_id=%s", agent_id, tenant_id)

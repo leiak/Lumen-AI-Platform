@@ -47,9 +47,9 @@ class DocumentParser:
     def parse(
         self,
         file_path: str,
-        file_type: str = None,
-        doc_type: str = None,
-        storage_key: str = None,
+        file_type: Optional[str] = None,
+        doc_type: Optional[str] = None,
+        storage_key: Optional[str] = None,
         chunking_strategy: Optional[str] = None,
         chunking_params: Optional[dict] = None,
     ) -> Dict[str, Any]:

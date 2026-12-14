@@ -63,7 +63,7 @@ def _assert_can_write(skill: Skill, current_user: User) -> None:
 
 @router.get("/", response_model=PaginatedResponse[SkillResponse])
 async def list_skills(
-    category: str = None,
+    category: str | None = None,
     page: int = 1,
     page_size: int = 20,
     current_user: User = Depends(get_current_user),

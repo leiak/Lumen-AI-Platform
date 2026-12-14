@@ -197,7 +197,17 @@ async def update_agent_model(
         # payload.model_name 走 AgentService._get_model_config 反查,跟
         # AgentService.chat 路径完全一致,保证「能解析到 active + base_url
         # + api_key 完备」才允许切,避免切完立刻又 401。
-        mc = AgentService()._get_model_config(db, payload.model_name, agent.tenant_id)
+        #
+        # Pydantic 的 model_validator 已经保证「两个至少给一个」,所以
+        # 走到这里 model_name 必非空 —— 这段判断是给类型检查器收窄用的,
+        # 运行时是死代码。
+        target_model_name = payload.model_name
+        if not target_model_name:
+            raise HTTPException(
+                status_code=422,
+                detail="model_config_id 或 model_name 至少传一个 / exactly one is required",
+            )
+        mc = AgentService()._get_model_config(db, target_model_name, agent.tenant_id)
         if mc is None:
             raise HTTPException(
                 status_code=404,

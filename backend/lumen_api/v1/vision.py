@@ -98,6 +98,9 @@ async def upload_image(
     # Save file with sanitized filename
     upload_dir = f"./uploads/vision/{current_user.tenant_id}/{classification_id}"
     os.makedirs(upload_dir, exist_ok=True)
+    # filename 由 multipart 头带过来,理论上一定有,但缺了会 500 —— 直接 400
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="filename is required")
     safe_filename = os.path.basename(file.filename.replace("\\", "/"))
     unique_filename = f"{uuid.uuid4().hex}_{safe_filename}"
     file_path = os.path.join(upload_dir, unique_filename)
@@ -188,6 +191,7 @@ async def predict_image(
         raise HTTPException(status_code=400, detail="image_path or image_id is required")
 
     # If image_id is provided, get the image_path from database
+    image: VisionImage | None = None
     if image_id is not None:
         image = db.query(VisionImage).filter(
             VisionImage.id == image_id,
@@ -197,10 +201,20 @@ async def predict_image(
             raise HTTPException(status_code=404, detail="Image not found")
         image_path = image.file_path
 
+    if image_path is None:
+        raise HTTPException(status_code=400, detail="image_path is required")
+
     # Get classification_id from data or from the image's classification
     classification_id = data.get("classification_id")
-    if classification_id is None and image_id is not None:
+    if classification_id is None and image is not None:
         classification_id = image.classification_id
+    # data 是裸 dict,classification_id 可能是任意类型 —— service 侧直接
+    # 拿它跟 0 比较,非 int 会炸 TypeError(500)。这里收窄成 int。
+    if not isinstance(classification_id, int):
+        raise HTTPException(
+            status_code=400,
+            detail="classification_id must be an integer",
+        )
 
     service = VisionTrainingService()
     result = service.predict(image_path, classification_id, current_user.tenant_id)

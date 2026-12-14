@@ -33,7 +33,7 @@ async def generate_word_document(
 @router.post("/generate/excel")
 async def generate_excel_document(
     data: str,  # JSON string of array
-    headers: str = None,  # JSON string of headers
+    headers: str | None = None,  # JSON string of headers
     filename: str = "data",
     current_user: User = Depends(get_current_user)
 ):

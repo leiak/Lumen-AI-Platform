@@ -30,8 +30,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
 
-def sanitize_filename(filename: str) -> str:
+def sanitize_filename(filename: str | None) -> str:
     """Sanitize filename to prevent path traversal"""
+    # UploadFile.filename 在 Starlette 里是 Optional[str] —— multipart
+    # 请求没带 filename 时就是 None。这里兜底成占位名,别让
+    # os.path.basename(None) 抛 TypeError。
+    if not filename:
+        return "unnamed_file"
     # Remove path components, keep only basename
     filename = os.path.basename(filename)
     # Replace any remaining path separators

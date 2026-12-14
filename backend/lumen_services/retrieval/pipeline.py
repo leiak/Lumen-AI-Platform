@@ -436,7 +436,7 @@ _pipelines: Dict[int, RetrievalPipeline] = {}
 
 def get_retrieval_pipeline(
     kb_id: int,
-    model_config_id: int,
+    model_config_id: Optional[int],
     db,
 ) -> RetrievalPipeline:
     """Return a cached :class:`RetrievalPipeline` for the given KB.
@@ -445,8 +445,18 @@ def get_retrieval_pipeline(
     spec locks the embedding model on a KB, so there's exactly one
     pipeline per KB. The embedder is supplied by the factory and
     pulled from its per-config cache.
+
+    ``model_config_id=None`` 表示该 KB 还没绑 embedding 模型 —— 抛
+    ``ValueError``,让调用方看到一句人话而不是 embedder 查找里的
+    ``AttributeError``。
     """
     from lumen_tools.vector_store_factory import VectorStoreFactory  # type: ignore
+
+    if model_config_id is None:
+        raise ValueError(
+            f"KB {kb_id} has no embedding model config bound "
+            f"(embedding_model_config_id is NULL) — 无法构建检索流水线"
+        )
 
     if kb_id in _pipelines:
         return _pipelines[kb_id]

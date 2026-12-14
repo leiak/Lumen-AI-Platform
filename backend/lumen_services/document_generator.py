@@ -1,4 +1,4 @@
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import io
 
 class DocumentGenerator:
@@ -20,7 +20,11 @@ class DocumentGenerator:
         buffer.seek(0)
         return buffer.getvalue()
 
-    def generate_excel(self, data: List[Dict[str, Any]], headers: List[str] = None) -> bytes:
+    def generate_excel(
+        self,
+        data: List[Dict[str, Any]],
+        headers: Optional[List[str]] = None,
+    ) -> bytes:
         """Generate an Excel spreadsheet"""
         from openpyxl import Workbook
 
