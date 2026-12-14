@@ -36,12 +36,14 @@ jobs:
     name: backend type-check (mypy)
     runs-on: ubuntu-latest
     env:
-      # 跟 agent-eval / reflection-eval 一样的 warn → block 过渡模式。
-      # mypy 侧有 505 条历史债务(清单在 backend/mypy_baseline.json),门禁用
-      # 「债务棘轮」(backend/scripts/mypy_gate.py):只拦**新增**的类型错误,
-      # 既有债务不拦但记账 —— 债务数字只能往下走。
-      # 债务清零之后把仓库变量 MYPY_GATE 改成 block 即可变成硬门禁。
-      MYPY_GATE: ${{ vars.MYPY_GATE || 'warn' }}
+      # mypy 历史债务已于 2026-12-14 清零(backend/mypy_baseline.json 的
+      # total = 0),门禁从「warn 观察期」切成 **block 硬门禁**:
+      # 任何新增类型错误都会让本 job 失败。
+      #
+      # 门禁脚本本身仍是「债务棘轮」(backend/scripts/mypy_gate.py)——
+      # 基线为 0 时,棘轮等价于「一条都不许有」,但机制留着:万一将来
+      # 紧急引入某个第三方库导致几百条报错,可以先 --update 记账再慢慢还。
+      MYPY_GATE: ${{ vars.MYPY_GATE || 'block' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -67,13 +69,13 @@ jobs:
             fi
             echo "::warning::门禁模式 = warn(观察期)→ 这次不拦,但要看 summary"
           else
-            echo "mypy 债务棘轮通过(没有新增类型错误)"
+            echo "mypy 通过(0 类型错误)"
           fi
       - name: summary
         if: always()
         run: |
           {
-            echo "### mypy 债务棘轮"
+            echo "### mypy 门禁"
             echo
             cat backend/mypy-gate.log 2>/dev/null || echo "(没有生成日志)"
           } >> "$GITHUB_STEP_SUMMARY"
