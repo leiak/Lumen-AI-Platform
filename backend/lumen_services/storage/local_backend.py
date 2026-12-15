@@ -152,7 +152,7 @@ class LocalBackend(StorageBackend):
         else:
             base = self.root
         if not base.exists():
-            return iter(())
+            return
         # ``rglob('*')`` returns every entry under ``base`` recursively;
         # we filter out directories and normalise the relative path
         # to match the storage key convention.

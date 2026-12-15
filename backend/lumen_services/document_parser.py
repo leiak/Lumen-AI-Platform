@@ -117,7 +117,10 @@ class DocumentParser:
             # Build a minimal result dict that mimics what the parser
             # chain returns, so downstream ``_create_chunks`` /
             # metadata.record run unchanged.
-            result = {
+            # 显式标注 ``Dict[str, Any]`` —— 否则 mypy 会把这里的字面量
+            # 推成 ``dict[str, Collection[str]]``,后面塞 ``chunks``
+            # (list) 就报错。
+            result: Dict[str, Any] = {
                 "text": text,
                 "metadata": {
                     "type": "general",

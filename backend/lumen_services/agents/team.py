@@ -89,16 +89,16 @@ def resolve_team_conversation(
       B 对话上"的错位。
     """
     if conversation_id is None:
-        conv = Conversation(
+        new_conv = Conversation(
             title=title_seed or "新对话",
             user_id=user_id,
             tenant_id=tenant_id,
             team_id=team_id,
         )
-        db.add(conv)
+        db.add(new_conv)
         db.commit()
-        db.refresh(conv)
-        return conv
+        db.refresh(new_conv)
+        return new_conv
 
     conv = (
         db.query(Conversation)

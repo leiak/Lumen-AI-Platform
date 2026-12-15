@@ -559,13 +559,16 @@ class TeamRunner:
                 final_state = payload
                 break
             else:  # error
-                exc = payload
-                logger.exception("AgentRun %s execution failed", run.id, exc_info=exc)
-                self._mark_failed(run, exc)
+                # 变量名用 ``err`` 而不是 ``exc`` —— ``exc`` 在上面的
+                # ``except ... as exc`` 里已经绑过,类型检查器会把这里的
+                # 赋值当成"在 except 块外给 except 变量赋值"。
+                err = payload
+                logger.exception("AgentRun %s execution failed", run.id, exc_info=err)
+                self._mark_failed(run, err)
                 yield {
                     "event": "error",
                     "data": {
-                        "error": f"{type(exc).__name__}: {exc}",
+                        "error": f"{type(err).__name__}: {err}",
                         "run_id": run.id,
                     },
                 }

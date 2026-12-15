@@ -205,12 +205,15 @@ class TTSService:
         row = self.get(db, tenant_id=tenant_id, audio_id=audio_id)
         if not row:
             return False
-        # M26-style: wipe any LLMCallLog rows that point at this
-        # audio_id (FK is RESTRICT).
+        # M26-style: wipe any LLMCallLog rows that point at this audio_id。
+        # ``llm_call_logs`` **没有** audio_id 列(只有 image_id FK)——
+        # 音频 id 记在 ``extra`` JSON 里,所以这里按 JSON 路径删。
+        # 之前这段写的是 ``LLMCallLog.audio_id == audio_id``,属性不存在
+        # → 每次都抛 AttributeError 被下面的 except 吞掉,等于没删。
         try:
             from lumen_models.llm_call_log import LLMCallLog
             db.query(LLMCallLog).filter(
-                LLMCallLog.audio_id == audio_id
+                LLMCallLog.extra["audio_id"].as_integer() == audio_id
             ).delete(synchronize_session=False)
         except Exception:
             pass
@@ -415,8 +418,11 @@ def _run_synthesis(audio_id: int) -> None:
                     tenant_id=log_tenant_id,
                     user_id=log_user_id,
                     client_app="dashboard",
-                    audio_id=log_audio_id,
-                    extra=log_extra,
+                    # ``LLMCallContext`` 没有 audio_id 字段(``llm_call_logs``
+                    # 表也只有 image_id FK)—— 音频 id 记进 ``extra`` JSON。
+                    # 之前直接传 ``audio_id=`` 会让 NamedTuple 抛 TypeError,
+                    # 被下面的 except 吞掉 → TTS 的调用日志**从来没写成功过**。
+                    extra={**(log_extra or {}), "audio_id": log_audio_id},
                 ),
                 model_type=log_model_type,
                 model_name=log_model_name or "unknown",

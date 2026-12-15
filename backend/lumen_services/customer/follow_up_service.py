@@ -249,7 +249,11 @@ class FollowUpService:
             if last_content and len(last_content) > 50:
                 last_content = last_content[:50] + "..."
 
-            days_until = (c.next_follow_up_at - now).days  # 可能负数
+            # ``next_follow_up_at`` 在 DB 里可空(查询已过滤掉 NULL,
+            # 但类型检查器不知道)—— 兜一层,避免 None 参与减法。
+            days_until = 0
+            if c.next_follow_up_at is not None:
+                days_until = (c.next_follow_up_at - now).days  # 可能负数
             items.append(
                 UpcomingFollowUpItem(
                     customer_id=c.id,

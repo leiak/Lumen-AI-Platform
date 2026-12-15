@@ -226,7 +226,7 @@ class KnowledgeService:
         content: str,
         tenant_id: int,
         chunking_strategy: str = "fixed",
-        chunking_params: Dict[str, Any] = None
+        chunking_params: Optional[Dict[str, Any]] = None
     ) -> List[DocumentChunk]:
         """处理文档并分块
 

@@ -342,7 +342,7 @@ def _resolve_asset_to_path(
     pk = int(s)
     if kind == "audio":
         from lumen_models.tts import GeneratedAudio
-        row = (
+        audio_row = (
             db.query(GeneratedAudio)
             .filter(
                 GeneratedAudio.id == pk,
@@ -350,15 +350,15 @@ def _resolve_asset_to_path(
             )
             .first()
         )
-        if not row or not row.file_path:
+        if not audio_row or not audio_row.file_path:
             raise AssetNotFound("audio_not_found")
         from lumen_core.config import settings
         from pathlib import PurePosixPath
-        abs_path = settings.STORAGE_DIR / PurePosixPath(row.file_path)
+        abs_path = settings.STORAGE_DIR / PurePosixPath(audio_row.file_path)
         return str(abs_path)
     if kind == "subtitle":
         from lumen_models.subtitle import Subtitle
-        row = (
+        subtitle_row = (
             db.query(Subtitle)
             .filter(
                 Subtitle.id == pk,
@@ -366,7 +366,7 @@ def _resolve_asset_to_path(
             )
             .first()
         )
-        if not row or not row.content:
+        if not subtitle_row or not subtitle_row.content:
             raise AssetNotFound("subtitle_not_found")
         # Subtitle content is stored as TEXT (the SRT body), so we have
         # to write it to a temp file the FFmpeg subtitles= filter can
@@ -375,9 +375,9 @@ def _resolve_asset_to_path(
         from lumen_core.config import settings
         tmp_dir = settings.STORAGE_DIR / "_tmp" / "subtitles"
         tmp_dir.mkdir(parents=True, exist_ok=True)
-        ext = (row.format or "srt").lower()
-        tmp_path = tmp_dir / f"subtitle_{row.id}_{uuid.uuid4().hex[:8]}.{ext}"
-        tmp_path.write_text(row.content, encoding="utf-8")
+        ext = (subtitle_row.format or "srt").lower()
+        tmp_path = tmp_dir / f"subtitle_{subtitle_row.id}_{uuid.uuid4().hex[:8]}.{ext}"
+        tmp_path.write_text(subtitle_row.content, encoding="utf-8")
         return str(tmp_path)
     if kind == "music":
         # M36.2.2: 背景音乐 lookup。``tenant_id IS NULL`` 是全局 builtin,
@@ -386,7 +386,7 @@ def _resolve_asset_to_path(
         from lumen_models.stock_music import StockMusic
         from pathlib import PurePosixPath
 
-        row = (
+        music_row = (
             db.query(StockMusic)
             .filter(
                 StockMusic.id == pk,
@@ -397,9 +397,9 @@ def _resolve_asset_to_path(
             )
             .first()
         )
-        if not row or not row.file_path:
+        if not music_row or not music_row.file_path:
             raise AssetNotFound("music_not_found")
-        abs_path = settings.STORAGE_DIR / PurePosixPath(row.file_path)
+        abs_path = settings.STORAGE_DIR / PurePosixPath(music_row.file_path)
         return str(abs_path)
     raise ValueError(f"unknown asset kind: {kind!r}")
 

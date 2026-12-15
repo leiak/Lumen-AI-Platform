@@ -1,6 +1,6 @@
-from typing import Optional
+from typing import Any, Optional, cast
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import Table, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from lumen_core.config import settings
 
@@ -31,6 +31,21 @@ class Base(DeclarativeBase):
 
 def create_tables():
     Base.metadata.create_all(bind=engine)
+
+
+def _create_table(model: Any) -> None:
+    """只建一张表(幂等 —— 第二次跑是 no-op)。
+
+    ``Model.__table__`` 的类型注解是 ``FromClause``(SQLAlchemy 对
+    ``DeclarativeBase`` 的通用声明,拿不准运行时到底是 Table 还是
+    Select),但 ``create_all(tables=[...])`` 的签名要的是 ``Table``。
+    这里 cast 一次 —— 运行时它就是 ``Table``,不用 ``cast`` 的话 mypy
+    会报 20 多条 "List item 0 has incompatible type FromClause"。
+
+    Args:
+        model: ORM 模型类(如 ``Workspace``)。
+    """
+    Base.metadata.create_all(bind=engine, tables=[cast(Table, model.__table__)])
 
 
 def _column_exists(table_name: str, column_name: str) -> bool:
@@ -413,7 +428,7 @@ def ensure_workspaces_table() -> None:
     logger = logging.getLogger(__name__)
     try:
         from lumen_models.workspace import Workspace  # noqa: F401
-        Base.metadata.create_all(bind=engine, tables=[Workspace.__table__])
+        _create_table(Workspace)
         with engine.begin() as conn:
             if not _index_exists("workspaces", "uq_workspaces_tenant_name"):
                 conn.execute(text(
@@ -451,7 +466,7 @@ def ensure_document_folders_table() -> None:
     logger = logging.getLogger(__name__)
     try:
         from lumen_models.workspace import DocumentFolder  # noqa: F401
-        Base.metadata.create_all(bind=engine, tables=[DocumentFolder.__table__])
+        _create_table(DocumentFolder)
         with engine.begin() as conn:
             # ``Base.metadata.create_all`` already emits the
             # CREATE INDEX for ``__table_args__`` indexes, but the
@@ -1442,7 +1457,7 @@ def ensure_workflow_versions_table() -> None:
     logger = logging.getLogger(__name__)
     try:
         from lumen_models.workflow import WorkflowVersion  # noqa: F401
-        Base.metadata.create_all(bind=engine, tables=[WorkflowVersion.__table__])
+        _create_table(WorkflowVersion)
         with engine.begin() as conn:
             if not _index_exists("workflow_versions", "idx_workflow_version_unique"):
                 conn.execute(text(
@@ -1869,7 +1884,7 @@ def ensure_generated_images_table() -> None:
     migrations in this file.
     """
     from lumen_models.image_generation import GeneratedImage  # noqa
-    Base.metadata.create_all(bind=engine, tables=[GeneratedImage.__table__])
+    _create_table(GeneratedImage)
 
 
 def ensure_generated_audios_table() -> None:
@@ -1882,7 +1897,7 @@ def ensure_generated_audios_table() -> None:
     list pages stay fast.
     """
     from lumen_models.tts import GeneratedAudio  # noqa
-    Base.metadata.create_all(bind=engine, tables=[GeneratedAudio.__table__])
+    _create_table(GeneratedAudio)
 
 
 def ensure_subtitles_table() -> None:
@@ -1893,7 +1908,7 @@ def ensure_subtitles_table() -> None:
     query O(log n) on (tenant_id, created_at DESC).
     """
     from lumen_models.subtitle import Subtitle  # noqa
-    Base.metadata.create_all(bind=engine, tables=[Subtitle.__table__])
+    _create_table(Subtitle)
 
 
 def ensure_playbooks_table() -> None:
@@ -1905,7 +1920,7 @@ def ensure_playbooks_table() -> None:
     custom playbooks use the tenant's own id.
     """
     from lumen_models.playbook import Playbook  # noqa
-    Base.metadata.create_all(bind=engine, tables=[Playbook.__table__])
+    _create_table(Playbook)
 
 
 def ensure_stock_assets_table() -> None:
@@ -1918,7 +1933,7 @@ def ensure_stock_assets_table() -> None:
     ``(category, created_at DESC)``.
     """
     from lumen_models.stock_asset import StockAsset  # noqa
-    Base.metadata.create_all(bind=engine, tables=[StockAsset.__table__])
+    _create_table(StockAsset)
 
 
 def ensure_stock_musics_table() -> None:
@@ -1930,7 +1945,7 @@ def ensure_stock_musics_table() -> None:
     list query O(log n) on ``(category, created_at DESC)``.
     """
     from lumen_models.stock_music import StockMusic  # noqa
-    Base.metadata.create_all(bind=engine, tables=[StockMusic.__table__])
+    _create_table(StockMusic)
 
 
 def ensure_workspace_member_permissions_table() -> None:
@@ -1953,10 +1968,7 @@ def ensure_workspace_member_permissions_table() -> None:
     from lumen_models.workspace_member_permission import (  # noqa: F401
         WorkspaceMemberPermission,
     )
-    Base.metadata.create_all(
-        bind=engine,
-        tables=[WorkspaceMemberPermission.__table__],
-    )
+    _create_table(WorkspaceMemberPermission)
 
 
 def ensure_generated_videos_table() -> None:
@@ -1975,7 +1987,7 @@ def ensure_generated_videos_table() -> None:
     them in the startup sequence (wired in ``lumen_main.py``).
     """
     from lumen_models.video import GeneratedVideo  # noqa
-    Base.metadata.create_all(bind=engine, tables=[GeneratedVideo.__table__])
+    _create_table(GeneratedVideo)
 
 
 def ensure_agent_kb_retrieval_config() -> None:
@@ -2307,7 +2319,7 @@ def ensure_wx_accounts_table() -> None:
     nothing else to do.
     """
     from lumen_models.wx_publisher import WxAccount  # noqa
-    Base.metadata.create_all(bind=engine, tables=[WxAccount.__table__])
+    _create_table(WxAccount)
 
 
 def ensure_wx_templates_table() -> None:
@@ -2316,7 +2328,7 @@ def ensure_wx_templates_table() -> None:
     Spec: docs/superpowers/specs/2026-06-17-wx-publisher-design.md §3.2
     """
     from lumen_models.wx_publisher import WxTemplate  # noqa
-    Base.metadata.create_all(bind=engine, tables=[WxTemplate.__table__])
+    _create_table(WxTemplate)
 
 
 def ensure_wx_drafts_table() -> None:
@@ -2325,7 +2337,7 @@ def ensure_wx_drafts_table() -> None:
     Spec: docs/superpowers/specs/2026-06-17-wx-publisher-design.md §3.3
     """
     from lumen_models.wx_publisher import WxDraft  # noqa
-    Base.metadata.create_all(bind=engine, tables=[WxDraft.__table__])
+    _create_table(WxDraft)
 
 
 def ensure_wx_draft_sections_table() -> None:
@@ -2337,7 +2349,7 @@ def ensure_wx_draft_sections_table() -> None:
     ``WxDraftSection.__table_args__`` and emitted automatically.
     """
     from lumen_models.wx_publisher import WxDraftSection  # noqa
-    Base.metadata.create_all(bind=engine, tables=[WxDraftSection.__table__])
+    _create_table(WxDraftSection)
 
 
 def ensure_wx_materials_table() -> None:
@@ -2346,7 +2358,7 @@ def ensure_wx_materials_table() -> None:
     Spec: docs/superpowers/specs/2026-06-17-wx-publisher-design.md §3.5
     """
     from lumen_models.wx_publisher import WxMaterial  # noqa
-    Base.metadata.create_all(bind=engine, tables=[WxMaterial.__table__])
+    _create_table(WxMaterial)
 
 
 def ensure_wx_publish_records_table() -> None:
@@ -2355,7 +2367,7 @@ def ensure_wx_publish_records_table() -> None:
     Spec: docs/superpowers/specs/2026-06-17-wx-publisher-design.md §3.6
     """
     from lumen_models.wx_publisher import WxPublishRecord  # noqa
-    Base.metadata.create_all(bind=engine, tables=[WxPublishRecord.__table__])
+    _create_table(WxPublishRecord)
 
 
 # ---------------------------------------------------------------------------
@@ -2370,7 +2382,7 @@ def ensure_customers_table() -> None:
     Spec: docs/superpowers/specs/2026-06-20-customer-management-design.md §3.1
     """
     from lumen_models.customer import Customer  # noqa
-    Base.metadata.create_all(bind=engine, tables=[Customer.__table__])
+    _create_table(Customer)
 
 
 def ensure_customer_follow_ups_table() -> None:
@@ -2379,7 +2391,7 @@ def ensure_customer_follow_ups_table() -> None:
     Spec: docs/superpowers/specs/2026-06-20-customer-management-design.md §3.2
     """
     from lumen_models.customer import CustomerFollowUp  # noqa
-    Base.metadata.create_all(bind=engine, tables=[CustomerFollowUp.__table__])
+    _create_table(CustomerFollowUp)
 
 
 def ensure_customer_field_definitions_table() -> None:
@@ -2388,7 +2400,7 @@ def ensure_customer_field_definitions_table() -> None:
     Spec: docs/superpowers/specs/2026-06-20-customer-management-design.md §3.3
     """
     from lumen_models.customer import CustomerFieldDefinition  # noqa
-    Base.metadata.create_all(bind=engine, tables=[CustomerFieldDefinition.__table__])
+    _create_table(CustomerFieldDefinition)
 
 
 # --------------------------------------------------------------------------- #
@@ -2402,7 +2414,7 @@ def ensure_text2sql_data_sources_table() -> None:
     Spec: docs/superpowers/specs/2026-06-20-text2sql-design.md §3.1
     """
     from lumen_models.text2sql import Text2SqlDataSource  # noqa
-    Base.metadata.create_all(bind=engine, tables=[Text2SqlDataSource.__table__])
+    _create_table(Text2SqlDataSource)
 
 
 def ensure_text2sql_queries_table() -> None:
@@ -2419,7 +2431,7 @@ def ensure_text2sql_queries_table() -> None:
     DB; on an existing DB the helper is a no-op.
     """
     from lumen_models.text2sql import Text2SqlQuery  # noqa
-    Base.metadata.create_all(bind=engine, tables=[Text2SqlQuery.__table__])
+    _create_table(Text2SqlQuery)
 
 
 # --------------------------------------------------------------------------- #
@@ -2456,7 +2468,7 @@ def ensure_system_configs_table() -> None:
     """
     from lumen_models.system_config import SystemConfig  # noqa
 
-    Base.metadata.create_all(bind=engine, tables=[SystemConfig.__table__])
+    _create_table(SystemConfig)
 
     db = SessionLocal()
     try:
@@ -2748,10 +2760,7 @@ def ensure_multimodal_embedding_configs_table() -> None:
     logger = logging.getLogger(__name__)
     try:
         from lumen_models.multimodal_embedding_config import MultimodalEmbeddingConfig  # noqa: F401
-        Base.metadata.create_all(
-            bind=engine,
-            tables=[MultimodalEmbeddingConfig.__table__],
-        )
+        _create_table(MultimodalEmbeddingConfig)
     except Exception:
         logger.exception(
             "ensure_multimodal_embedding_configs_table failed; will retry on next startup"
@@ -2776,10 +2785,7 @@ def ensure_image_assets_table() -> None:
     try:
         from lumen_models.knowledge import Document, DocumentChunk  # noqa: F401
         from lumen_models.image_asset import ImageAsset  # noqa: F401
-        Base.metadata.create_all(
-            bind=engine,
-            tables=[ImageAsset.__table__],
-        )
+        _create_table(ImageAsset)
     except Exception:
         logger.exception(
             "ensure_image_assets_table failed; will retry on next startup"
@@ -2957,10 +2963,7 @@ def ensure_failed_tasks_table() -> None:
     logger = logging.getLogger(__name__)
     try:
         from lumen_models.failed_task import FailedTask  # noqa: F401
-        Base.metadata.create_all(
-            bind=engine,
-            tables=[FailedTask.__table__],
-        )
+        _create_table(FailedTask)
     except Exception:
         logger.exception(
             "ensure_failed_tasks_table failed; will retry on next startup"

@@ -27,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-import markdown as python_markdown
+import markdown as python_markdown  # type: ignore[import-untyped]
 from playwright.async_api import (
     Browser,
     Playwright,

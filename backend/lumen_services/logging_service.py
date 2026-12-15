@@ -251,7 +251,7 @@ class LoggingService:
             'credential', 'private_key', 'ssn', 'credit_card'
         ]
 
-        sanitized = {}
+        sanitized: Dict[str, Any] = {}
         for key, value in data.items():
             key_lower = key.lower()
             if any(s in key_lower for s in sensitive_fields):

@@ -26,6 +26,7 @@ Spec: ``docs-internal/superpowers/specs/2026-08-26-kb-workspace-folder.md``
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Optional
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
@@ -43,6 +44,10 @@ class Workspace(BaseModel):
     """
 
     __tablename__ = "workspaces"
+    # ``knowledge_base_count`` 是服务层算出来的**瞬时属性**(不是 DB 列)——
+    # 读 schema 时靠 pydantic 的 from_attributes 取出来。SQLAlchemy 2.0
+    # 默认不允许声明"非映射"的注解,__allow_unmapped__ 放开这个限制。
+    __allow_unmapped__ = True
 
     # Tenant ownership. Mirrors ``KnowledgeBase.tenant_id`` and the
     # project's "every navigable entity lives inside a tenant"
@@ -70,6 +75,9 @@ class Workspace(BaseModel):
     icon: Mapped[str | None] = mapped_column(String(50), nullable=True)
     color: Mapped[str | None] = mapped_column(String(20), nullable=True)
 
+    # 非映射属性:该 workspace 下挂了多少个知识库(服务层 count 出来的)。
+    knowledge_base_count: int = 0
+
     # No SQL-level unique constraint here — the DB-side
     # ``uq_workspaces_tenant_name`` is created by
     # ``ensure_workspaces_table()`` (information_schema-gated
@@ -89,6 +97,9 @@ class DocumentFolder(BaseModel):
     """
 
     __tablename__ = "document_folders"
+    # ``document_count`` / ``path`` 是服务层算出来的**瞬时属性**(不是 DB
+    # 列)—— 见上面 Workspace 的同名说明。
+    __allow_unmapped__ = True
 
     # KB ownership. ON DELETE CASCADE — dropping a KB drops its
     # folder tree (and the FK ON DELETE SET NULL on
@@ -120,3 +131,7 @@ class DocumentFolder(BaseModel):
     # deletion timestamp. List endpoints filter
     # ``deleted_at IS NULL``.
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # 非映射属性:该文件夹下的文档数 / 祖先链路径(服务层算出来的)。
+    document_count: int = 0
+    path: Optional[str] = None

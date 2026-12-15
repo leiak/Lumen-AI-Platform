@@ -21,10 +21,11 @@ from __future__ import annotations
 import logging
 from collections import deque
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import Table, func
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from lumen_models.knowledge import Document, KnowledgeBase
@@ -310,8 +311,11 @@ class FolderService:
         # Direct UPDATE — bypasses ORM session per-row write.
         # ``deleted_at IS NULL`` guard means re-deleting an
         # already-deleted folder is a no-op.
+        # ``__table__`` 的类型注解是 FromClause,``.update()`` 在那儿
+        # 不存在 —— cast 成 Table 才有(运行时它就是 Table)。
+        table = cast(Table, DocumentFolder.__table__)
         result = db.execute(
-            DocumentFolder.__table__.update()
+            table.update()
             .where(
                 DocumentFolder.id.in_(all_ids),
                 DocumentFolder.deleted_at.is_(None),
@@ -319,7 +323,10 @@ class FolderService:
             .values(deleted_at=now)
         )
         db.commit()
-        return len(all_ids), result.rowcount or 0
+        # Session.execute() 的返回类型是 Result[Any];``rowcount`` 在
+        # CursorResult 上 —— UPDATE 走的正是 CursorResult。
+        cursor_result = cast(CursorResult[Any], result)
+        return len(all_ids), cursor_result.rowcount or 0
 
     # --- restore -------------------------------------------------------
 

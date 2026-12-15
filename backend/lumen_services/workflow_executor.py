@@ -31,7 +31,7 @@ import time
 import uuid
 from collections import deque
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, cast
 
 from sqlalchemy.orm import Session
 
@@ -539,7 +539,7 @@ class WorkflowExecutor:
             update["error_message"] = error_message
         self._meta_session.query(self._WorkflowNodeRun).filter(
             self._WorkflowNodeRun.id == node_run_id
-        ).update(update)
+        ).update(cast(Any, update))
         self._meta_session.commit()
 
     def _instantiate(self, node: dict, tenant_id: int, user: Optional["User"] = None):
@@ -621,6 +621,12 @@ class WorkflowExecutor:
 
         session = SessionLocal()
         self._sessions.append(session)
+        # ``self.pool`` 在 execute() 入口就已经建好(见 execute() 里
+        # ``self.pool = VariablePool()``),但类型是 Optional —— 这里做一次
+        # 收窄,免得下面写 pool 时还要反复判空。
+        pool = self.pool
+        if pool is None:
+            return
         try:
             rows = (
                 session.query(WorkflowNodeRun)
@@ -640,7 +646,7 @@ class WorkflowExecutor:
                 # downstream consumers can resolve ValueSelectors like
                 # ["node_3", "text"] against the pool.
                 for name, value in outputs.items():
-                    self.pool.add([row.node_id, name], value)
+                    pool.add([row.node_id, name], value)
                 # Synthesize a NodeRunResult so _route() can read
                 # edge_source_handle for condition nodes without
                 # invoking the node class.

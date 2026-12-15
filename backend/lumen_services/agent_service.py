@@ -369,6 +369,12 @@ class AgentService:
 
         # Get model config and create appropriate LLM
         logger.info("[AgentService.chat] Getting model config for: %s", agent.model_name)
+        # ``Agent.model_name`` 在 DB 里可空 —— 没配模型的 agent 直接报错,
+        # 别拿 None 去查 model_configs。
+        if not agent.model_name:
+            raise ValueError(
+                f"Agent {agent.id} 没有绑定模型 / agent {agent.id} has no model bound"
+            )
         model_config = self._get_model_config(db, agent.model_name, tenant_id)
         logger.info("[AgentService.chat] model_name=%s, model_config=%s", agent.model_name, model_config)
 
@@ -389,8 +395,9 @@ class AgentService:
                 model_name=agent.model_name,
                 base_url=model_config.base_url.strip() if model_config.base_url else None,
                 api_key=model_config.api_key,
-                temperature=agent.temperature or model_config.temperature,
-                timeout=model_config.timeout,
+                # agent 上没配 temperature 就用模型配置的,再兜个默认值。
+                temperature=float(agent.temperature or model_config.temperature or 0.7),
+                timeout=model_config.timeout or 120,
             )
         else:
             # Fallback: try ollama as default - but warn since this likely won't work

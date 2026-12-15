@@ -2,7 +2,7 @@
 Document Parser Factory - 支持多种文档类型的解析器
 """
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any, Optional
+from typing import Callable, List, Dict, Any, Optional, Type, cast
 import os
 import re
 
@@ -423,7 +423,7 @@ class PaperParser(BaseParser):
         except Exception:
             return []
 
-    def _extract_sections(self, text: str) -> List[Dict[str, str]]:
+    def _extract_sections(self, text: str) -> List[Dict[str, Any]]:
         sections = []
         patterns = [
             r"(?:^|\n)([一二三四五六七八九十]+[、.]\s*[^\n]+)",
@@ -666,7 +666,7 @@ from .image_parser import ImageParser  # noqa: E402,F401
 class DocumentParserFactory:
     """文档解析器工厂"""
 
-    PARSERS = {
+    PARSERS: Dict[str, Type[BaseParser]] = {
         "general": GeneralParser,
         "paper": PaperParser,
         "qa": QAParser,
@@ -683,7 +683,7 @@ class DocumentParserFactory:
     }
 
     # 文件名模式到解析器类型的映射
-    TYPE_PATTERNS = {
+    TYPE_PATTERNS: Dict[str, List[str]] = {
         "paper": [
             r"paper", r" Paper", r" research", r"学术", r"论文",
             r"conference", r"journal", r"arxiv"
@@ -732,7 +732,7 @@ class DocumentParserFactory:
     }
 
     # 内容特征模式
-    CONTENT_PATTERNS = {
+    CONTENT_PATTERNS: Dict[str, Dict[str, Any]] = {
         "paper": {
             "keywords": [
                 r"abstract", r"introduction", r"related work", r"methodology",
@@ -781,15 +781,22 @@ class DocumentParserFactory:
     }
 
     @classmethod
-    def get_parser(cls, doc_type: str = None, file_path: str = None) -> BaseParser:
+    def get_parser(
+        cls, doc_type: Optional[str] = None, file_path: Optional[str] = None
+    ) -> BaseParser:
         """获取解析器"""
+        # ``PARSERS`` 的值类型是 ``Type[BaseParser]`` —— 抽象基类不能直接
+        # 实例化(类型检查器会拦)。实际注册进去的都是具体子类,所以这里
+        # cast 成工厂函数再调用。
         if doc_type and doc_type in cls.PARSERS:
-            return cls.PARSERS[doc_type]()
+            factory = cast(Callable[[], BaseParser], cls.PARSERS[doc_type])
+            return factory()
 
         if file_path:
             detected_type = cls.detect_doc_type(file_path)
             if detected_type:
-                return cls.PARSERS[detected_type]()
+                factory = cast(Callable[[], BaseParser], cls.PARSERS[detected_type])
+                return factory()
 
         return GeneralParser()
 
@@ -840,8 +847,8 @@ class DocumentParserFactory:
     @classmethod
     def auto_detect(
         cls,
-        file_path: str = None,
-        text_sample: str = None,
+        file_path: Optional[str] = None,
+        text_sample: Optional[str] = None,
         use_content: bool = True
     ) -> str:
         """自动检测文档类型"""

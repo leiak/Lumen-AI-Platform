@@ -1,6 +1,6 @@
 """平台级聚合统计 - 集中所有 SQL 聚合逻辑,便于后续统一维护"""
 from datetime import timedelta
-from typing import Optional
+from typing import Optional, cast
 
 from sqlalchemy.orm import Session
 
@@ -17,7 +17,12 @@ class AggregateService:
     """跨租户聚合服务,所有 SQL 集中在此文件,端点只做参数/DTO 转换。"""
 
     def __init__(self, db: Optional[Session]):
-        self.db = db
+        # 调用方(lumen_api/v1/screen.py)永远传真 session;``db=None``
+        # 只出现在一个"构造不炸"的单测里。这里 cast 一下,让 self.db
+        # 的类型是 Session —— 少了它,下面几十处 ``self.db.query(...)``
+        # 都会被 mypy 判成 "Item None of Session | None has no
+        # attribute query"。
+        self.db: Session = cast(Session, db)
 
     @staticmethod
     def range_to_window(range_: str) -> timedelta:

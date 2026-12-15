@@ -17,7 +17,7 @@ node is configured for true concurrency. Default True.
 """
 import asyncio
 import time
-from typing import Any
+from typing import Any, Dict
 
 from pydantic import Field
 
@@ -68,7 +68,7 @@ class ParallelNode(BaseNode):
         assert isinstance(self._data, ParallelNodeData)
         branches = self._data.parallel.get("branches", [])
 
-        async def run_branch(branch: dict) -> tuple[Any, float]:
+        async def run_branch(branch: dict) -> tuple[Any, Dict[str, Any]]:
             bid = branch.get("id", "")
             delay = float(branch.get("delay_seconds", 0))
             t0 = time.monotonic()

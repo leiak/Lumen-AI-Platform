@@ -128,7 +128,9 @@ class S3Backend(StorageBackend):
         # client 默认 bypass 代理"的一致语义。生产 / K8s 集群如果
         # 真要走代理,设 ``S3_BYPASS_PROXY=false`` 走 botocore auto-detect。
         proxy_mode = cls._bypass_proxy_kwargs()
-        if proxy_mode != "auto":
+        # 用 ``isinstance`` 而不是 ``!= "auto"`` —— 前者能让类型检查器
+        # 知道这里拿到的一定是 dict(可以直接 update)。
+        if isinstance(proxy_mode, dict):
             # 2.1 C.2:proxy_mode 现在是 kwargs 格式(``{"proxies": {}}`` 或 ``{}``),
             # 用 update 合并进 config_kwargs,而不是当作 proxies 的 value 赋值
             # (赋值会导致 ``config_kwargs["proxies"] = {"proxies": {}}`` nested bug)。

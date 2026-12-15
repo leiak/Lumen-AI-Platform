@@ -50,7 +50,7 @@ class SemanticChunking(ChunkingStrategy):
         self,
         min_chunk_size: int = 200,
         max_chunk_size: int = 800,
-        sentence_separators: List[str] = None
+        sentence_separators: Optional[List[str]] = None
     ):
         self.min_chunk_size = min_chunk_size
         self.max_chunk_size = max_chunk_size
@@ -66,8 +66,8 @@ class SemanticChunking(ChunkingStrategy):
             return [text] if text else []
 
         # 2. 将句子聚合成块
-        chunks = []
-        current_chunk = []
+        chunks: List[str] = []
+        current_chunk: List[str] = []
         current_length = 0
 
         for sentence in sentences:
@@ -127,10 +127,10 @@ class SemanticChunking(ChunkingStrategy):
 
     def _split_long_sentence(self, sentence: str) -> List[str]:
         """切割长句子"""
-        chunks = []
+        chunks: List[str] = []
         # 按标点和空格切割
         parts = re.split(r'[,，、:：]', sentence)
-        current = []
+        current: List[str] = []
         current_len = 0
 
         for part in parts:
@@ -170,8 +170,8 @@ class DocumentStructureChunking(ChunkingStrategy):
         """基于文档结构的分块"""
         # 识别标题行（以 # 开头或全大写或特定模式）
         lines = text.split('\n')
-        chunks = []
-        current_chunk_lines = []
+        chunks: List[str] = []
+        current_chunk_lines: List[str] = []
         current_length = 0
 
         for line in lines:
@@ -250,7 +250,7 @@ class ChunkingService:
 
     def get_strategy(
         self,
-        strategy_name: str = None,
+        strategy_name: Optional[str] = None,
         **kwargs
     ) -> ChunkingStrategy:
         """获取分块策略实例"""
@@ -279,7 +279,7 @@ class ChunkingService:
     def split_text(
         self,
         text: str,
-        strategy_name: str = None,
+        strategy_name: Optional[str] = None,
         **kwargs
     ) -> List[str]:
         """分割文本"""
@@ -289,7 +289,7 @@ class ChunkingService:
     def split_with_metadata(
         self,
         text: str,
-        strategy_name: str = None,
+        strategy_name: Optional[str] = None,
         **kwargs
     ) -> List[Dict[str, Any]]:
         """分割文本并返回带元数据的结果"""

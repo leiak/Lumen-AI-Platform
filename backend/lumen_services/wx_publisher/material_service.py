@@ -49,15 +49,24 @@ log = logging.getLogger(__name__)
 CONTENT_PREVIEW_MAX_LEN = 200
 
 
-def _parse_tags(raw: Optional[str]) -> Optional[List[str]]:
-    """JSON column -> list[str]. 容忍坏数据 (返 None + 警告, 不抛)。"""
+def _parse_tags(raw: Optional[Any]) -> Optional[List[str]]:
+    """JSON column -> list[str]. 容忍坏数据 (返 None + 警告, 不抛)。
+
+    ``tags`` 是 **JSON 列** —— 从 DB 读出来已经是 Python 对象(list /
+    dict / None),不是字符串。之前这里只走 ``json.loads(raw)``,传 dict
+    会抛 TypeError 被吞掉 → 标签**永远是 None**。现在两种形态都认:
+    真的是 str 才去 ``json.loads``。
+    """
     if not raw:
         return None
-    try:
-        parsed = json.loads(raw)
-    except (ValueError, TypeError) as e:
-        log.warning("material tags parse failed: %s", e)
-        return None
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError) as e:
+            log.warning("material tags parse failed: %s", e)
+            return None
+    else:
+        parsed = raw
     if not isinstance(parsed, list):
         return None
     return [str(x) for x in parsed]

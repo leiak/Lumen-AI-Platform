@@ -67,12 +67,17 @@ class WorkspaceService:
         )
         if not rows:
             return [], total
-        kb_counts = dict(
+        kb_counts: Dict[int, int] = {}
+        for row in (
             db.query(KnowledgeBase.workspace_id, func.count(KnowledgeBase.id))
             .filter(KnowledgeBase.workspace_id.in_([w.id for w in rows]))
             .group_by(KnowledgeBase.workspace_id)
             .all()
-        )
+        ):
+            ws_id = row[0]
+            if ws_id is None:
+                continue
+            kb_counts[ws_id] = int(row[1])
         out: List[WorkspaceRead] = []
         for ws in rows:
             ws.knowledge_base_count = kb_counts.get(ws.id, 0)

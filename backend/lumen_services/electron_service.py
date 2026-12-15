@@ -33,7 +33,7 @@ class ConnectionState(Enum):
 class ElectronConnection:
     """Represents a single Electron client connection"""
 
-    def __init__(self, websocket: WebSocket, connection_id: str = None):
+    def __init__(self, websocket: WebSocket, connection_id: Optional[str] = None):
         self.websocket = websocket
         self.connection_id = connection_id or str(uuid.uuid4())
         self.state = ConnectionState.CONNECTED
@@ -82,7 +82,7 @@ class ElectronService:
         self.allowed_dirs: List[Path] = []
         self._initialized = False
 
-    def initialize(self, allowed_dirs: List[str] = None):
+    def initialize(self, allowed_dirs: Optional[List[str]] = None):
         """Initialize service with allowed directories for path jail"""
         if allowed_dirs:
             self.allowed_dirs = [Path(d).expanduser().resolve() for d in allowed_dirs]
@@ -212,7 +212,7 @@ class ElectronService:
                 self.connections.pop(conn_id, None)
         return sent
 
-    async def handle_message(self, data: dict, connection_id: str = None) -> dict:
+    async def handle_message(self, data: dict, connection_id: Optional[str] = None) -> dict:
         """
         处理来自 Electron 的消息
 
@@ -242,7 +242,9 @@ class ElectronService:
             }
 
         message_id = data.get("id", str(uuid.uuid4()))
-        action = data.get("action")
+        # ``action`` 必须是 str —— 缺失 / None 时退化成空串,后面
+        # ``_dispatch_action`` 会按"未知 action"报 400。
+        action = str(data.get("action") or "")
         params = data.get("params") or {}
         if not isinstance(params, dict):
             return {
@@ -575,7 +577,7 @@ class ElectronService:
             raise NotADirectoryError(f"Path is not a directory: {dir_path}")
 
         try:
-            items = []
+            items: List[Dict[str, Any]] = []
             for item in p.iterdir():
                 if len(items) >= max_items:
                     break

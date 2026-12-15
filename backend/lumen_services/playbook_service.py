@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
 
-import yaml
+import yaml  # type: ignore[import-untyped]
 from sqlalchemy.orm import Session
 
 from lumen_models.playbook import Playbook
@@ -97,10 +97,12 @@ def validate_scope(playbook: Dict[str, Any] | Playbook, target: str) -> bool:
     ``target`` is one of ``"image"`` / ``"tts"`` / ``"video"`` (M36+).
     Built-in playbooks default to ``["image", "tts"]`` if no scope is set.
     """
+    scope: List[str]
     if isinstance(playbook, Playbook):
-        scope = playbook.scope or []
+        scope = list(playbook.scope or [])
     else:
-        scope = (playbook or {}).get("scope") or []
+        raw_scope = (playbook or {}).get("scope") or []
+        scope = [str(s) for s in raw_scope]
     if not scope:
         # Default: applies to both
         return True

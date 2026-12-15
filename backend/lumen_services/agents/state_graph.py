@@ -82,6 +82,9 @@ class TeamRunState(TypedDict, total=False):
 
     # --- executed (run_worker fan-out, reducer-merged) ---
     worker_outputs: Annotated[List[Dict[str, Any]], operator.add]
+    # ``route_to_workers`` 用 Send API 给**每个** worker 注入自己那份 state,
+    # 里面带上被选中的 member_id —— ``run_worker`` 靠它挑 agent。
+    chosen_member_id: int
 
     # --- aggregated (aggregate) ---
     final_answer: Optional[str]
@@ -272,8 +275,9 @@ def load_context(state: TeamRunState, config: RunnableConfig) -> dict:
 
     # --- load workers (active members only) ---
     members = [m for m in (team.members or []) if m.is_active]
-    if state.get("request_member_ids"):
-        wanted = set(state["request_member_ids"])
+    requested_member_ids = state.get("request_member_ids")
+    if requested_member_ids:
+        wanted = set(requested_member_ids)
         members = [m for m in members if m.id in wanted]
     if not members:
         raise ValueError("Team has no active worker members")

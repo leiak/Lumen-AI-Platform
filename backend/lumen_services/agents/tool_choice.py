@@ -58,7 +58,7 @@ class ToolChoiceMode(str, Enum):
         return cls.AUTO
 
 
-def _normalize_tools(tools: Iterable[Any]) -> List[ToolDict]:
+def _normalize_tools(tools: Optional[Iterable[Any]]) -> List[ToolDict]:
     """Accept AgentTool rows, dicts, or strings and return a list of dicts."""
     out: List[ToolDict] = []
     for t in tools or []:

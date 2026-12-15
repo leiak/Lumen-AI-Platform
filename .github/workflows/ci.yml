@@ -43,6 +43,10 @@ jobs:
       # 门禁脚本本身仍是「债务棘轮」(backend/scripts/mypy_gate.py)——
       # 基线为 0 时,棘轮等价于「一条都不许有」,但机制留着:万一将来
       # 紧急引入某个第三方库导致几百条报错,可以先 --update 记账再慢慢还。
+      #
+      # 检查范围 2026-12-15 从 ``lumen_api/ lumen_models/`` 扩到五层:
+      # ``lumen_api/ lumen_models/ lumen_core/ lumen_schemas/ lumen_services/``
+      # (TARGETS 定义在 backend/scripts/mypy_gate.py 里,改范围改那一处)。
       MYPY_GATE: ${{ vars.MYPY_GATE || 'block' }}
     steps:
       - uses: actions/checkout@v4

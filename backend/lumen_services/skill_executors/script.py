@@ -85,15 +85,13 @@ class ScriptExecutor(BaseSkillExecutor):
 
         return _Unwrapping
 
-    def to_system_prompt(self, skill: SkillMarketplace) -> Optional[str]:
-        return None
+    @staticmethod
+    def _build_input_model(cfg: ScriptTypeConfig) -> "builtins.type[BaseModel]":
+        """造工具的入参模型。
 
-    def to_langchain_tool(
-        self, skill: SkillMarketplace, tenant_id: int
-    ) -> Optional[BaseTool]:
-        cfg_dict = dict(skill.type_config) if skill.type_config else {}
-        cfg = ScriptTypeConfig(**cfg_dict)
-
+        每个分支直接 ``return`` —— 同一个变量先赋一个类、再赋另一个类,
+        mypy 会把第一次赋值看成隐式 type alias,然后报 "Cannot assign to a type"。
+        """
         # Build dynamic Pydantic input schema for the tool.
         # When no input_schema is provided, use extra='allow' so Pydantic
         # does NOT strip arbitrary kwargs passed via tool.run({"x": 7}).
@@ -106,35 +104,45 @@ class ScriptExecutor(BaseSkillExecutor):
                     _field_type(prop.get("type")),
                     Field(default=default, description=prop.get("description", "")),
                 )
-            input_model = create_model("ScriptInput", **fields)  # type: ignore
-        else:
-            # 没写 input_schema → 从脚本 main() 的签名反推一份。
-            # 否则模型只能看到占位字段 `data`,会照着把所有参数塞进 data,
-            # 脚本收到 main(data={...}) 直接 TypeError。
-            derived = derive_input_schema(cfg.code)
-            if derived and derived.get("properties"):
-                derived_fields: Dict[str, Any] = {}
-                required = derived.get("required", [])
-                for name, prop in derived["properties"].items():
-                    if name in required:
-                        default = ...
-                    else:
-                        # 用脚本自己的默认值 —— 否则 LangChain 会用 None
-                        # 覆盖掉 ``def main(x, y='a')`` 里的 'a'
-                        default = derived.get("defaults", {}).get(name, None)
-                    # 没标注类型的形参 → 不限类型(标成 string 会把模型带偏)
-                    field_type = _field_type(prop.get("type"))
-                    derived_fields[name] = (
-                        field_type,
-                        Field(default=default, description=prop.get("description", "")),
-                    )
-                input_model = create_model("ScriptInput", **derived_fields)  # type: ignore
-                input_model = self._unwraping_model(
-                    input_model,
-                    enabled=not main_accepts_param(cfg.code, "data"),
+            return create_model("ScriptInput", **fields)
+
+        # 没写 input_schema → 从脚本 main() 的签名反推一份。
+        # 否则模型只能看到占位字段 `data`,会照着把所有参数塞进 data,
+        # 脚本收到 main(data={...}) 直接 TypeError。
+        derived = derive_input_schema(cfg.code)
+        if derived and derived.get("properties"):
+            derived_fields: Dict[str, Any] = {}
+            required = derived.get("required", [])
+            for name, prop in derived["properties"].items():
+                if name in required:
+                    default = ...
+                else:
+                    # 用脚本自己的默认值 —— 否则 LangChain 会用 None
+                    # 覆盖掉 ``def main(x, y='a')`` 里的 'a'
+                    default = derived.get("defaults", {}).get(name, None)
+                # 没标注类型的形参 → 不限类型(标成 string 会把模型带偏)
+                field_type = _field_type(prop.get("type"))
+                derived_fields[name] = (
+                    field_type,
+                    Field(default=default, description=prop.get("description", "")),
                 )
-            else:
-                input_model = self._empty_input_model()
+            return ScriptExecutor._unwraping_model(
+                create_model("ScriptInput", **derived_fields),
+                enabled=not main_accepts_param(cfg.code, "data"),
+            )
+
+        return ScriptExecutor._empty_input_model()
+
+    def to_system_prompt(self, skill: SkillMarketplace) -> Optional[str]:
+        return None
+
+    def to_langchain_tool(
+        self, skill: SkillMarketplace, tenant_id: int
+    ) -> Optional[BaseTool]:
+        cfg_dict = dict(skill.type_config) if skill.type_config else {}
+        cfg = ScriptTypeConfig(**cfg_dict)
+
+        input_model = self._build_input_model(cfg)
 
         def _run(input_data=None, **kwargs):
             # LangChain 1.0: StructuredTool.run(dict) no longer spreads

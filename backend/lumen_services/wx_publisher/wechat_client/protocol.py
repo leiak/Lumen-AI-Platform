@@ -45,7 +45,20 @@ class WechatClient(Protocol):
     ``WxAccount`` ORM 行,client 只读 ``app_id`` + ``is_mock`` +
     ``access_token`` + ``app_secret_encrypted``(WechatRealClient 用
     WxAccountService 解密)。
+
+    同时声明 ``__aenter__`` / ``__aexit__`` —— publish_service 统一用
+    ``async with client:`` 套住整个发布流程(Real 借这个 hook 关
+    httpx.AsyncClient,Stub 是 no-op)。协议里不声明的话,类型检查器
+    不知道 client 是 async context manager,调用点会报错。
     """
+
+    async def __aenter__(self) -> "WechatClient":
+        """进入 async context(Real 建 httpx 客户端;Stub 返 self)。"""
+        ...
+
+    async def __aexit__(self, *exc: object) -> None:
+        """退出 async context(Real 关 httpx 客户端;Stub no-op)。"""
+        ...
 
     async def get_access_token(
         self, account: WxAccount, *, force_refresh: bool = False

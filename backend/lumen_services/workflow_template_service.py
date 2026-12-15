@@ -114,7 +114,9 @@ class WorkflowTemplateService:
         # Normalize: any node that only has ``data`` (legacy shape) gets
         # its payload copied into ``config`` so the unified executor
         # picks it up.
-        wf_json = self._normalize_definition(wf_json)
+        normalized = self._normalize_definition(wf_json)
+        if normalized is not None:
+            wf_json = normalized
 
         new_name = f"{template.name} (from template)"
         new_workflow = Workflow(

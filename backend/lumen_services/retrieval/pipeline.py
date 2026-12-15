@@ -31,8 +31,11 @@ try:
     from lumen_tools.es_vector_store import ElasticsearchVectorStore
     _ES_STORE_TYPE = ElasticsearchVectorStore  # type: ignore[misc]
 except ImportError:  # pragma: no cover - defensive
-    ElasticsearchVectorStore = None  # type: ignore[assignment]
-    _ES_STORE_TYPE = None  # type: ignore[assignment]
+    # ``ElasticsearchVectorStore`` 是个类名 —— 给它赋 None 在类型检查器
+    # 眼里是"给一个 type 赋值"(misc)。``_ES_STORE_TYPE`` 则是在两个分支
+    # 赋了不同类型,需要显式标注。两处都要同时 ignore assignment + misc。
+    ElasticsearchVectorStore = None  # type: ignore[assignment,misc]
+    _ES_STORE_TYPE = None  # type: ignore[assignment,misc]
 
 
 _DEFAULT_PERSIST_DIR = "./data/faiss"

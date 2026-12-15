@@ -45,8 +45,11 @@ CI 原来把 ruff 和 mypy 捆在同一个 ``backend lint`` job 里。ruff 那�
   - pydantic 插件:没有它 mypy 不知道 ``Field(None)`` 是**默认值**,于是每个
     Pydantic 字段都成了必填构造参数 —— 光 lumen_api/v1/multimodal_configs.py
     就有 9 条假的 "Missing named argument"。
-- ``follow_imports = silent``:CI 命令只声明检查 ``lumen_api/ lumen_models/``,
-  默认行为会把 lumen_services / lumen_schemas / lumen_core 的错误也拖进来。
+- ``follow_imports = silent``:CI 命令只声明检查 ``lumen_api/ lumen_models/
+  lumen_core/ lumen_schemas/ lumen_services/`` 这五层,``scripts/`` 跟
+  ``tests/`` 不在范围内。默认行为会把**被 import 的**模块的错误也拖进来
+  (比如 scripts/ 自己 import 进来的测试辅助代码),silent 保留它们的类型
+  信息但丢掉它们自身的错误 —— 门禁只看显式声明的范围。
 - ``ignore_missing_imports = true``:第三方库(jina / docling / langchain 部分)
   没有 py.typed,那是环境问题不是代码问题。
 - ``warn_unused_ignores = false``:历史上给 legacy Column() 模型写了大量
@@ -82,8 +85,19 @@ for _stream in (sys.stdout, sys.stderr):
 
 CONFIG_FILE = os.path.join(_HERE, "mypy.ini")
 BASELINE_FILE = os.path.join(_HERE, "mypy_baseline.json")
-# CI 命令声明的检查范围:API 层 + 模型层。跟 .github/workflows/ci.yml 保持一致。
-TARGETS = ["lumen_api/", "lumen_models/"]
+# CI 命令声明的检查范围:API 层 + 模型层 + core/schemas/services 层。
+# 跟 .github/workflows/ci.yml 保持一致。
+# 2026-12-15 扩大:从 ``lumen_api/ lumen_models/`` 扩到
+# ``lumen_api/ lumen_models/ lumen_core/ lumen_schemas/ lumen_services/`` ——
+# 这三层的存量债务也已在 2026-12-14~15 清零(lumen_services 从 177 条降到 0),
+# 不纳入门禁等于放弃了最大的一块业务代码。
+TARGETS = [
+    "lumen_api/",
+    "lumen_models/",
+    "lumen_core/",
+    "lumen_schemas/",
+    "lumen_services/",
+]
 
 
 def _rel(path: str) -> str:

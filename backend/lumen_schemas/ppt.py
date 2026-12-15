@@ -96,4 +96,8 @@ class PptTaskResponse(BaseModel):
 
 
 class PptFrontendResponse(BaseModel):
-    schema: PptSchema
+    # 字段名 ``schema`` 是前端 PPT 渲染器的契约(渲染器按
+    # ``response.schema.slides`` 取数据),不能改。但 Pydantic v1 的
+    # ``BaseModel.schema`` 是个 classmethod,同名会撞车 —— Pydantic v2
+    # 运行时给一条 warning(字段照常生效),mypy 则报 assignment 错。
+    schema: PptSchema  # type: ignore[assignment]

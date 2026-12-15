@@ -127,7 +127,14 @@ class CheckpointerService:
                         # PostgresSaver.__init__ 抛错,pool 还有引用可走
                         # finally 显式 close,不会泄漏 socket / fd。
                         cls._pool = pool
-                        cls._saver = TimedPostgresSaver(pool)
+                        # langgraph 的 PostgresSaver.__init__ 注解是
+                        # ``ConnectionPool[Connection[dict[str, Any]]]``,而
+                        # psycopg_pool 自己的泛型参数是**行类型**
+                        # (``ConnectionPool[Row]``)—— 两边的泛型含义不一样,
+                        # 同一个 pool 对象两边都对不上。运行时没问题
+                        # (PostgresSaver 用的就是普通 dict row),这是第三方
+                        # 存根的错位,不是我们的 bug。
+                        cls._saver = TimedPostgresSaver(pool)  # type: ignore[arg-type]
                     except Exception:
                         # 清理半构造状态,不让下次 get() 看到 stale 引用
                         cls._pool = None

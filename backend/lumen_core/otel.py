@@ -410,7 +410,8 @@ def _otlp_proxy_bypass_context() -> Iterator[None]:
     进 context,出口退 context。即使 export 抛异常,contextmanager
     保证 env 恢复(否则后续代码会"看到"env 被改,污染全局状态)。
     """
-    saved: dict[str, Optional[str]] = {}
+    # 值一定是 str —— os.environ.pop 返回的就是 str,不会是 None
+    saved: dict[str, str] = {}
     for key in _PROXY_ENV_KEYS:
         if key in os.environ:
             saved[key] = os.environ.pop(key)

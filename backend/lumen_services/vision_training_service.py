@@ -28,10 +28,10 @@ class VisionTrainingService:
         try:
             img = Image.open(image_path)
             # Resize to 64x64
-            img = img.resize((64, 64))
+            resized = img.resize((64, 64))
             # Convert to RGB
-            img = img.convert("RGB")
-            img_array = np.array(img)
+            img_rgb = resized.convert("RGB")
+            img_array = np.array(img_rgb)
 
             # Compute color histogram (256 bins per channel)
             r_hist, _ = np.histogram(img_array[:, :, 0], bins=256, range=(0, 256))

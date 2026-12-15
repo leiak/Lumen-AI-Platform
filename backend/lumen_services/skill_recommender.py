@@ -27,6 +27,7 @@ from lumen_core.llm_call_context import (
     set_call_context,
 )
 from lumen_models.skill import Skill
+from lumen_models.model_config import ModelConfig
 from lumen_models.skill_marketplace import InstalledSkill, SkillMarketplace
 from lumen_models.user import User
 from lumen_services.model_loader import create_chat_model
@@ -35,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 MAX_RECOMMENDATIONS = 5
 SKILL_RECOMMEND_CALL_TYPE = "chat.skill_recommend"
+#: LLM 精排用的"快模型"(默认 MiniMax)对应的 ``model_configs.id``。
+FAST_MODEL_CONFIG_ID = 3
 
 # Keyword-match system prompt (no LLM needed, pure text processing)
 KEYWORD_EXTRACT_PROMPT = """\
@@ -162,9 +165,35 @@ def llm_refine(
     if not candidates:
         return []
 
-    # Use the default fast model (MiniMax id=3)
+    # Use the default fast model (MiniMax id=3)。
+    # 之前写的是 ``create_chat_model(model_config_id=3)`` —— 但
+    # ``create_chat_model`` 的签名里没有这个参数(它只吃 model_type /
+    # model_name / base_url / api_key ...),调用会抛 TypeError 被下面的
+    # except 吞掉 → **LLM 精排从来没真正跑过**,一直退化成关键词排序。
+    # 这里按 model_config_id 查 DB 行再构造模型(同 JudgeClient 的做法)。
     try:
-        chat = create_chat_model(model_config_id=3)
+        mc = (
+            db.query(ModelConfig)
+            .filter(
+                ModelConfig.id == FAST_MODEL_CONFIG_ID,
+                ModelConfig.is_active.is_(True),
+            )
+            .first()
+        )
+        if mc is None or not mc.model_type or not mc.model_name:
+            logger.warning(
+                "skill recommend fast model config unavailable (id=%s) — 退回关键词排序",
+                FAST_MODEL_CONFIG_ID,
+            )
+            return candidates
+        chat = create_chat_model(
+            model_type=mc.model_type,
+            model_name=mc.model_name,
+            base_url=mc.base_url,
+            api_key=mc.api_key,
+            temperature=mc.temperature or 0.0,
+            timeout=mc.timeout or 120,
+        )
     except Exception as e:
         logger.warning("Failed to create chat model for skill recommend: %s", e)
         return candidates
@@ -265,7 +294,12 @@ def get_installed_skills_for_tenant(
         .all()
     )
 
-    return [(r.Skill, r.ms_id) for r in rows_with_skill] + rows_market_only
+    # 两边都转成 ``(Skill, marketplace_skill_id)`` 元组 —— 直接拼
+    # ``list[tuple[Any, Any]]`` + ``list[Row[...]]`` 类型对不上。
+    return (
+        [(r.Skill, r.ms_id) for r in rows_with_skill]
+        + [(r.SkillMarketplace, r.ms_id) for r in rows_market_only]
+    )
 
 
 class SkillRecommender:

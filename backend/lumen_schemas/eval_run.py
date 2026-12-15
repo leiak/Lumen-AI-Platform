@@ -41,6 +41,12 @@ EvalRunStatus = Literal[
 EvalRunJudgeMetric = Literal["faithfulness", "answer_relevancy"]
 
 
+def _default_judge_metrics() -> List[EvalRunJudgeMetric]:
+    """默认评测维度 —— 写成带类型的函数而不是 lambda:lambda 的返回类型
+    会被推成 ``list[str]``,跟 ``List[Literal[...]]`` 对不上。"""
+    return ["faithfulness", "answer_relevancy"]
+
+
 # ---------------------------------------------------------------------------
 # EvalRunConfig — Create body 嵌套的「评测配置」
 # ---------------------------------------------------------------------------
@@ -79,7 +85,7 @@ class EvalRunConfig(BaseModel):
     judge_model_config_id: int = Field(ge=1)
     chunking_strategy: Optional[str] = Field(default=None, max_length=64)
     judge_metrics: List[EvalRunJudgeMetric] = Field(
-        default_factory=lambda: ["faithfulness", "answer_relevancy"],
+        default_factory=_default_judge_metrics,
     )
 
 

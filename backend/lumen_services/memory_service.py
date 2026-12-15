@@ -9,7 +9,7 @@ from lumen_models.memory import ConversationMemory, GlobalMemory
 class MemoryService:
     """Service for managing agent memories with database persistence"""
 
-    def __init__(self, db: Session = None):
+    def __init__(self, db: Optional[Session] = None):
         self.db = db
 
     def add_message(
@@ -17,9 +17,9 @@ class MemoryService:
         conversation_id: int,
         role: str,
         content: str,
-        tenant_id: int = None,
-        metadata: Dict[str, Any] = None,
-        db: Session = None
+        tenant_id: Optional[int] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        db: Optional[Session] = None
     ):
         """Add a message to conversation memory (legacy interface)"""
         if not tenant_id:

@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 
 # ---------------------------------------------------------------------------
@@ -404,7 +404,7 @@ def score_trajectory(
     def _is_forbidden(runtime_name: str) -> bool:
         return _any_match(runtime_name, forbidden, tool_aliases)
 
-    def _alias_called(alias: str, runtime_names: Sequence[str]) -> bool:
+    def _alias_called(alias: str, runtime_names: Collection[str]) -> bool:
         """这个语义别名有没有被实际调用过。"""
         return any(tool_name_matches(rn, alias, tool_aliases) for rn in runtime_names)
 

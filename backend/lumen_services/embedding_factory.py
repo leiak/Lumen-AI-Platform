@@ -97,7 +97,10 @@ def get_embeddings_for_config(
         # AsyncClient 走 aembed_query / aembed_documents。两个都得设,
         # 漏一个留半个 bug。httpx 走顶部 import,test code 可以 patch。
         _bypass = bypass_proxy_client_kwargs()
-        emb = OpenAIEmbeddings(
+        # ``api_key`` / ``base_url`` 是 ``openai_api_key`` /
+        # ``openai_api_base`` 的 **alias** —— 运行时 pydantic 认,
+        # 但类型检查器只认字段名,所以这里要 ignore 一下。
+        emb = OpenAIEmbeddings(  # type: ignore[call-arg]
             model=str(cfg.model_name),
             # OpenAIEmbeddings wants SecretStr | None; wrap the plain
             # string from the DB column so mypy is happy and the

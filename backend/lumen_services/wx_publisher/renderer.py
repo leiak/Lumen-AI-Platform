@@ -26,11 +26,12 @@ from __future__ import annotations
 
 import html
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, cast
 
-import markdown as markdown_lib
+import markdown as markdown_lib  # type: ignore[import-untyped]
 from sqlalchemy.orm import Session
 
+from lumen_models.user import User
 from lumen_models.wx_publisher import WxDraft, WxTemplate
 from lumen_services.wx_publisher.draft_service import WxDraftService
 
@@ -66,8 +67,10 @@ class WxRenderer:
         """
         # 1. 把 sections 拼成单 md(若有 sections 走这个;否则走 draft.content_markdown)
         draft_service = WxDraftService()
+        # ``_FakeUser`` 只实现了 ``get_full_markdown`` 用到的 ``tenant_id``,
+        # 运行时等价;类型上用 cast 说明"这是有意为之"。
         full_md = draft_service.get_full_markdown(
-            self.db, current_user=_FakeUser(draft), draft_id=draft.id,
+            self.db, current_user=cast(User, _FakeUser(draft)), draft_id=draft.id,
         )
         # 2. md → html(safe)
         content_html = self._markdown_to_html(full_md)

@@ -10,6 +10,10 @@ if TYPE_CHECKING:  # pragma: no cover - 仅供类型检查器解析前向引用
 
 class KnowledgeBase(BaseModel):
     __tablename__ = "knowledge_bases"
+    # ``document_count`` 是服务层算出来的**瞬时属性**(不是 DB 列)——
+    # 读 schema 时靠 pydantic 的 from_attributes 取出来。SQLAlchemy 2.0
+    # 默认不允许声明"非映射"的注解,__allow_unmapped__ 放开这个限制。
+    __allow_unmapped__ = True
 
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
@@ -81,6 +85,9 @@ class KnowledgeBase(BaseModel):
     documents: Mapped[List["Document"]] = relationship(
         "Document", back_populates="knowledge_base", cascade="all, delete-orphan"
     )
+
+    # 瞬态属性:knowledge_service 批量统计文档数后挂上来(不是 DB 列)。
+    document_count: int = 0
 
 
 class Document(BaseModel):

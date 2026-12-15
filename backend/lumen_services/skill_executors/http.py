@@ -67,15 +67,13 @@ class HttpExecutor(BaseSkillExecutor):
             data: Optional[Dict[str, Any]] = None
         return HttpInput
 
-    def to_system_prompt(self, skill: SkillMarketplace) -> Optional[str]:
-        return None
+    @staticmethod
+    def _build_input_model(cfg: HttpTypeConfig) -> "builtins.type[BaseModel]":
+        """按 ``body_template`` 里的 ``{{arg}}`` 占位符造入参模型。
 
-    def to_langchain_tool(
-        self, skill: SkillMarketplace, tenant_id: int
-    ) -> Optional[BaseTool]:
-        cfg_dict = dict(skill.type_config) if skill.type_config else {}
-        cfg = HttpTypeConfig(**cfg_dict)
-
+        每个分支直接 ``return`` —— 同一个变量先赋一个类、再赋另一个类,
+        mypy 会把第一次赋值看成隐式 type alias,然后报 "Cannot assign to a type"。
+        """
         # Build input model from body_template placeholders.
         # When no body_template, use extra='allow' so arbitrary kwargs
         # (e.g. query params) aren't stripped by Pydantic validation.
@@ -87,11 +85,20 @@ class HttpExecutor(BaseSkillExecutor):
                 fields: Dict[str, Any] = {
                     name: (str, Field(...)) for name in arg_names
                 }
-                input_model = create_model("HttpInput", **fields)  # type: ignore
-            else:
-                input_model = self._empty_input_model()
-        else:
-            input_model = self._empty_input_model()
+                return create_model("HttpInput", **fields)
+            return HttpExecutor._empty_input_model()
+        return HttpExecutor._empty_input_model()
+
+    def to_system_prompt(self, skill: SkillMarketplace) -> Optional[str]:
+        return None
+
+    def to_langchain_tool(
+        self, skill: SkillMarketplace, tenant_id: int
+    ) -> Optional[BaseTool]:
+        cfg_dict = dict(skill.type_config) if skill.type_config else {}
+        cfg = HttpTypeConfig(**cfg_dict)
+
+        input_model = self._build_input_model(cfg)
 
         def _run(input_data=None, **kwargs) -> str:
             # LangChain 1.0: StructuredTool.run(dict) no longer spreads

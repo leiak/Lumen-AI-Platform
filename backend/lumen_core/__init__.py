@@ -16,9 +16,12 @@
 # 之前 conftest.py 已经走过。
 import langchain
 
+# 用 setattr 而不是直接赋值 —— langchain 1.0 的类型存根里已经没有这三个
+# module-level attribute 了,直接赋值 mypy 会报 attr-defined(而运行时
+# langchain_core/globals.py 确实还在读它们)。
 if not hasattr(langchain, "verbose"):
-    langchain.verbose = False
+    setattr(langchain, "verbose", False)
 if not hasattr(langchain, "debug"):
-    langchain.debug = False
+    setattr(langchain, "debug", False)
 if not hasattr(langchain, "llm_cache"):
-    langchain.llm_cache = None
+    setattr(langchain, "llm_cache", None)

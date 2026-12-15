@@ -42,7 +42,8 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-import yaml
+# yaml 没装 types-PyYAML 存根 —— CI 的 mypy job 只装 mypy,不加依赖
+import yaml  # type: ignore[import-untyped]
 
 from lumen_core.metrics import (
     lumen_slo_budget_remaining,

@@ -117,9 +117,15 @@ def _extract_json_object(text: str) -> Optional[str]:
     return None
 
 
+#: ``parse_judge_response`` 只做 ``model_validate``,任何 pydantic 模型
+#: 都行 —— 所以用独立的 TypeVar(bound=BaseModel),别绑到
+#: ``_JudgeScoreBase``(那是给「构造 score=0 兜底」用的,字段不同)。
+_TParseModel = TypeVar("_TParseModel", bound=BaseModel)
+
+
 def parse_judge_response(
-    content: str, response_format: Type[_TModel]
-) -> _TModel:
+    content: str, response_format: Type[_TParseModel]
+) -> _TParseModel:
     """把 LLM 原始输出解析成 strict schema 实例。
 
     兼容 4 种常见 LLM 输出形态:

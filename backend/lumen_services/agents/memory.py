@@ -271,7 +271,7 @@ def summarize_for_compression(
         base_url=model_config.base_url.strip() if model_config.base_url else None,
         api_key=model_config.api_key,
         temperature=0,
-        timeout=model_config.timeout,
+        timeout=model_config.timeout or 120,
     )
     response = llm.invoke(
         [SystemMessage(content=system), HumanMessage(content=prompt)]

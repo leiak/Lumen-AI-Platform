@@ -66,6 +66,11 @@ class StorageBackend(ABC):
         object); we read but do not close it. Returns the storage
         key on success; raises on any underlying error.
         """
+        # 默认实现:把流一次性读出来走单次 PUT。子类(LOCAL / S3)都可以
+        # 覆盖成真正的分片上传。**不能只写 docstring** —— 那样会静默
+        # 返回 None,调用方拿到一个假的 storage key。
+        data = data_stream.read()
+        return self.put_object(key, data, content_type=content_type)
 
     @abstractmethod
     def get_object(self, key: str) -> bytes:

@@ -681,7 +681,9 @@ class ChatService:
                         tool_result, step = self._execute_tool_call(
                             tool=tool,
                             tool_name=tool_name,
-                            tool_args=tool_args,
+                            # 模型的 tool_calls 里 args 可能是 None / 非 dict ——
+                            # 归一成空 dict,别让类型/运行时在这里炸。
+                            tool_args=tool_args if isinstance(tool_args, dict) else {},
                             tool_call_id=tool_id,
                             index=tool_step_index,
                             pve_validator=pve_validator,
