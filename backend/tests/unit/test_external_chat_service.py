@@ -156,7 +156,7 @@ async def test_stream_for_external_emits_done_with_conversation_id():
 
     # Mock the inner ChatService.stream_chat_messages to return two chunks
     from lumen_services.chat_service import ChatService
-    async def fake_stream(msgs):
+    async def fake_stream(msgs, **kwargs):
         yield "hi"
         yield " there"
     with patch.object(ChatService, "stream_chat_messages", side_effect=fake_stream):
@@ -190,7 +190,7 @@ async def test_stream_for_external_persists_assistant_message_with_no_user_id():
         conversation_id=ids["conv_id"],
     )
 
-    async def fake_stream(msgs):
+    async def fake_stream(msgs, **kwargs):
         yield "pong"
     with patch.object(ChatService, "stream_chat_messages", side_effect=fake_stream):
         async for _ in ChatService().stream_for_external(ctx, req):
@@ -229,7 +229,7 @@ async def test_stream_for_external_injects_system_prompt_when_agent_has_template
     )
 
     captured: list[list[dict]] = []
-    async def fake_stream(msgs):
+    async def fake_stream(msgs, **kwargs):
         captured.append(msgs)
         yield "pong"
     with patch.object(ChatService, "stream_chat_messages", side_effect=fake_stream):
@@ -262,7 +262,7 @@ async def test_stream_for_external_skips_system_prompt_when_template_empty():
     )
 
     captured: list[list[dict]] = []
-    async def fake_stream(msgs):
+    async def fake_stream(msgs, **kwargs):
         captured.append(msgs)
         yield "pong"
     with patch.object(ChatService, "stream_chat_messages", side_effect=fake_stream):
@@ -291,7 +291,7 @@ async def test_stream_for_external_skips_system_prompt_when_template_whitespace(
     )
 
     captured: list[list[dict]] = []
-    async def fake_stream(msgs):
+    async def fake_stream(msgs, **kwargs):
         captured.append(msgs)
         yield "pong"
     with patch.object(ChatService, "stream_chat_messages", side_effect=fake_stream):
@@ -331,7 +331,7 @@ async def test_stream_for_external_skips_system_prompt_when_no_agent_bound():
     )
 
     captured: list[list[dict]] = []
-    async def fake_stream(msgs):
+    async def fake_stream(msgs, **kwargs):
         captured.append(msgs)
         yield "pong"
     with patch.object(ChatService, "stream_chat_messages", side_effect=fake_stream):

@@ -111,7 +111,7 @@ def test_chat_stream_e2e():
 
     # Mock the LLM stream
     from lumen_services.chat_service import ChatService
-    async def fake_stream(msgs):
+    async def fake_stream(msgs, **kwargs):
         yield "pong"
     with patch.object(ChatService, "stream_chat_messages", side_effect=fake_stream):
         client = TestClient(app)
@@ -194,7 +194,7 @@ def test_chat_stream_falls_back_to_first_whitelisted_agent():
     app_id, tenant_id, agent_id, visitor_id, visitor_uuid = _setup()
     token = _token(app_id, tenant_id, agent_id, visitor_id, visitor_uuid, teams=[])
     from lumen_services.chat_service import ChatService
-    async def fake_stream(msgs):
+    async def fake_stream(msgs, **kwargs):
         yield "ok"
     with patch.object(ChatService, "stream_chat_messages", side_effect=fake_stream):
         client = TestClient(app)

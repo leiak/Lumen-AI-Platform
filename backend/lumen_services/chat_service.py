@@ -22,6 +22,7 @@ from lumen_core.genai_semconv import (
 from lumen_services.model_loader import create_chat_model
 from lumen_services.agent_security import (
     SOURCE_RETRIEVED_FILE,
+    SOURCE_RETRIEVED_MEMORY,
     SOURCE_TOOL_OUTPUT,
     PveValidator,
     collect_untrusted_content,
@@ -839,6 +840,11 @@ class ChatService:
         api/v1/chat.py:168) but with no user-bound fetches; the
         conversation is already loaded by the caller.
 
+        P2-5(2026-12-15):widget 侧接上完整链路 —— 观测(``agent_runs`` /
+        ``agent_steps``)、记忆(读 recall + 写 recall / conversation memory)、
+        反思(情节记忆)。此前这条路径只写 ``llm_call_logs``:面板上看不到
+        步骤,记忆只留在 ``messages`` 表里,失败也没有教训可沉淀。
+
         Cross-module import from ``app.api.v1.chat`` for
         ``_build_done_event`` is a known code smell (service layer ->
         API layer) — a future refactor could move this helper to a
@@ -848,14 +854,29 @@ class ChatService:
         from lumen_models.chat import Conversation, Message as MessageModel
         from lumen_models.agent import Agent
         from lumen_models.model_config import ModelConfig
+        from lumen_models.agent_run import AgentRunState
         from lumen_api.v1.chat import _build_done_event
-        # ``memory_service`` / ``_build_assistant_meta`` 之前在这里"预导入
-        # 备用"(web search + 记忆落库与 /chat/stream 对齐),但 MVP 路径
-        # 从不调用 —— 留着只是误导,已删除(2026-12-14 lint 清理)。
+        from lumen_schemas.citations import Citation, extract_markers
+        from lumen_services.agent_trace import AgentTraceWriter, load_steps_payload
+        from lumen_services.memory_context import build_memory_context, record_turn
+        from lumen_services.memory_blocks import DEFAULT_TOP_K
+        from lumen_services.memory_service import memory_service
+        from lumen_models.memory_block import MemoryScope
+        from lumen_services.reflection_buffer import RunFailureCollector
 
         # Open a fresh session so the async generator's lifetime is
         # decoupled from the request's DB session.
         db = SessionLocal()
+        # run_id 用 trace_id —— 和 llm_call_logs.trace_id 同源,按 trace
+        # 就能把"模型调用"和"agent 步骤"join 起来(与 /chat/stream 一致)。
+        trace_id = str(uuid.uuid4())
+        agent_writer: Optional[Any] = None
+        _stop_info: Optional[Dict[str, Any]] = None
+        _llm_error: Optional[str] = None
+        _failure_collector = RunFailureCollector()
+        _t0 = time.monotonic()
+        # conv 在 try 里查 —— 收尾块要用它,先给个初值免得未赋值就被读到。
+        conv = None
         try:
             conv = db.get(Conversation, req.conversation_id)
             if conv is None:
@@ -903,6 +924,30 @@ class ChatService:
                 base_url=base_url, api_key=api_key, temperature=temperature,
             )
 
+            # P2-1b:读记忆 —— 必须在写本轮 recall **之前**读,否则刚写进去
+            # 的这一轮自己会被召回,变成噪声。
+            #
+            # widget 没有登录用户 —— 作用域只有 agent 层和 session 层。
+            # 跨 scope 检索必须显式给 filter(lesson 09):没有"搜全部"的入口。
+            memory_scopes: List[Any] = []
+            if conv.agent_id:
+                memory_scopes.append((MemoryScope.AGENT, str(conv.agent_id)))
+            memory_scopes.append((MemoryScope.SESSION, str(conv.id)))
+            memory_ctx = None
+            try:
+                memory_ctx = build_memory_context(
+                    db,
+                    tenant_id=ctx.tenant_id,
+                    scopes=memory_scopes,
+                    query=req.message,
+                    top_k=DEFAULT_TOP_K,
+                )
+            except Exception:  # noqa: BLE001
+                # 记忆是增强,不是聊天的前提 —— 装配失败就当没有记忆。
+                logger.warning(
+                    "widget 记忆上下文装配失败,本轮跳过记忆", exc_info=True,
+                )
+
             # Stream
             full = ""
             try:
@@ -915,6 +960,24 @@ class ChatService:
                 system_messages: list[dict] = []
                 if agent and agent.prompt_template and agent.prompt_template.strip():
                     system_messages.append({"role": "system", "content": agent.prompt_template})
+
+                # P2-1b:常驻记忆(core)直接进 system;召回记忆(recall /
+                # archival)打 retrieved_memory 标签 —— 它同样是从对话里
+                # 沉淀下来的文本,可能埋着指令(P1-4)。
+                if memory_ctx is not None:
+                    if memory_ctx.core_text:
+                        system_messages.append(
+                            {"role": "system", "content": memory_ctx.core_text}
+                        )
+                    if memory_ctx.retrieved_text:
+                        system_messages.append(
+                            {
+                                "role": "system",
+                                "content": tag_content(
+                                    memory_ctx.retrieved_text, SOURCE_RETRIEVED_MEMORY
+                                ),
+                            }
+                        )
 
                 # M21 (2026-06-11): widget KB RAG context — mirror the
                 # /chat/stream path's step 4 inline because the widget path
@@ -942,13 +1005,35 @@ class ChatService:
                         )
 
                 llm_messages = system_messages + history + [{"role": "user", "content": req.message}]
+
+                # P2-1c:本轮用户输入进记忆(conversation memory + recall 层)。
+                # 与 /chat/stream 对齐:先落库,再让模型回话。
+                try:
+                    memory_service.add_message(
+                        conv.id, "user", req.message, ctx.tenant_id, db=db,
+                    )
+                    record_turn(
+                        db,
+                        tenant_id=ctx.tenant_id,
+                        conversation_id=conv.id,
+                        turn_id=getattr(user_msg, "id", None),
+                        role="user",
+                        content=req.message,
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug("widget 用户轮记忆写入失败; ignored", exc_info=True)
+
                 # M26: set an LLMCallContext for the widget stream so the
                 # LoggingChatModel wrapper writes one row to llm_call_logs.
                 # External chats have no user_id (visitor_id goes in
                 # ctx.extra), so we leave user_id NULL and rely on tenant_id.
+                #
+                # call_id == trace_id(根调用约定,与 /chat/stream 一致)——
+                # 这样 agent_runs.run_id / llm_call_logs.trace_id /
+                # llm_call_logs.call_id 三者同源,按 trace 能一路 join。
                 ctx_token = set_call_context(LLMCallContext(
-                    call_id=str(uuid.uuid4()),
-                    trace_id=str(uuid.uuid4()),
+                    call_id=trace_id,
+                    trace_id=trace_id,
                     parent_call_id=None,
                     call_type="widget",
                     call_index=0,
@@ -958,11 +1043,60 @@ class ChatService:
                     client_app="widget",
                     extra={"visitor_id": ctx.visitor_id},
                 ))
+
+                # P0-2:落库这一回合的运行记录 + 步骤明细。
+                # 写失败只告警(AgentTraceWriter 内部兜底),观测数据不阻塞聊天。
+                agent_writer = AgentTraceWriter(
+                    run_id=trace_id,
+                    tenant_id=ctx.tenant_id,
+                    user_id=None,  # widget 访客没有 user
+                    conversation_id=conv.id,
+                    agent_id=conv.agent_id,
+                    message_id=getattr(user_msg, "id", None),
+                    trigger="widget",
+                    model_name=model_name,
+                    model_type=model_type,
+                    tool_count=0,  # widget 路径目前不接工具
+                )
+                agent_writer.start()
+
+                def _on_llm_step(step: Dict[str, Any]) -> None:
+                    # 模型这一轮失败 → 整个回合算失败。
+                    # chat_service 内部把模型异常吞掉并以 "Error: ..." 正文
+                    # 返回,端点看不到异常,只会以为这一轮成功了。
+                    nonlocal _llm_error
+                    if step.get("ok") is False:
+                        _llm_error = step.get("error") or "llm call failed"
+                    try:
+                        agent_writer.record_llm_step(step)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("agent_steps 写入失败; ignored", exc_info=True)
+
+                def _on_stop(signal: Any) -> None:
+                    # P0-4:记录这一轮为什么停 —— 评测基线要靠它区分
+                    # "跑完了"和"被预算/空转掐断了"。
+                    nonlocal _stop_info
+                    try:
+                        raw = signal.to_dict()
+                    except Exception:  # noqa: BLE001
+                        raw = {"reason": str(signal)}
+                    _stop_info = {
+                        "stop_reason": raw.get("reason"),
+                        "truncated": bool(raw.get("truncated")),
+                        "tool_rounds": raw.get("tool_rounds"),
+                        "detail": raw.get("detail"),
+                    }
+
                 try:
-                    async for chunk in self.stream_chat_messages(llm_messages):
+                    async for chunk in self.stream_chat_messages(
+                        llm_messages,
+                        on_llm_step=_on_llm_step,
+                        on_stop=_on_stop,
+                    ):
                         full += chunk
                         yield f"data: {json.dumps({'content': chunk, 'done': False}, ensure_ascii=False)}\n\n"
                 except Exception as e:
+                    _llm_error = _llm_error or f"{type(e).__name__}: {e}"
                     yield f"data: {json.dumps({'content': f'LLM error: {e}', 'done': True}, ensure_ascii=False)}\n\n"
                     return
                 finally:
@@ -974,15 +1108,101 @@ class ChatService:
                 yield f"data: {json.dumps({'content': f'LLM error: {e}', 'done': True}, ensure_ascii=False)}\n\n"
                 return
 
+            # P2-2:统一引用清单(记忆来源)—— 正文里出现的 [记忆#N] 角标
+            # 靠它溯源。widget 没有知识库 / 联网来源,只有记忆这一类。
+            assistant_meta: Dict[str, Any] = {}
+            if memory_ctx is not None and memory_ctx.citations:
+                assistant_meta["memory_citations"] = memory_ctx.citations
+                assistant_meta["citations"] = [
+                    Citation.from_memory(c).model_dump() for c in memory_ctx.citations
+                ]
+            markers = extract_markers(full)
+            if markers:
+                assistant_meta["citation_markers"] = markers
+
+            # P0-3 收尾:把这一回合的 agent 步骤也写进 msg_metadata ——
+            # 页面刷新后没有实时 SSE 事件可依,前端只能靠这份落库数据
+            # 重画「执行过程」面板(前端读 metadata.agent_steps)。
+            #
+            # 必须在建消息**之前**算 —— 步骤是流式阶段落的库,这时已经齐了。
+            if agent_writer is not None:
+                _steps = load_steps_payload(trace_id)
+                if _steps:
+                    assistant_meta["agent_steps"] = _steps
+
             # Persist assistant
             assistant_msg = MessageModel(
                 conversation_id=conv.id, role="assistant", content=full,
+                msg_metadata=(
+                    json.dumps(assistant_meta, ensure_ascii=False)
+                    if assistant_meta else None
+                ),
             )
             db.add(assistant_msg)
             db.commit()
 
-            # done event (no search_status / sources in MVP external path)
-            done = _build_done_event({}, conv.id)
+            # P2-1c:助手这一轮同样进记忆(conversation memory + recall 层)。
+            try:
+                memory_service.add_message(
+                    conv.id, "assistant", full, ctx.tenant_id, db=db,
+                )
+                record_turn(
+                    db,
+                    tenant_id=ctx.tenant_id,
+                    conversation_id=conv.id,
+                    turn_id=getattr(assistant_msg, "id", None),
+                    role="assistant",
+                    content=full,
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("widget 助手轮记忆写入失败; ignored", exc_info=True)
+
+            # done event(记忆引用 / 停止原因随 done 一起给前端)
+            done = _build_done_event(assistant_meta, conv.id, _stop_info)
             yield f"data: {json.dumps(done, ensure_ascii=False)}\n\n"
         finally:
+            # P0-2:收尾 —— 把状态 / 计数 / 用量写回 agent_runs。
+            if agent_writer is not None:
+                try:
+                    agent_writer.finish(
+                        status=(
+                            AgentRunState.SUCCESS
+                            if not _llm_error else AgentRunState.ERROR
+                        ),
+                        error_type="llm_error" if _llm_error else None,
+                        error_message=_llm_error,
+                        duration_ms=int((time.monotonic() - _t0) * 1000),
+                        extra=_stop_info or {},
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.debug("agent_runs 收尾失败; ignored", exc_info=True)
+
+            # P2-3:把这一回合的结局变成一条教训 —— 同类任务下次开始前,
+            # 这条教训会拼进 prompt。整个块包在 try 里:情节记忆是增强,
+            # 绝不能因为它把 widget 聊天搞挂。
+            if agent_writer is not None:
+                try:
+                    from lumen_services.reflection_buffer import record_run_reflection
+
+                    _stop = _stop_info or {}
+                    _reflection_result = record_run_reflection(
+                        db,
+                        tenant_id=ctx.tenant_id,
+                        agent_id=conv.agent_id if conv is not None else None,
+                        user_id=None,  # widget 访客没有 user
+                        task_class=getattr(req, "task_class", None),
+                        trial_id=trace_id,
+                        outcome=_failure_collector.build_outcome(
+                            stop_reason=_stop.get("stop_reason"),
+                            tool_rounds=_stop.get("tool_rounds"),
+                            llm_error=_llm_error,
+                        ),
+                    )
+                    if _reflection_result is not None and not _reflection_result.accepted:
+                        logger.debug(
+                            "本回合未产生教训: reason=%s", _reflection_result.reason
+                        )
+                except Exception:  # noqa: BLE001
+                    logger.debug("情节记忆捕获失败; ignored", exc_info=True)
+
             db.close()
