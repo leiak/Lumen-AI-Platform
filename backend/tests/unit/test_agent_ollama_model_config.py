@@ -186,6 +186,33 @@ def test_chat_with_openai_config_missing_api_key_still_raises(db_session):
 
 
 # ---------------------------------------------------------------------------
+# 记忆摘要器(agents/memory.py)—— 同一类判据
+# ---------------------------------------------------------------------------
+
+def test_memory_summarizer_accepts_ollama_config_without_credentials(db_session):
+    """SEMANTIC_COMPRESSION 的摘要器也不该把 ollama 配置判成「不可用」。"""
+    from lumen_services.agents.memory import summarize_for_compression
+
+    tenant_id = 1
+    mc = _make_model_config(
+        db_session, model_type="ollama", base_url=None, api_key=None,
+    )
+    agent = _make_agent(db_session, tenant_id=tenant_id, model_name=mc.model_name)
+    llm = _fake_llm("compressed summary")
+    try:
+        with patch(
+            "lumen_services.model_loader.create_chat_model", return_value=llm
+        ) as mock_create:
+            out = summarize_for_compression(
+                db_session, agent, [{"role": "user", "content": "hello"}],
+            )
+        assert out == "compressed summary"
+        assert mock_create.call_args.kwargs["model_type"] == "ollama"
+    finally:
+        _teardown(db_session, agent, mc)
+
+
+# ---------------------------------------------------------------------------
 # PUT /agents/{id}/model —— admin 按 model_name 切模型
 # ---------------------------------------------------------------------------
 

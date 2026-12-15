@@ -242,9 +242,18 @@ def summarize_for_compression(
     )
     prompt = f"Conversation to compress:\n{convo}\n\nCompressed memory:"
 
+    # ``_get_model_config`` 住在 ``AgentService`` 上,不在 ORM ``Agent`` 上 ——
+    # 之前这里写的是 ``hasattr(agent, "_get_model_config")``,永远为 False,
+    # 于是 model_config 恒为 None,LLM 摘要器 100% 走确定性 fallback,
+    # SEMANTIC_COMPRESSION 的「模型压缩」其实从来没生效过。
     model_config = None
-    if hasattr(agent, "_get_model_config"):
-        model_config = agent._get_model_config(db_session, agent.model_name, agent.tenant_id)
+    try:
+        from lumen_services.agent_service import AgentService
+        model_config = AgentService()._get_model_config(
+            db_session, agent.model_name, agent.tenant_id,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("summarizer model config lookup failed: %s", exc)
     if not model_config:
         raise RuntimeError("no usable model config for summarizer")
     # Ollama 不需要 base_url / api_key(本地协议,base_url 可留空)。其余
