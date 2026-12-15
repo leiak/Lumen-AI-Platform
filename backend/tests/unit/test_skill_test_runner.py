@@ -1,6 +1,10 @@
-"""Tests for SkillTestRunner (M17)."""
+"""Tests for SkillTestRunner (M17).
+
+``SkillTestRunner.test_run`` 是 **async**(MCP 工具调用要走真实 HTTP,
+KB 检索要走真实检索流水线),所以这里的用例都是 ``async def``。
+"""
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 
 def _make_skill(type: str, type_config: dict, content: str = None):
@@ -21,13 +25,14 @@ def _make_skill(type: str, type_config: dict, content: str = None):
     return s
 
 
-def test_test_run_prompt_returns_preview():
+@pytest.mark.asyncio
+async def test_test_run_prompt_returns_preview():
     from lumen_services.skill_test_runner import SkillTestRunner
     from lumen_core.database import SessionLocal
     s = _make_skill("prompt", type_config=None, content="be nice")
     db = SessionLocal()
     try:
-        result = SkillTestRunner.test_run(db, 1, s, {})
+        result = await SkillTestRunner.test_run(db, 1, s, {})
         assert result.error is None
         assert result.type == "prompt"
         assert result.result == {"preview": "be nice"}
@@ -36,7 +41,8 @@ def test_test_run_prompt_returns_preview():
         db.close()
 
 
-def test_test_run_script_succeeds():
+@pytest.mark.asyncio
+async def test_test_run_script_succeeds():
     from lumen_services.skill_test_runner import SkillTestRunner
     from lumen_core.database import SessionLocal
     s = _make_skill("script", type_config={
@@ -44,7 +50,7 @@ def test_test_run_script_succeeds():
     })
     db = SessionLocal()
     try:
-        result = SkillTestRunner.test_run(db, 1, s, {"x": 7})
+        result = await SkillTestRunner.test_run(db, 1, s, {"x": 7})
         assert result.error is None
         assert result.type == "script"
         assert result.result == 14
@@ -52,7 +58,8 @@ def test_test_run_script_succeeds():
         db.close()
 
 
-def test_test_run_script_security_error_returns_error():
+@pytest.mark.asyncio
+async def test_test_run_script_security_error_returns_error():
     from lumen_services.skill_test_runner import SkillTestRunner
     from lumen_core.database import SessionLocal
     s = _make_skill("script", type_config={
@@ -60,14 +67,18 @@ def test_test_run_script_security_error_returns_error():
     })
     db = SessionLocal()
     try:
-        result = SkillTestRunner.test_run(db, 1, s, {})
+        result = await SkillTestRunner.test_run(db, 1, s, {})
         assert result.error is not None
         assert result.result is None
     finally:
         db.close()
 
 
-def test_test_run_kb_returns_chunks():
+@pytest.mark.asyncio
+async def test_test_run_kb_returns_chunks():
+    """KB 分支复用 workflow 的 KnowledgeRetrievalNode —— 租户隔离 /
+    hybrid / rerank / score_threshold 都在 node 里,不在这里抄一遍。"""
+    from lumen_core.workflow.entities import NodeRunResult
     from lumen_services.skill_test_runner import SkillTestRunner
     from lumen_core.database import SessionLocal
     s = _make_skill("knowledge_retrieval", type_config={
@@ -76,27 +87,65 @@ def test_test_run_kb_returns_chunks():
     })
     db = SessionLocal()
     try:
-        # KnowledgeRetrievalNode.execute is an instance method — patch the
-        # constructor to return a mock with a sync .execute() returning chunks.
         mock_node = MagicMock()
-        mock_node.execute = MagicMock(return_value=[
-            MagicMock(text="chunk1", score=0.9),
-            MagicMock(text="chunk2", score=0.8),
-        ])
+        mock_node.run = AsyncMock(return_value=NodeRunResult(
+            node_id=f"skill_{s.id}",
+            output_values={
+                "chunks": [
+                    {"chunk_id": 1, "content": "chunk1", "score": 0.9},
+                    {"chunk_id": 2, "content": "chunk2", "score": 0.8},
+                ],
+                "merged_text": "chunk1\n\n---\n\nchunk2",
+                "count": 2,
+                "error": None,
+            },
+        ))
         with patch(
             "lumen_core.workflow.nodes.knowledge_retrieval.KnowledgeRetrievalNode",
             return_value=mock_node,
         ):
-            result = SkillTestRunner.test_run(db, 1, s, {"topic": "Python"})
+            result = await SkillTestRunner.test_run(db, 1, s, {"topic": "Python"})
         assert result.error is None
         assert result.type == "knowledge_retrieval"
         assert len(result.result) == 2
-        assert result.result[0]["text"] == "chunk1"
+        assert result.result[0]["content"] == "chunk1"
     finally:
         db.close()
 
 
-def test_test_run_tool_returns_mcp_result():
+@pytest.mark.asyncio
+async def test_test_run_kb_node_error_surfaces_as_error():
+    """node 返回 error(比如 KB 不存在 / 跨租户)→ 冒泡成 result.error。"""
+    from lumen_core.workflow.entities import NodeRunResult
+    from lumen_services.skill_test_runner import SkillTestRunner
+    from lumen_core.database import SessionLocal
+    s = _make_skill("knowledge_retrieval", type_config={
+        "kb_id": 999999, "top_k": 3, "score_threshold": 0.5,
+        "query_template": "What is {{topic}}?",
+    })
+    db = SessionLocal()
+    try:
+        mock_node = MagicMock()
+        mock_node.run = AsyncMock(return_value=NodeRunResult(
+            node_id=f"skill_{s.id}",
+            output_values={
+                "chunks": [], "merged_text": "", "count": 0,
+                "error": "KB 999999 not found or inactive",
+            },
+        ))
+        with patch(
+            "lumen_core.workflow.nodes.knowledge_retrieval.KnowledgeRetrievalNode",
+            return_value=mock_node,
+        ):
+            result = await SkillTestRunner.test_run(db, 1, s, {"topic": "x"})
+        assert result.error == "KB 999999 not found or inactive"
+        assert result.result is None
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_test_run_tool_returns_mcp_result():
     from lumen_services.skill_test_runner import SkillTestRunner
     from lumen_core.database import SessionLocal
     s = _make_skill("tool", type_config={
@@ -104,16 +153,16 @@ def test_test_run_tool_returns_mcp_result():
     })
     db = SessionLocal()
     try:
-        # MCPService.mcp_call is an instance method — patch the constructor.
+        # MCPService.execute_tool 是 async —— 用 AsyncMock。
         mock_mcp = MagicMock()
-        mock_mcp.mcp_call = MagicMock(return_value={
+        mock_mcp.execute_tool = AsyncMock(return_value={
             "workflows": [{"id": 1, "name": "wf1"}],
         })
         with patch(
             "lumen_services.mcp_service.MCPService",
             return_value=mock_mcp,
         ):
-            result = SkillTestRunner.test_run(db, 1, s, {"page": 1})
+            result = await SkillTestRunner.test_run(db, 1, s, {"page": 1})
         assert result.error is None
         assert result.type == "tool"
         assert result.result == {"workflows": [{"id": 1, "name": "wf1"}]}
@@ -121,7 +170,8 @@ def test_test_run_tool_returns_mcp_result():
         db.close()
 
 
-def test_test_run_handles_executor_exception():
+@pytest.mark.asyncio
+async def test_test_run_handles_executor_exception():
     from lumen_services.skill_test_runner import SkillTestRunner
     from lumen_core.database import SessionLocal
     s = _make_skill("script", type_config={
@@ -133,7 +183,7 @@ def test_test_run_handles_executor_exception():
             "lumen_core.sandbox.script_sandbox.ScriptSandbox.execute",
             side_effect=RuntimeError("kaboom"),
         ):
-            result = SkillTestRunner.test_run(db, 1, s, {"x": 1})
+            result = await SkillTestRunner.test_run(db, 1, s, {"x": 1})
         assert result.error == "kaboom"
         assert result.result is None
         assert result.latency_ms >= 0

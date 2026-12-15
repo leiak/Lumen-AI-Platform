@@ -1,6 +1,6 @@
 """SkillTestRunner — 5-type dry-run wrapper for test-run endpoint (M17)."""
 import time
-from typing import Any
+from typing import Any, Dict
 from sqlalchemy.orm import Session
 from lumen_models.skill_marketplace import SkillMarketplace
 from lumen_services.skill_executors.prompt import PromptExecutor
@@ -23,15 +23,15 @@ class SkillTestRunner:
     """
 
     @staticmethod
-    def test_run(
+    async def test_run(
         db: Session,
         tenant_id: int,
         skill: SkillMarketplace,
-        input_args: dict,
+        input_args: Dict[str, Any],
     ) -> SkillTestRunResult:
         start = time.time()
         try:
-            result = SkillTestRunner._dispatch(db, tenant_id, skill, input_args)
+            result = await SkillTestRunner._dispatch(db, tenant_id, skill, input_args)
             latency_ms = int((time.time() - start) * 1000)
             return SkillTestRunResult(
                 result=result, latency_ms=latency_ms, type=skill.type,
@@ -44,9 +44,14 @@ class SkillTestRunner:
             )
 
     @staticmethod
-    def _dispatch(
-        db: Session, tenant_id: int, skill: SkillMarketplace, input_args: dict,
+    async def _dispatch(
+        db: Session,
+        tenant_id: int,
+        skill: SkillMarketplace,
+        input_args: Dict[str, Any],
     ) -> Any:
+        # 每种 skill type 用**各自**的 config 类 —— 早期版本共用一个 ``cfg``
+        # 变量,类型检查器看不出每支的 config 类型不同,运行时也容易拿错字段。
         if skill.type == "prompt":
             executor = PromptExecutor()
             content = executor.to_system_prompt(skill)
@@ -55,44 +60,61 @@ class SkillTestRunner:
         if skill.type == "script":
             from lumen_core.sandbox.script_sandbox import ScriptSandbox
             from lumen_schemas.skill import ScriptTypeConfig
-            cfg = ScriptTypeConfig(**(skill.type_config or {}))
-            return ScriptSandbox.execute(cfg.code, input_args, cfg.timeout)
+            script_cfg = ScriptTypeConfig(**(skill.type_config or {}))
+            return ScriptSandbox.execute(script_cfg.code, input_args, script_cfg.timeout)
 
         if skill.type == "http":
             from lumen_core.sandbox.http_caller import HttpCaller
             from lumen_services.skill_executors.http import _resolve_allowed_domains
             from lumen_schemas.skill import HttpTypeConfig
-            cfg = HttpTypeConfig(**(skill.type_config or {}))
+            http_cfg = HttpTypeConfig(**(skill.type_config or {}))
             allowed = _resolve_allowed_domains()
-            return HttpCaller.execute(cfg, input_args, allowed)
+            return HttpCaller.execute(http_cfg, input_args, allowed)
 
         if skill.type == "knowledge_retrieval":
             from lumen_core.workflow.nodes.knowledge_retrieval import (
-                KnowledgeRetrievalNode
+                KnowledgeRetrievalNode,
             )
+            from lumen_core.workflow.variable_pool import VariablePool
             from lumen_schemas.skill import KnowledgeRetrievalTypeConfig
-            cfg = KnowledgeRetrievalTypeConfig(**(skill.type_config or {}))
+            kb_cfg = KnowledgeRetrievalTypeConfig(**(skill.type_config or {}))
             # Build query from template
-            query = cfg.query_template
+            query = kb_cfg.query_template
             for k, v in input_args.items():
                 query = query.replace("{{" + k + "}}", str(v))
-            if not query or query == cfg.query_template:
+            if not query or query == kb_cfg.query_template:
                 query = next(iter(input_args.values()), "")
+            # 复用 workflow 的 KnowledgeRetrievalNode —— 租户隔离、KB 状态
+            # 校验、hybrid + rerank + score_threshold 都在 node 里,自己再
+            # 抄一遍迟早跟 node 走偏。
             node = KnowledgeRetrievalNode(
-                node_id=f"skill_{skill.id}", config={"tenant_id": tenant_id}, db=db,
+                node_id=f"skill_{skill.id}",
+                config={
+                    "kb_id": kb_cfg.kb_id,
+                    "query": str(query),
+                    "top_k": kb_cfg.top_k,
+                    "score_threshold": kb_cfg.score_threshold,
+                },
+                pool=VariablePool(),
+                db=db,
+                tenant_id=tenant_id,
             )
-            chunks = node.execute(query, cfg.top_k, cfg.score_threshold)
-            return [
-                {"text": getattr(c, "text", str(c)),
-                 "score": getattr(c, "score", None)}
-                for c in chunks
-            ]
+            node_result = await node.run()
+            error = node_result.output_values.get("error")
+            if error:
+                raise SkillExecutionError(str(error))
+            return node_result.output_values.get("chunks", [])
 
         if skill.type == "tool":
             from lumen_services.mcp_service import MCPService
             from lumen_schemas.skill import ToolTypeConfig
-            cfg = ToolTypeConfig(**(skill.type_config or {}))
-            mcp = MCPService(db=db, tenant_id=tenant_id)
-            return mcp.mcp_call(tool_name=cfg.tool_name, input_data=input_args)
+            tool_cfg = ToolTypeConfig(**(skill.type_config or {}))
+            mcp = MCPService()
+            return await mcp.execute_tool(
+                db=db,
+                tenant_id=tenant_id,
+                tool_name=tool_cfg.tool_name,
+                input_data=input_args,
+            )
 
         raise SkillExecutionError(f"Unsupported skill type: {skill.type}")

@@ -156,7 +156,7 @@ async def test_run_skill(
     skill = db.query(SkillMarketplace).filter(SkillMarketplace.id == skill_id).first()
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
-    result = SkillTestRunner.test_run(
+    result = await SkillTestRunner.test_run(
         db=db, tenant_id=current_user.tenant_id, skill=skill, input_args=data.input_args,
     )
     return SingleResponse(data=result)

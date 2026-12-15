@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Tuple
+from typing import Any, Iterable, List, Optional, Tuple
 
 from langchain_core.tools import BaseTool
 from sqlalchemy.orm import Session
@@ -48,12 +48,15 @@ class SkillRunner:
 
     @staticmethod
     def get_active_skills(
-        db: Session, tenant_id: int, skill_ids: Iterable[int]
+        db: Optional[Session], tenant_id: int, skill_ids: Iterable[int]
     ) -> Tuple[List[RenderedSkill], List[BaseTool]]:
         """Return (prompts, tools) for installed, active, in-tenant skills.
 
         Behavior contract:
           * None / empty input -> ([], []).
+          * ``db`` is None (widget visitor / 无会话场景) -> ([], []),
+            技能是按 id 从 DB 读的,没有会话就一条也读不出来 —— 静默返回
+            空,不抛异常(调用方不必为「没 db」写分支)。
           * Dedupe input ids (first-seen order preserved) before cap.
           * Cap at MAX_SKILLS_PER_REQUEST (5).
           * Filter: InstalledSkill.tenant_id == tenant_id AND
@@ -74,6 +77,17 @@ class SkillRunner:
           * Never raises. Returns ([], []) on no matches.
         """
         if not skill_ids:
+            return [], []
+
+        # 没有 DB 会话 —— 技能是按 id 从 DB 读的,一条也读不出来。
+        # 静默返回空,调用方不用为「没 db」单独开分支。
+        if db is None:
+            logger.warning(
+                "get_active_skills: no DB session, skipping skill lookup "
+                "(tenant=%s, ids=%s)",
+                tenant_id,
+                list(skill_ids),
+            )
             return [], []
 
         # Dedupe (first-seen order) and cap before the DB hit.
@@ -155,7 +169,7 @@ class SkillRunner:
 # keep resolving. Tool injection will not be wired in for these legacy
 # callers — that's the responsibility of T8/T9.
 def get_active_skills(
-    db: Session, tenant_id: int, skill_ids: Iterable[int]
+    db: Optional[Session], tenant_id: int, skill_ids: Iterable[int]
 ) -> List[RenderedSkill]:
     """Deprecated module-level entry point — use SkillRunner.get_active_skills."""
     prompts, _tools = SkillRunner.get_active_skills(db, tenant_id, skill_ids)
@@ -190,6 +204,8 @@ def _dispatch_one(
     # bind the override for this dispatch without mutating the persistent
     # attribute on the live row (avoids leaking across iterations when
     # the session is reused).
+    # 显式标注 Any —— 两条分支一个是 shim、一个是 ORM 行,类型不同。
+    market_for_dispatch: Any
     if content_override is not None:
         # Use object.__setattr__-style attribute access via a simple
         # local rebind: PromptExecutor will see whatever .content returns
@@ -286,4 +302,7 @@ class _MarketplaceShim:
 
     @property
     def content(self) -> str:
-        return self.content_override if self.content_override is not None else self.market.content
+        # ``market.content`` 在 DB 里可空 —— 兜成空串,别返 None。
+        if self.content_override is not None:
+            return self.content_override
+        return self.market.content or ""
