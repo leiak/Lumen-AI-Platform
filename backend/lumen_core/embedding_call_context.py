@@ -74,3 +74,19 @@ def reset_embedding_context(token: Any) -> None:
 
 def get_embedding_context() -> Optional[EmbeddingCallContext]:
     return _embedding_context.get()
+
+
+def patch_embedding_context(**changes: Any) -> Optional[Any]:
+    """Patch fields on the active embedding-call context.
+
+    Mirrors :func:`lumen_core.llm_call_context.patch_call_context` —
+    ``EmbeddingCallContext`` is a NamedTuple, so patching means
+    replacing the whole value. Returns the token of the replacement
+    context (reset it **before** the token of the original
+    ``set_embedding_context`` call), or ``None`` when no context is
+    active.
+    """
+    ctx = _embedding_context.get()
+    if ctx is None:
+        return None
+    return _embedding_context.set(ctx._replace(**changes))

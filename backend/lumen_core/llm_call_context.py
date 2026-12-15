@@ -81,3 +81,22 @@ def reset_call_context(token: Any) -> None:
 
 def get_call_context() -> Optional[LLMCallContext]:
     return _llm_call_context.get()
+
+
+def patch_call_context(**changes: Any) -> Optional[Any]:
+    """Patch fields on the active LLM-call context.
+
+    ``LLMCallContext`` is a NamedTuple —— immutable — so patching means
+    replacing the whole value. Needed when a field only becomes known
+    *after* the context was installed (e.g. ``/chat/stream`` learns the
+    ``conversation_id`` only after it has created/resolved the
+    conversation).
+
+    Returns the token of the replacement context (reset it **before**
+    the token of the original ``set_call_context`` call), or ``None``
+    when no context is active — in that case there is nothing to patch.
+    """
+    ctx = _llm_call_context.get()
+    if ctx is None:
+        return None
+    return _llm_call_context.set(ctx._replace(**changes))

@@ -24,11 +24,17 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from lumen_core.database import get_db
-from lumen_core.llm_call_context import LLMCallContext, set_call_context, reset_call_context
+from lumen_core.llm_call_context import (
+    LLMCallContext,
+    set_call_context,
+    reset_call_context,
+    patch_call_context,
+)
 from lumen_core.embedding_call_context import (
     EmbeddingCallContext,
     set_embedding_context,
     reset_embedding_context,
+    patch_embedding_context,
 )
 from lumen_api.v1.auth import get_current_user
 from lumen_models.user import User
@@ -395,6 +401,13 @@ async def chat_stream(
         # P2-3c:聊天服务(收尾时用来构造 LLM 自反思器)。定义在 try 外面,
         # 保证 finally 里一定拿得到 —— 哪怕构造本身失败了。
         service: Optional[Any] = None
+        # conv_id 要等会话创建/解析完才知道 —— 而 LLMCallContext 是在
+        # generator 开头就装上的(那时 conversation_id 还不存在)。
+        # LLMCallContext / EmbeddingCallContext 都是 NamedTuple(不可变),
+        # 只能整体替换一次:这里记下 patch 的 token,收尾时先 reset 它
+        # 再 reset 原 token(逆序 reset 才不会把旧值留下来)。
+        _ctx_patch_token: Optional[Any] = None
+        _emb_patch_token: Optional[Any] = None
 
         try:
             service = ChatService()
@@ -510,6 +523,18 @@ async def chat_stream(
                     if existing and (not existing.title or existing.title == "新对话"):
                         existing.title = request.message[:50]
                         db.commit()
+
+                # 会话 id 到这一步才确定 —— 把它补进已装好的 LLM / embedding
+                # context,否则 llm_call_logs.conversation_id 全是 NULL,
+                # 事后没法把一次 LLM 调用跟会话对上(2026-12-15 修)。
+                _ctx_patch_token = patch_call_context(
+                    conversation_id=conv_id,
+                    agent_id=request.agent_id,
+                )
+                _emb_patch_token = patch_embedding_context(
+                    conversation_id=conv_id,
+                    agent_id=request.agent_id,
+                )
 
                 # Save user message
                 user_msg = MessageModel(
@@ -875,6 +900,18 @@ async def chat_stream(
                 except Exception:  # noqa: BLE001
                     logger.debug("情节记忆捕获失败; ignored", exc_info=True)
 
+            # 逆序 reset:先 reset patch token(回到原始 context),再 reset
+            # 原始 token(回到 None)。顺序反了会把中间态留在 ContextVar 里。
+            if _emb_patch_token is not None:
+                try:
+                    reset_embedding_context(_emb_patch_token)
+                except Exception:  # noqa: BLE001
+                    logger.debug("embedding context patch token reset failed; ignored")
+            if _ctx_patch_token is not None:
+                try:
+                    reset_call_context(_ctx_patch_token)
+                except Exception:  # noqa: BLE001
+                    logger.debug("llm context patch token reset failed; ignored")
             reset_call_context(ctx_token)
             reset_embedding_context(emb_ctx_token)
             # Phase 1 Group B 4.4 Day 3 (2026-09-05): chat.endpoint root span 收尾
