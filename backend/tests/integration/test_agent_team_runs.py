@@ -16,6 +16,7 @@ import json
 import os
 import sys
 import uuid
+from datetime import datetime
 from typing import List, Optional
 
 import pytest
@@ -326,6 +327,65 @@ def test_post_runs_建run并分配per_run_thread_id(client, auth_header, team_se
     assert run["thread_id"].endswith(f"-run-{run['id']}")
     # thread_id 里带 run id → 同对话的不同 run 不共用 checkpoint
     assert f"-run-{run['id']}" in run["thread_id"]
+
+
+def test_post_runs_对话被软删后返回400(client, auth_header, team_setup, tmp_user):
+    """conversation_id 指向一条已被软删的对话 → 400(fail closed)。
+
+    前端的真实触发路径:用户在侧边栏把当前对话删了,又拿着旧的
+    conversation_id 发了一条消息。``resolve_team_conversation`` 抛的
+    ValueError 不映射的话会一路冒到 FastAPI 变成 500,前端只看到
+    "Internal Server Error",分不清「对话没了」和「服务炸了」。
+    """
+    from lumen_core.database import SessionLocal
+    from lumen_models.chat import Conversation
+
+    db = SessionLocal()
+    conv_id = None
+    try:
+        conv = Conversation(
+            title="runs-soft-deleted-conv",
+            user_id=tmp_user.id,
+            tenant_id=tmp_user.tenant_id,
+            team_id=team_setup["team"].id,
+        )
+        db.add(conv)
+        db.commit()
+        db.refresh(conv)
+        conv_id = conv.id
+        # conversations 走软删(有 deleted_at 列)。
+        db.query(Conversation).filter(Conversation.id == conv_id).update(
+            {Conversation.deleted_at: datetime.utcnow()},
+            synchronize_session=False,
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={
+                "message": "hello",
+                "conversation_id": conv_id,
+                "enable_hil": False,
+            },
+            headers=auth_header,
+        )
+        assert resp.status_code == 400, resp.text
+        # 不能是 500 —— 那是没做异常映射的表现。
+        assert resp.status_code != 500, resp.text
+    finally:
+        # 软删的对话不会进 _cleanup(它只清 run 关联到的 conv)—— 自己删。
+        db = SessionLocal()
+        try:
+            if conv_id is not None:
+                db.query(Conversation).filter(
+                    Conversation.id == conv_id
+                ).delete(synchronize_session=False)
+                db.commit()
+        finally:
+            db.close()
 
 
 def test_stream_关掉hil一次跑到完成(client, auth_header, team_setup):

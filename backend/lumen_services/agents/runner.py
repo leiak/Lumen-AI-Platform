@@ -194,14 +194,24 @@ class TeamRunner:
         if team is None:
             raise RunNotFoundError("Team not found")
 
-        conv = resolve_team_conversation(
-            self.db,
-            team_id=team_id,
-            tenant_id=self.tenant_id,
-            user_id=self.user_id,
-            conversation_id=conversation_id,
-            title_seed=(message or "")[:50],
-        )
+        try:
+            conv = resolve_team_conversation(
+                self.db,
+                team_id=team_id,
+                tenant_id=self.tenant_id,
+                user_id=self.user_id,
+                conversation_id=conversation_id,
+                title_seed=(message or "")[:50],
+            )
+        except ValueError as exc:
+            # 对话不存在 / 不属于这个团队 —— 映射成 400(fail closed:
+            # 别泄露别的团队 / 别的租户的对话到底存不存在)。
+            #
+            # 不映射的话 ValueError 会一路冒到 FastAPI 变成 500,前端只看到
+            # "Internal Server Error",没法区分「对话被别人删了」和
+            # 「服务炸了」。常见触发:前端拿着刚被软删的 conversation_id
+            # 再发一条。
+            raise TeamRunError(str(exc)) from exc
 
         run = AgentRun(
             team_id=team_id,
