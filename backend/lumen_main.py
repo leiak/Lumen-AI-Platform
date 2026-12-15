@@ -481,6 +481,7 @@ def _run_ensure_migrations() -> None:
         ensure_model_configs_image_flag,
         ensure_model_configs_tts_subtitle_flags,
         ensure_model_configs_video_flag,
+        ensure_model_configs_verifier_flag,
         ensure_settings_model_fk_columns,
         ensure_generated_images_table,
         ensure_generated_audios_table,
@@ -598,6 +599,7 @@ def _run_ensure_migrations() -> None:
     ensure_model_configs_image_flag()  # M22: model_configs.is_image_generation
     ensure_model_configs_tts_subtitle_flags()  # M35: model_configs.is_tts + is_subtitle_generation
     ensure_model_configs_video_flag()  # M36: model_configs.is_video
+    ensure_model_configs_verifier_flag()  # P1-3: model_configs.is_verifier
     ensure_settings_model_fk_columns()  # M31: system_settings.default_model/embedding_model → INT FK
     ensure_generated_images_table()  # M22: generated_images
     ensure_generated_audios_table()  # M35: TTS

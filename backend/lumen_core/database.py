@@ -1198,6 +1198,28 @@ def ensure_model_configs_video_flag() -> None:
         ))
 
 
+def ensure_model_configs_verifier_flag() -> None:
+    """P1-3: add ``is_verifier`` to ``model_configs``.
+
+    Role flag for the tool-grounding verifier (CRITIC). 课程建议给裁判
+    配一个**更便宜 / 更冷**的模型:生成和判定分开,判定要稳(温度 0)。
+
+    没勾这一行的模型不会被当成校验器 —— 校验器退回 agent 的模型(行为
+    和 P1-3 上线前一致)。
+
+    Idempotent via ``_column_exists``. Default FALSE —— 老的 model 行不该
+    被"追溯标记"成校验器,得管理员显式勾。
+    """
+    if _column_exists("model_configs", "is_verifier"):
+        return
+    with engine.begin() as conn:
+        conn.execute(text(
+            "ALTER TABLE model_configs "
+            "ADD COLUMN is_verifier BOOLEAN NOT NULL DEFAULT FALSE "
+            "COMMENT 'P1-3: Usable as the tool-grounding verifier (critic) model'"
+        ))
+
+
 def ensure_settings_model_fk_columns() -> None:
     """M31: convert ``system_settings.default_model`` /
     ``.embedding_model`` from VARCHAR(50) (free-text) to INT FK → ``model_configs.id``.

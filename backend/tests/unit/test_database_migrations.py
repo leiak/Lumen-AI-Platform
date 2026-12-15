@@ -19,6 +19,7 @@ from lumen_core.database import (
     ensure_global_memories_conversation_id,  # NEW
     ensure_agent_kb_retrieval_config,  # M21
     ensure_model_configs_image_flag,  # M22
+    ensure_model_configs_verifier_flag,  # P1-3
     ensure_settings_model_fk_columns,  # M31
     ensure_text2sql_data_sources_table,  # M33
     ensure_text2sql_queries_table,  # M33
@@ -815,3 +816,14 @@ def test_ensure_agent_team_runs_archived_at_is_idempotent():
     assert idx_cols == ["archived_at", "created_at"], (
         f"索引 idx_atr_archived 列序不对: {idx_cols}"
     )
+
+
+def test_ensure_model_configs_verifier_flag_is_idempotent():
+    """P1-3: ``model_configs.is_verifier`` 迁移必须幂等。
+
+    这个 ``ensure_*`` 每次 uvicorn 启动都会跑 —— 第二次跑还去 ADD COLUMN
+    就会撞 MySQL 1060 "Duplicate column name",把服务起不来。
+    """
+    ensure_model_configs_verifier_flag()
+    # 第二次调用必须不抛(列已在 → 直接 return)。
+    ensure_model_configs_verifier_flag()

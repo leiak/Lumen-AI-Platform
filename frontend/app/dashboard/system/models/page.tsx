@@ -328,10 +328,12 @@ export default function ModelsPage() {
         const isChat = Boolean(record.is_chat);
         const isEmbed = Boolean(record.is_embedding);
         const isImage = Boolean(record.is_image_generation);
+        const isVerifier = Boolean(record.is_verifier);
         const tags: JSX.Element[] = [];
         if (isChat) tags.push(<Tag key="chat" color="blue">Chat</Tag>);
         if (isEmbed) tags.push(<Tag key="embed" color="purple">Embed</Tag>);
         if (isImage) tags.push(<Tag key="image" color="green">Image</Tag>);
+        if (isVerifier) tags.push(<Tag key="verifier" color="orange">Verifier</Tag>);
         if (tags.length === 0) return <Tag>未指定</Tag>;
         return <Space size={4} wrap>{tags}</Space>;
       },
@@ -565,6 +567,9 @@ export default function ModelsPage() {
             is_chat: true,
             is_embedding: false,
             is_image_generation: false,
+            // P1-3:裁判(critic)模型默认不指定 —— 指定了就用那个模型做
+            // 工具接地校验(温度 0)。
+            is_verifier: false,
           }}
         >
           <Form.Item
@@ -681,6 +686,18 @@ export default function ModelsPage() {
                 extra="开启后可在「图片生成」页面选择该模型"
               >
                 <Switch checkedChildren="Image" unCheckedChildren="Image" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Row gutter={16}>
+            <Col span={8}>
+              <Form.Item
+                name="is_verifier"
+                label="用作校验器模型"
+                valuePropName="checked"
+                extra="P1-3:勾上后,工具接地校验器(critic)用这个模型,温度固定 0;适合配更便宜 / 更冷的模型"
+              >
+                <Switch checkedChildren="Verifier" unCheckedChildren="Verifier" />
               </Form.Item>
             </Col>
           </Row>

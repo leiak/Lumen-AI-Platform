@@ -58,6 +58,22 @@ class ModelConfig(BaseModel):
         default=False,
         comment="M36: Usable as a video generation model (Kling/Sora/Veo future)",
     )
+    # P1-3(2026-12-15):工具接地校验器(critic)的专用模型。校验器是"裁判"
+    # 角色 —— 课程建议给它配一个更便宜 / 更冷的模型:裁判不需要 agent 那
+    # 么强的推理能力,但要稳(温度 0)。没配这一行时退回 agent 的模型。
+    #
+    # NOT NULL + DEFAULT 0 —— 跟启动迁移
+    # ``ensure_model_configs_verifier_flag`` 建的列一致(``create_tables``
+    # 建出来的库和迁移过的库得是同一套 schema)。server_default 是为了
+    # 让**不写这一列的裸 INSERT**(比如 ``scripts/export_seed_data.py``)
+    # 也能过 —— MySQL 严格模式下没 DEFAULT 的 NOT NULL 列会直接报错。
+    is_verifier: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+        comment="P1-3: Usable as the tool-grounding verifier (critic) model",
+    )
     tenant_id: Mapped[int | None] = mapped_column(
         Integer, nullable=True, comment="Tenant ID (null for global)"
     )

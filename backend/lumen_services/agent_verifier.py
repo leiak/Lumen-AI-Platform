@@ -30,8 +30,12 @@
 - 验证器不可用(LLM 挂了 / 解析失败)时**放行**而不是阻塞 —— 聊天主链路
   不能因为校验器故障全挂。这种情况记 ``skipped`` 并落进 step。
 
-已知限制:verifier 复用 agent 的模型,温度没有单独压到 0(课程建议给
-critic 用更便宜 / 更冷的模型)。等平台有"工具模型"角色之后再拆。
+已知限制(2026-12-15 已解):verifier 复用 agent 的模型,温度没有单独压到 0
+(课程建议给 critic 用更便宜 / 更冷的模型)。现在平台有"角色模型"了 ——
+管理员在「模型配置」里给某一行勾上「用作校验器模型」
+(``model_configs.is_verifier``),裁判就会用**那个**模型(温度 0)。
+解析规则见 ``lumen_services.model_roles.resolve_role_model``;没勾就退回
+agent 的模型(旧行为)。
 """
 from __future__ import annotations
 

@@ -25,6 +25,7 @@ class ModelConfigBase(BaseModel):
     is_tts: bool = Field(False, description="M35: Usable as a TTS (text-to-speech) model")
     is_subtitle_generation: bool = Field(False, description="M35: Usable as a subtitle generation model")
     is_video: bool = Field(False, description="M36: Usable as a video generation model (Kling/Sora/Veo future)")
+    is_verifier: bool = Field(False, description="P1-3: Usable as the tool-grounding verifier (critic) model")
     description: Optional[str] = Field(None, description="Model description")
 
     # Legacy rows inserted before the ORM `default=False` was applied (or
@@ -50,6 +51,14 @@ class ModelConfigBase(BaseModel):
     # ``ModelConfig(...)`` 构造没设 max_tokens,column default 0),
     # 不是 NULL 触发 500 而是 0 撞 ``Field(gt=0)`` 触发 500 → 前端
     # agent 编辑下拉加载不到任何 model。把 0 一并兜底。
+    # P1-3:``is_verifier`` 是后加的列 —— 老行 / 手写 SQL seed 的行可能是
+    # NULL,严格 bool 校验会让整个 ``GET /models/`` 500。跟 is_default 同套路
+    # 兜底成 False(语义上就是"不是校验器模型")。
+    @field_validator("is_verifier", mode="before")
+    @classmethod
+    def _coerce_is_verifier(cls, v: Any) -> Any:
+        return False if v is None else v
+
     @field_validator("temperature", "max_tokens", "timeout", mode="before")
     @classmethod
     def _coerce_optional_defaults(cls, v: Any, info: Any) -> Any:
@@ -85,6 +94,7 @@ class ModelConfigUpdate(BaseModel):
     is_tts: Optional[bool] = None
     is_subtitle_generation: Optional[bool] = None
     is_video: Optional[bool] = None
+    is_verifier: Optional[bool] = None
     description: Optional[str] = None
 
 

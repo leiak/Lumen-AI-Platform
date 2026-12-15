@@ -116,6 +116,10 @@ class ChatService:
         # P1-3:模型构造参数留一份 —— 校验器要用**独立的 temperature=0
         # 模型**做判定(同一模型同一温度兼任生成和判定容易"自己盖章")。
         self._model_kwargs: Optional[Dict[str, Any]] = None
+        # P1-3(2026-12-15):裁判角色可以单独指定一个模型(更便宜 / 更冷)。
+        # 管理员在「模型配置」里勾了「用作校验器模型」就会走到这里;
+        # 没勾就是 None —— 校验器退回 agent 的模型(旧行为)。
+        self._verifier_kwargs: Optional[Dict[str, Any]] = None
 
     def set_model(
         self,
@@ -144,12 +148,52 @@ class ChatService:
             "timeout": timeout,
         }
 
+    def set_verifier_model(
+        self,
+        *,
+        model_type: str = "ollama",
+        model_name: str = "",
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        timeout: int = 120,
+    ) -> None:
+        """指定校验器(critic)用的模型。
+
+        P1-3(2026-12-15):裁判可以跟生成用**不同的**模型 —— 课程建议给
+        critic 配一个更便宜 / 更冷的模型:裁判要的是稳(温度 0),不是强。
+
+        没调用这个方法时,校验器退回 agent 的模型(温度 0),行为跟 P1-3
+        上线前一致。
+
+        Args:
+            model_type: provider id(``ollama`` / ``openai`` / ...)。
+            model_name: 模型名。
+            base_url: API base url。
+            api_key: API key。
+            timeout: 请求超时(秒)。
+        """
+        self._verifier_kwargs = {
+            "model_type": model_type,
+            "model_name": model_name,
+            "base_url": base_url,
+            "api_key": api_key,
+            "timeout": timeout,
+        }
+
     def _build_verifier(self) -> Optional[ToolVerifier]:
         """构造工具结果校验器(CRITIC 的 verify 一步)。
 
         用**独立的 temperature=0 模型**做判定 —— 同一个模型、同一套
         prompt 兼任生成和判定,容易"自己给自己盖章"(课程 hard reject:
         橡皮图章)。拿不到独立配置时退回 agent 的模型。
+
+        模型来源优先级:
+
+        1. ``self._verifier_kwargs`` —— 管理员显式配的裁判模型(可以是
+           跟 agent 完全不同的、更便宜的模型);
+        2. ``self._model_kwargs`` —— agent 自己的模型,另起一个
+           temperature=0 的实例;
+        3. ``self.chat_model`` —— 兜底。
 
         Returns:
             ``ToolVerifier``;功能关掉时返回 None。
@@ -158,7 +202,9 @@ class ChatService:
             return None
         max_rounds = int(getattr(settings, "AGENT_VERIFIER_MAX_ROUNDS", 4))
         model: Any = self.chat_model
-        kwargs = getattr(self, "_model_kwargs", None)
+        kwargs = getattr(self, "_verifier_kwargs", None) or getattr(
+            self, "_model_kwargs", None
+        )
         if kwargs:
             try:
                 model = create_chat_model(
@@ -923,6 +969,16 @@ class ChatService:
                 model_type=model_type, model_name=model_name,
                 base_url=base_url, api_key=api_key, temperature=temperature,
             )
+
+            # P1-3(2026-12-15):widget 路径也要能挂上"裁判模型" —— 跟
+            # /chat/stream 同一套解析规则。没配就退回 agent 的模型。
+            try:
+                from lumen_services.model_roles import apply_verifier_model
+                apply_verifier_model(self, db, tenant_id=ctx.tenant_id)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "widget 解析校验器模型失败,退回 agent 模型", exc_info=True
+                )
 
             # P2-1b:读记忆 —— 必须在写本轮 recall **之前**读,否则刚写进去
             # 的这一轮自己会被召回,变成噪声。

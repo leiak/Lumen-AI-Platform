@@ -280,6 +280,37 @@ describe("ModelsPage / 用途 column", () => {
     expect(screen.getAllByText("Chat").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Embed").length).toBeGreaterThan(0);
   });
+
+  // P1-3(2026-12-15):裁判(critic)模型在「用途」列上要能看出来 ——
+  // 管理员得一眼看出"这个模型被拿去当裁判了"。
+  it("renders a Verifier tag when the row is flagged as verifier model", async () => {
+    mockList.mockResolvedValue({
+      data: {
+        code: 200,
+        message: "ok",
+        data: [
+          baseRow({
+            id: 31,
+            name: "critic-model",
+            is_chat: true,
+            is_embedding: false,
+            is_verifier: true,
+          }),
+        ],
+        total: 1,
+        page: 1,
+        page_size: 10,
+      },
+    });
+
+    render(<ModelsPage />, { wrapper: TestWrapper });
+    await waitFor(() => {
+      expect(screen.getByText("critic-model")).toBeTruthy();
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText("Verifier").length).toBeGreaterThan(0);
+    });
+  });
 });
 
 describe("ModelsPage / Ollama import button", () => {

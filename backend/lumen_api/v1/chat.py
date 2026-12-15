@@ -497,6 +497,20 @@ async def chat_stream(
                     model_type = default_cfg.model_type or model_type
                     model_name = default_cfg.model_name or model_name
 
+            # P1-3(2026-12-15):裁判(critic)模型可以单独配 —— 更便宜 / 更冷。
+            # 管理员在「模型配置」里勾了「用作校验器模型」才会命中;没勾就
+            # 保持旧行为(校验器用 agent 的模型,温度 0)。裁判没配不该让
+            # 聊天挂掉,所以整段包 try。
+            try:
+                from lumen_services.model_roles import apply_verifier_model
+                apply_verifier_model(
+                    service, db, tenant_id=current_user.tenant_id,
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "解析校验器模型失败,退回 agent 模型", exc_info=True
+                )
+
             try:
                 # Get or create conversation
                 conv_id = request.conversation_id

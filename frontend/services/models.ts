@@ -18,6 +18,10 @@ export interface ModelConfig {
   is_embedding: boolean;
   // M22 (image generation) — true when this config backs an image model.
   is_image_generation?: boolean;
+  // P1-3 — true when this config backs the tool-grounding verifier
+  // (critic). The verifier runs at temperature 0 and can be a cheaper,
+  // colder model than the one the agent talks to.
+  is_verifier?: boolean;
   tenant_id?: number;
   description?: string;
   created_at: string;
@@ -69,6 +73,7 @@ export interface ListModelsOptions {
   is_image_generation?: boolean;
   is_tts?: boolean;  // M35
   is_subtitle_generation?: boolean;  // M35
+  is_verifier?: boolean;  // P1-3
   is_active?: boolean;
 }
 
@@ -92,6 +97,7 @@ export const modelsApi = {
     if (opts?.is_image_generation !== undefined) { url += `&is_image_generation=${opts.is_image_generation}`; }  // M22
     if (opts?.is_tts !== undefined) { url += `&is_tts=${opts.is_tts}`; }  // M35
     if (opts?.is_subtitle_generation !== undefined) { url += `&is_subtitle_generation=${opts.is_subtitle_generation}`; }  // M35
+    if (opts?.is_verifier !== undefined) { url += `&is_verifier=${opts.is_verifier}`; }  // P1-3
     if (opts?.is_active !== undefined) { url += `&is_active=${opts.is_active}`; }
     return api.get<any>(url);
   },

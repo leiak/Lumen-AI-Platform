@@ -30,6 +30,7 @@ async def list_models(
     is_tts: Optional[bool] = None,
     is_subtitle_generation: Optional[bool] = None,
     is_video: Optional[bool] = None,
+    is_verifier: Optional[bool] = None,
     is_active: Optional[bool] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -49,6 +50,8 @@ async def list_models(
       returns the rest. Omit to get all.
     - ``is_subtitle_generation`` (M35): True returns only subtitle-
       capable rows; False returns the rest. Omit to get all.
+    - ``is_verifier`` (P1-3): True returns only rows flagged as the
+      tool-grounding verifier (critic) model; False returns the rest.
     - ``is_active``: True / False / None (None = all). The
       ``EmbeddingModelSelect`` component filters server-side using
       ``is_embedding=True&is_active=True``.
@@ -70,6 +73,8 @@ async def list_models(
         query = query.filter(ModelConfig.is_subtitle_generation == is_subtitle_generation)
     if is_video is not None:
         query = query.filter(ModelConfig.is_video == is_video)
+    if is_verifier is not None:
+        query = query.filter(ModelConfig.is_verifier == is_verifier)
     if is_active is not None:
         query = query.filter(ModelConfig.is_active == is_active)
 
