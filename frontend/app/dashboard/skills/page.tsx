@@ -2,9 +2,10 @@
 
 import { useState, useEffect } from "react";
 import { Table, Button, Space, Modal, Form, Input, Select, Tag, message, Popconfirm, Card, Row, Col } from "antd";
-import { PlusOutlined, DeleteOutlined, EditOutlined } from "@ant-design/icons";
+import { PlusOutlined, DeleteOutlined, EditOutlined, HistoryOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import api from "@/services/auth";
+import SkillVersionDrawer from "@/components/skills/SkillVersionDrawer";
 
 interface Skill {
   id: number;
@@ -30,6 +31,8 @@ export default function SkillsPage() {
   const [loading, setLoading] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [form] = Form.useForm();
+  // P2-4:版本历史 / 依赖边抽屉 —— 后端能力早就 ship 了,前端一直缺入口。
+  const [versionDrawerSkill, setVersionDrawerSkill] = useState<Skill | null>(null);
 
   const fetchSkills = async () => {
     setLoading(true);
@@ -84,11 +87,20 @@ export default function SkillsPage() {
       title: "操作",
       key: "action",
       render: (_, record) => (
-        record.is_builtin ? <span>-</span> : (
-          <Popconfirm title="确认删除?" onConfirm={() => handleDelete(record.id)}>
-            <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
-          </Popconfirm>
-        )
+        <Space size={4}>
+          <Button
+            size="small"
+            icon={<HistoryOutlined />}
+            onClick={() => setVersionDrawerSkill(record)}
+          >
+            版本
+          </Button>
+          {record.is_builtin ? <span>-</span> : (
+            <Popconfirm title="确认删除?" onConfirm={() => handleDelete(record.id)}>
+              <Button size="small" danger icon={<DeleteOutlined />}>删除</Button>
+            </Popconfirm>
+          )}
+        </Space>
       ),
     },
   ];
@@ -121,6 +133,26 @@ export default function SkillsPage() {
           </Form.Item>
         </Form>
       </Modal>
+
+      <SkillVersionDrawer
+        open={versionDrawerSkill !== null}
+        skill={
+          versionDrawerSkill
+            ? {
+                id: versionDrawerSkill.id,
+                name: versionDrawerSkill.name,
+                version: versionDrawerSkill.version,
+              }
+            : null
+        }
+        candidates={skills.map((s) => ({
+          id: s.id,
+          name: s.name,
+          version: s.version,
+        }))}
+        onClose={() => setVersionDrawerSkill(null)}
+        onChanged={fetchSkills}
+      />
     </div>
   );
 }
