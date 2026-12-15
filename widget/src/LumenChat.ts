@@ -5,14 +5,24 @@ import tokensCss from "./styles/tokens.css";
 import { AuthStore, TokenExpiredError } from "./core/auth";
 import { fetchToken, streamChat, uploadFile, listConversations } from "./core/api";
 import { renderMarkdown } from "./core/markdown";
+import { mergeDoneMetadata } from "./core/sse-merge";
+import {
+  citationLabel,
+  extractCitations,
+  injectCitationLinks,
+} from "./core/citations";
 
-interface ChatMessage {
+// 用 `type` 而不是 `interface` —— type 别名才有隐式索引签名,才能直接
+// 传给 `mergeDoneMetadata`(它的入参类型带 `[key: string]: any`)。
+type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   conversation_id?: number;
   pending?: boolean;
   attachments?: { file_id: string; name: string; size: number; mime_type: string }[];
-}
+  /** P2-2:done 事件带回来的元数据(引用清单 / 来源 / 技能 / 停止原因)。 */
+  metadata?: Record<string, any>;
+};
 
 @customElement("lumen-chat")
 export class LumenChat extends LitElement {
@@ -188,9 +198,13 @@ export class LumenChat extends LitElement {
           );
         }
         if (ev.done) {
-          this.messages = this.messages.map((m, i) =>
-            i === this.messages.length - 1 ? { ...m, pending: false } : m
-          );
+          // P2-2:done 事件带回来的元数据(引用清单 / 来源 / 技能 / 停止原因)
+          // 必须并进消息 —— 否则引用角标和溯源入口在 widget 里就没了。
+          this.messages = this.messages.map((m, i) => {
+            if (i !== this.messages.length - 1) return m;
+            const merged = mergeDoneMetadata(m, ev);
+            return { ...merged, pending: false } as ChatMessage;
+          });
           this.dispatchEvent(
             new CustomEvent("lc-message", {
               detail: { role: "assistant", content: this.messages[this.messages.length - 1].content, conversation_id: this.conversationId },
@@ -299,7 +313,13 @@ export class LumenChat extends LitElement {
 
   private _renderMessage(m: ChatMessage) {
     const isUser = m.role === "user";
-    const html2 = isUser ? m.content : renderMarkdown(m.content);
+    // P2-2:引用清单 —— 正文里的 `[记忆#550]` 这类标记按 `citation_id`
+    // 精确对上清单条目,渲染成可点的角标;对不上清单的(模型幻觉)保持
+    // 普通文本,不做成死链。
+    const citations = isUser ? [] : extractCitations(m);
+    const body = isUser
+      ? m.content
+      : renderMarkdown(injectCitationLinks(m.content, citations));
     return html`
       <div style="display:flex; justify-content:${isUser ? "flex-end" : "flex-start"}">
         <div
@@ -310,11 +330,37 @@ export class LumenChat extends LitElement {
           ${m.attachments?.length
             ? html`<div>${m.attachments.map((a) => html`<span>📎 ${a.name}</span>`)}</div>`
             : ""}
-          <div .innerHTML=${html2}></div>
+          <div class="lc-msg-body" .innerHTML=${body}></div>
+          ${citations.length
+            ? html`<div class="lc-citations">
+                ${citations.map(
+                  (c, i) => html`<button
+                    type="button"
+                    class="lc-citation-chip"
+                    data-cite-index=${i}
+                    title=${c.snippet || c.title || c.citation_id || ""}
+                    @click=${() => this._onCitationClick(c, i)}
+                  >
+                    ${citationLabel(c, i)}
+                  </button>`,
+                )}
+              </div>`
+            : ""}
           ${m.pending ? html`<span>···</span>` : ""}
         </div>
       </div>
     `;
+  }
+
+  /** 点引用角标 —— 冒泡给宿主页面,让宿主决定怎么展示溯源详情。 */
+  private _onCitationClick(citation: any, index: number) {
+    this.dispatchEvent(
+      new CustomEvent("lc-citation-click", {
+        detail: { citation, index },
+        bubbles: true,
+        composed: true,
+      }),
+    );
   }
 }
 

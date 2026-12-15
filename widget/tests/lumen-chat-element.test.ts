@@ -120,6 +120,64 @@ describe("<lumen-chat>", () => {
     expect(badge?.getAttribute("title")).toBe("使用知识库: Product Manual, Pricing Policy");
   });
 
+  // === P2-2:引用角标渲染 ===
+  it("把正文里的引用标记渲染成角标,并在下方列出引用清单", async () => {
+    const el = (await fixture<HTMLElement>(
+      html`<lumen-chat server="http://x" app-key="lc_pub_test"></lumen-chat>`
+    )) as any;
+    await elementUpdated(el);
+    await new Promise((r) => setTimeout(r, 50));
+    await elementUpdated(el);
+
+    // 直接塞一条带引用元数据的助手消息 —— 流式通道已在 sse-merge 里测过。
+    el.messages = [
+      {
+        role: "assistant",
+        content: "依据 [记忆#12] 得出结论。",
+        metadata: {
+          citations: [{ citation_id: "记忆#12", kind: "memory", title: "记忆 · 事实", snippet: "片段" }],
+        },
+      },
+    ];
+    await elementUpdated(el);
+
+    const body = el.shadowRoot?.querySelector(".lc-msg-body");
+    const link = body?.querySelector('a[href="#cite-0"]');
+    // markdown 链接语法 `[记忆#12](#cite-0)` 渲染后正文是 `记忆#12`(方括号被
+    // markdown-it 吃掉)—— 与 frontend 端渲染一致。
+    expect(link?.textContent).toBe("记忆#12");
+
+    const chips = el.shadowRoot?.querySelectorAll(".lc-citation-chip");
+    expect(chips?.length).toBe(1);
+    expect(chips?.[0].textContent?.trim()).toBe("记忆#12");
+  });
+
+  it("点引用角标派发 lc-citation-click 事件", async () => {
+    const el = (await fixture<HTMLElement>(
+      html`<lumen-chat server="http://x" app-key="lc_pub_test"></lumen-chat>`
+    )) as any;
+    await elementUpdated(el);
+    await new Promise((r) => setTimeout(r, 50));
+    await elementUpdated(el);
+
+    const seen: any[] = [];
+    el.addEventListener("lc-citation-click", (e: any) => seen.push(e.detail));
+
+    el.messages = [
+      {
+        role: "assistant",
+        content: "见 [知识#3]",
+        metadata: { citations: [{ citation_id: "知识#3", title: "KB · 手册" }] },
+      },
+    ];
+    await elementUpdated(el);
+
+    (el.shadowRoot?.querySelector(".lc-citation-chip") as HTMLElement)?.click();
+    expect(seen.length).toBe(1);
+    expect(seen[0].citation.citation_id).toBe("知识#3");
+    expect(seen[0].index).toBe(0);
+  });
+
   it("hides the KB badge when the active target is a team", async () => {
     globalThis.fetch = vi.fn(async (url: any) => {
       if (String(url).includes("/api/v1/external/auth/token")) {
