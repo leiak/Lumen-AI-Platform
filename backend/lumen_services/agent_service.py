@@ -8,6 +8,7 @@ from lumen_models.knowledge import KnowledgeBase
 from lumen_schemas.agent import AgentCreate, AgentUpdate
 from langchain_core.messages import HumanMessage
 from lumen_tools.vector_store_factory import VectorStoreFactory
+from lumen_core.model_providers import provider_requires_credentials
 from lumen_services.model_loader import create_chat_model
 
 logger = logging.getLogger(__name__)
@@ -372,8 +373,16 @@ class AgentService:
         logger.info("[AgentService.chat] model_name=%s, model_config=%s", agent.model_name, model_config)
 
         if model_config:
-            if not model_config.base_url or not model_config.api_key:
-                raise ValueError(f"Model {agent.model_name} is missing base_url or api_key in model config")
+            # Ollama 是本地协议 —— 既不需要 base_url(客户端默认
+            # http://localhost:11434)也不需要 api_key。之前这里无条件要求
+            # 两者都有,绑到 ollama 模型的 agent 直接 ValueError,永远聊不了
+            # 天。其余 provider 都是 OpenAI 兼容端点,两个字段缺一不可。
+            if provider_requires_credentials(model_config.model_type):
+                if not model_config.base_url or not model_config.api_key:
+                    raise ValueError(
+                        f"模型 {agent.model_name} 的模型配置缺少 base_url 或 api_key / "
+                        f"model config for {agent.model_name} is missing base_url or api_key"
+                    )
             logger.info("[AgentService.chat] Using model_type=%s, base_url=%s", model_config.model_type, model_config.base_url)
             llm = create_chat_model(
                 model_type=model_config.model_type,

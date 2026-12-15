@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 import logging
 from lumen_core.database import get_db
+from lumen_core.model_providers import provider_requires_credentials
 from lumen_api.v1.auth import get_current_user, require_admin
 from lumen_models.user import User
 from lumen_models.agent import Agent
@@ -221,14 +222,18 @@ async def update_agent_model(
                 status_code=422,
                 detail=f"model_name={payload.model_name!r} 对应 ModelConfig 已禁用",
             )
-        if not mc.base_url or not mc.api_key:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"model_name={payload.model_name!r} 对应 ModelConfig 缺少 "
-                    f"base_url 或 api_key,agent executor 也会报缺配置"
-                ),
-            )
+        if provider_requires_credentials(mc.model_type):
+            # Ollama 走本地协议 —— base_url 可留空(默认 localhost:11434)、
+            # api_key 用不上,不能拿它当「配置不完整」的判据。其余 provider
+            # 都是 OpenAI 兼容端点,两个字段缺一不可。
+            if not mc.base_url or not mc.api_key:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"model_name={payload.model_name!r} 对应 ModelConfig 缺少 "
+                        f"base_url 或 api_key,agent executor 也会报缺配置"
+                    ),
+                )
         new_model_name = mc.model_name
 
     # 3. 写入 + commit,允许 reason 落到 audit_log(可选,本期不强制 audit 接入)

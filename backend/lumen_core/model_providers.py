@@ -108,3 +108,16 @@ def get_openai_compatible_providers() -> tuple[str, ...]:
 def is_supported_provider(value: str) -> bool:
     """True if `value` is a known provider id in `MODEL_PROVIDERS`."""
     return any(p["value"] == value for p in MODEL_PROVIDERS)
+
+
+def provider_requires_credentials(provider: str) -> bool:
+    """True if the provider needs **both** ``base_url`` and ``api_key``.
+
+    Ollama 走本地协议 —— ``base_url`` 可以留空(客户端默认
+    ``http://localhost:11434``),``api_key`` 也根本用不上。其余 provider
+    都是 OpenAI 兼容端点,两个字段缺一不可。
+
+    判据直接取自 ``MODEL_PROVIDERS`` 的 ``protocol`` 字段,新增 provider
+    时不用再维护第二份名单。
+    """
+    return provider in get_openai_compatible_providers()

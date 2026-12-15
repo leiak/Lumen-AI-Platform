@@ -245,8 +245,16 @@ def summarize_for_compression(
     model_config = None
     if hasattr(agent, "_get_model_config"):
         model_config = agent._get_model_config(db_session, agent.model_name, agent.tenant_id)
-    if not model_config or not model_config.base_url or not model_config.api_key:
+    if not model_config:
         raise RuntimeError("no usable model config for summarizer")
+    # Ollama 不需要 base_url / api_key(本地协议,base_url 可留空)。其余
+    # provider 都是 OpenAI 兼容端点,两个字段缺一不可 —— 判据跟
+    # create_chat_model 保持一致,免得这里把 ollama 的 agent 误判成
+    # 「没有可用模型」。
+    from lumen_core.model_providers import provider_requires_credentials
+    if provider_requires_credentials(model_config.model_type):
+        if not model_config.base_url or not model_config.api_key:
+            raise RuntimeError("no usable model config for summarizer")
 
     llm = create_chat_model(
         model_type=model_config.model_type,
