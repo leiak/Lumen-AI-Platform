@@ -8,7 +8,7 @@ from dataclasses import asdict
 from datetime import datetime
 
 # P0-2(2026-12-12):单智能体回合的运行 / 步骤落库
-from lumen_services.agent_trace import AgentTraceWriter
+from lumen_services.agent_trace import AgentTraceWriter, load_steps_payload
 from lumen_models.agent_run import AgentRunState
 # P0-3(2026-12-12):agent 透明度 SSE 事件的载荷构造器
 from lumen_services.agent_events import (
@@ -786,6 +786,13 @@ async def chat_stream(
             # Save assistant message
             try:
                 assistant_meta = _build_assistant_meta(ctx, request, full_response or "")
+                # P0-3 收尾:把这一回合的 agent 步骤也写进 msg_metadata ——
+                # 页面刷新后没有实时 SSE 事件可依,前端只能靠这份落库数据
+                # 重画「执行过程」面板(前端读 metadata.agent_steps)。
+                if agent_writer is not None:
+                    _steps = load_steps_payload(trace_id)
+                    if _steps:
+                        assistant_meta["agent_steps"] = _steps
                 assistant_msg = MessageModel(
                     conversation_id=conv_id,
                     role="assistant",

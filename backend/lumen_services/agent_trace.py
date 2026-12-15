@@ -27,7 +27,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from lumen_models.agent_run import (
     AgentRunRecord,
@@ -449,7 +449,117 @@ class AgentTraceWriter:
         return self._tool_call_count
 
 
-__all__ = ["AgentTraceWriter", "_jsonable"]
+__all__ = ["AgentTraceWriter", "_jsonable", "load_steps_payload"]
+
+
+# agent_steps 表的 status → 前端 AgentStep.status
+#   前端只要 "ok" / "error" / "running" 三种("skipped" 归到 "ok" ——
+#   它是"这一步没跑",不是"这一步挂了")。
+_STATUS_TO_FRONTEND = {
+    "success": "ok",
+    "error": "error",
+    "skipped": "ok",
+}
+
+
+def _args_preview(args: Any, limit: int = 200) -> Optional[str]:
+    """把工具入参压成一行预览 —— 与 SSE 的 ``args_preview`` 同格式。"""
+    if not isinstance(args, dict) or not args:
+        return None
+    text = ", ".join(f"{k}={args[k]!r}" for k in sorted(args.keys()))
+    if len(text) > limit:
+        text = text[:limit] + "…"
+    return text
+
+
+def load_steps_payload(run_id: str) -> List[Dict[str, Any]]:
+    """从 ``agent_steps`` 表重建前端要的 ``agent_steps`` 列表。
+
+    前端 ``extractAgentSteps`` 读的是 ``message.metadata.agent_steps``
+    (见 ``frontend/lib/chat-sse-utils.ts``),形状见
+    ``frontend/types/chat.ts`` 的 ``AgentStep``。实时流式时这些步骤是
+    SSE 事件累积出来的;**页面一刷新就没了** —— 这里把落库的
+    ``agent_steps`` 行按同样的形状映射出来,让「执行过程」面板在刷新
+    后照样能画出来。
+
+    自己开 session 读:写入方(``AgentTraceWriter``)用的是另一个 session,
+    而请求侧的 db session 在 MySQL REPEATABLE READ 下,快照是第一次读
+    时定的 —— 看不到别的 session 刚提交的行。
+
+    Args:
+        run_id: 回合 id(单智能体路径上就是 trace_id)。
+
+    Returns:
+        前端 AgentStep 形状的 dict 列表(空列表 = 这一回合没有步骤)。
+    """
+    from lumen_core.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(AgentStepRecord)
+            .filter(AgentStepRecord.run_id == run_id)
+            .order_by(AgentStepRecord.seq.asc())
+            .all()
+        )
+        # 序号:LLM 步按出现顺序编号;工具步按"同一轮里的第几个工具"编号
+        # (父步骤 parent_seq 相同 = 同一轮)。
+        llm_index = 0
+        tool_index: Dict[int, int] = {}
+        out: List[Dict[str, Any]] = []
+        for row in rows:
+            output = row.output_data if isinstance(row.output_data, dict) else {}
+            input_data = row.input_data if isinstance(row.input_data, dict) else {}
+            payload: Dict[str, Any] = {
+                "kind": row.kind,
+                "name": row.name,
+                "status": _STATUS_TO_FRONTEND.get(row.status, "ok"),
+            }
+            if row.tool_call_id:
+                payload["call_id"] = row.tool_call_id
+            if row.duration_ms is not None:
+                payload["duration_ms"] = row.duration_ms
+            if row.error_message:
+                payload["error"] = row.error_message
+
+            if row.kind == AgentStepKind.LLM:
+                payload["index"] = llm_index
+                llm_index += 1
+                usage = output.get("usage")
+                if isinstance(usage, dict):
+                    for key in ("input_tokens", "output_tokens", "total_tokens"):
+                        value = usage.get(key)
+                        if isinstance(value, (int, float)):
+                            payload[key] = int(value)
+                tool_calls = output.get("tool_calls")
+                payload["tool_call_count"] = (
+                    len(tool_calls) if isinstance(tool_calls, list) else 0
+                )
+            elif row.kind == AgentStepKind.TOOL:
+                parent = row.parent_seq if row.parent_seq is not None else -1
+                payload["index"] = tool_index.get(parent, 0)
+                tool_index[parent] = payload["index"] + 1
+                preview = _args_preview(input_data.get("args"))
+                if preview:
+                    payload["args_preview"] = preview
+                result_preview = output.get("result_preview")
+                if result_preview:
+                    payload["result_preview"] = str(result_preview)
+                verification = output.get("verification")
+                if isinstance(verification, dict):
+                    payload["verification"] = verification
+            out.append(payload)
+        return out
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "agent_steps 读取失败 run_id=%s(不影响主链路)", run_id, exc_info=True,
+        )
+        return []
+    finally:
+        try:
+            db.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def dumps_compact(value: Any) -> str:
