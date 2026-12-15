@@ -12,22 +12,18 @@ import {
   message,
   Popconfirm,
   Card,
-  Avatar,
-  List,
   Tag,
   Tabs,
+  Avatar,
+  List,
   Empty,
   Spin,
-  Tooltip,
 } from "antd";
 import {
   PlusOutlined,
-  SendOutlined,
-  RobotOutlined,
-  UserOutlined,
   TeamOutlined,
   DeleteOutlined,
-  MessageOutlined,
+  RobotOutlined,
 } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import { useRouter } from "next/navigation";
@@ -36,15 +32,13 @@ import {
   AgentTeam,
   AgentTeamSummary,
   RoutePolicy,
-  TeamChatResponse,
-  TeamConversation,
-  TeamMessage,
-  TeamMessageMetadata,
-  WorkerOutput,
 } from "@/services/agentTeam";
 import { agentApi } from "@/services/agent";
 import type { Agent } from "@/types/api";
 import { AgentKBBanner } from "@/components/agent/AgentKBBanner";
+import TeamChatModal, {
+  type TeamChatTarget,
+} from "@/components/agent-team/TeamChatModal";
 
 const { TextArea } = Input;
 
@@ -53,40 +47,6 @@ const ROUTE_POLICY_OPTIONS: { value: RoutePolicy; label: string }[] = [
   { value: "round_robin", label: "Round robin" },
   { value: "first_match", label: "First match (keyword)" },
 ];
-
-/**
- * Convert DB messages loaded via `getMessages` into the in-memory
- * `chatMessages` shape used by the chat list. The assistant message's
- * `metadata` JSON is unpacked into a fake `TeamChatResponse` so the
- * existing folding region (`worker_outputs` / `manager_reasoning` /
- * `routing_decision` / `policy_used`) renders for historical turns
- * without a second round-trip.
- */
-function convertDbMessagesToChat(
-  msgs: TeamMessage[],
-): Array<{ role: "user" | "assistant"; content: string; team?: TeamChatResponse }> {
-  return msgs
-    .filter((m) => m.role === "user" || m.role === "assistant")
-    .map((m) => {
-      if (m.role === "assistant") {
-        const meta = (m.metadata || {}) as TeamMessageMetadata;
-        return {
-          role: "assistant" as const,
-          content: m.content,
-          team: {
-            final_answer: m.content,
-            manager_reasoning: meta.manager_reasoning ?? null,
-            routing_decision: meta.routing_decision ?? null,
-            worker_outputs: (meta.worker_outputs as WorkerOutput[]) || [],
-            policy_used: (meta.policy_used as RoutePolicy) || "manager_decides",
-            team_id: 0,
-            conversation_id: m.conversation_id,
-          },
-        };
-      }
-      return { role: "user" as const, content: m.content };
-    });
-}
 
 export default function AgentTeamPage() {
   const router = useRouter();
@@ -112,21 +72,11 @@ export default function AgentTeamPage() {
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [addMemberForm] = Form.useForm();
 
-  // Chat modal
+  // Chat modal —— 具体实现搬到了 components/agent-team/TeamChatModal.tsx
+  // (2026-12-15):发送链路从已 sunset 的 POST /agent-teams/{id}/chat 迁到了
+  // P2-5 的 /runs 主路径(建 run → 订阅执行流 → HiTL 审批 → 重拉消息)。
   const [chatOpen, setChatOpen] = useState(false);
-  const [chatInput, setChatInput] = useState("");
-  const [chatMessages, setChatMessages] = useState<
-    Array<{ role: "user" | "assistant"; content: string; team?: TeamChatResponse }>
-  >([]);
-  const [chatSending, setChatSending] = useState(false);
-  // Conversation history sidebar. `currentConvId === null` means
-  // "no conversation selected — backend will create a new one on the
-  // first send". After the first send the response carries the
-  // newly-created conversation_id and we patch it back here.
-  const [teamConvs, setTeamConvs] = useState<TeamConversation[]>([]);
-  const [currentConvId, setCurrentConvId] = useState<number | null>(null);
-  const [loadingMessages, setLoadingMessages] = useState(false);
-  const [deletingConvId, setDeletingConvId] = useState<number | null>(null);
+  const [chatTeam, setChatTeam] = useState<TeamChatTarget | null>(null);
 
   const fetchTeams = async () => {
     setLoading(true);
@@ -259,168 +209,15 @@ export default function AgentTeamPage() {
     }
   };
 
-  const openChat = async (team: AgentTeamSummary) => {
-    // Open chat with the lightweight summary; the chat API only needs the id.
-    setChatOpen(true);
-    setChatMessages([]);
-    setChatInput("");
-    setCurrentConvId(null);
-    // Keep a tiny stub for the team context
-    setDetailTeam({
-      ...({} as AgentTeam),
+  const openChat = (team: AgentTeamSummary) => {
+    // 弹窗本体在 components/agent-team/TeamChatModal.tsx —— 它自己管对话
+    // 列表 / 历史消息 / 执行流,这里只把「聊哪个团队」传过去。
+    setChatTeam({
       id: team.id,
       name: team.name,
-      description: team.description,
       manager_agent_id: team.manager_agent_id,
-      is_active: team.is_active,
-      route_policy: team.route_policy,
-      aggregator_prompt: team.aggregator_prompt,
-      config: team.config,
-      tenant_id: team.tenant_id,
-      created_at: team.created_at,
-      members: [],
-      routes: [],
     });
-    // Load existing team conversations and auto-select the most recent.
-    // Failures here are non-fatal — the user can still send the first
-    // message and the backend will create a new conversation on demand.
-    try {
-      const res = await agentTeamApi.listConversations(team.id);
-      if (res.data.code === 200) {
-        const list = res.data.data || [];
-        setTeamConvs(list);
-        if (list.length > 0) {
-          setCurrentConvId(list[0].id);
-        }
-      } else {
-        setTeamConvs([]);
-      }
-    } catch (err) {
-      message.error("加载 Team 对话列表失败");
-      setTeamConvs([]);
-    }
-  };
-
-  // Load the full message thread whenever the user switches to a
-  // different conversation (or selects one for the first time). Driven
-  // by an effect rather than an inline await so React state updates
-  // stay consistent across rapid clicks.
-  useEffect(() => {
-    if (!detailTeam || currentConvId === null) {
-      return;
-    }
-    let cancelled = false;
-    setLoadingMessages(true);
-    (async () => {
-      try {
-        const res = await agentTeamApi.getMessages(detailTeam.id, currentConvId);
-        if (cancelled) return;
-        if (res.data.code === 200) {
-          setChatMessages(convertDbMessagesToChat(res.data.data || []));
-        }
-      } catch (err) {
-        if (cancelled) return;
-        message.error("加载历史消息失败");
-      } finally {
-        if (!cancelled) setLoadingMessages(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [currentConvId, detailTeam]);
-
-  const handleNewTeamConversation = async () => {
-    if (!detailTeam) return;
-    try {
-      const res = await agentTeamApi.createConversation(detailTeam.id);
-      if (res.data.code === 200) {
-        const conv = res.data.data as TeamConversation;
-        setTeamConvs([conv, ...teamConvs]);
-        setCurrentConvId(conv.id);
-        setChatMessages([]);
-      } else {
-        message.error(res.data.message || "新建对话失败");
-      }
-    } catch (err) {
-      message.error("新建对话失败");
-    }
-  };
-
-  const handleDeleteTeamConversation = async (convId: number) => {
-    if (!detailTeam) return;
-    setDeletingConvId(convId);
-    try {
-      const res = await agentTeamApi.deleteConversation(detailTeam.id, convId);
-      if (res.data.code === 200) {
-        message.success("已删除");
-        // Remove from local list. If we just deleted the current one,
-        // jump to the next conversation (or null if none remain) so the
-        // chat area doesn't keep showing a soft-deleted thread.
-        const remaining = teamConvs.filter((c) => c.id !== convId);
-        setTeamConvs(remaining);
-        if (currentConvId === convId) {
-          setCurrentConvId(remaining[0]?.id ?? null);
-          setChatMessages([]);
-        }
-      } else {
-        message.error(res.data.message || "删除失败");
-      }
-    } catch (err) {
-      message.error("删除失败");
-    } finally {
-      setDeletingConvId(null);
-    }
-  };
-
-  // Helper: refresh the sidebar (called after sending a message so the
-  // new conversation shows up immediately, or its title gets bumped).
-  const refreshTeamConvs = async () => {
-    if (!detailTeam) return;
-    try {
-      const res = await agentTeamApi.listConversations(detailTeam.id);
-      if (res.data.code === 200) {
-        setTeamConvs(res.data.data || []);
-      }
-    } catch (err) {
-      message.error("刷新 Team 对话列表失败");
-    }
-  };
-
-  const sendTeamMessage = async () => {
-    if (!chatInput.trim() || !detailTeam) return;
-    const userMsg = { role: "user" as const, content: chatInput };
-    setChatMessages((prev) => [...prev, userMsg]);
-    const sent = chatInput;
-    setChatInput("");
-    setChatSending(true);
-    try {
-      const res = await agentTeamApi.chat(
-        detailTeam.id,
-        sent,
-        currentConvId ?? undefined,
-      );
-      if (res.data.code === 200) {
-        const data = res.data.data as TeamChatResponse;
-        setChatMessages((prev) => [
-          ...prev,
-          { role: "assistant", content: data.final_answer, team: data },
-        ]);
-        // First send on a fresh modal creates the conv server-side;
-        // patch the id back so subsequent turns reuse it and the
-        // sidebar shows the new entry.
-        if (currentConvId === null && data.conversation_id) {
-          setCurrentConvId(data.conversation_id);
-        }
-        refreshTeamConvs();
-      } else {
-        message.error(res.data.message || "团队对话失败");
-      }
-    } catch (err: any) {
-      message.error(err?.response?.data?.detail || "团队对话失败");
-    } finally {
-      setChatSending(false);
-    }
+    setChatOpen(true);
   };
 
   const columns: ColumnsType<AgentTeamSummary> = [
@@ -782,271 +579,17 @@ export default function AgentTeamPage() {
         </Form>
       </Modal>
 
-      {/* Chat modal */}
-      <Modal
-        title={`与团队 ${detailTeam?.name || ""} 对话`}
+      {/* Chat modal —— 实现见 components/agent-team/TeamChatModal.tsx */}
+      <TeamChatModal
         open={chatOpen}
-        onCancel={() => setChatOpen(false)}
-        footer={null}
-        width={1000}
-        styles={{ body: { padding: 0 } }}
-      >
-        <div style={{ display: "flex", height: 560 }}>
-          {/* Sidebar — team conversation list */}
-          <div
-            style={{
-              width: 260,
-              minWidth: 260,
-              borderRight: "1px solid #f0f0f0",
-              display: "flex",
-              flexDirection: "column",
-              background: "#fafafa",
-            }}
-          >
-            <div style={{ padding: 12 }}>
-              <Button
-                type="primary"
-                icon={<PlusOutlined />}
-                block
-                onClick={handleNewTeamConversation}
-              >
-                新建对话
-              </Button>
-            </div>
-            <div style={{ flex: 1, overflowY: "auto" }}>
-              {teamConvs.length === 0 ? (
-                <div
-                  style={{
-                    textAlign: "center",
-                    color: "#999",
-                    padding: "24px 12px",
-                    fontSize: 12,
-                  }}
-                >
-                  尚无历史对话
-                </div>
-              ) : (
-                <List
-                  dataSource={teamConvs}
-                  renderItem={(item) => (
-                    <List.Item
-                      key={item.id}
-                      onClick={() => setCurrentConvId(item.id)}
-                      actions={[
-                        <Popconfirm
-                          key="delete"
-                          title="删除该对话?"
-                          okText="删除"
-                          cancelText="取消"
-                          okButtonProps={{ danger: true }}
-                          onConfirm={(e) => {
-                            e?.stopPropagation();
-                            handleDeleteTeamConversation(item.id);
-                          }}
-                          onCancel={(e) => e?.stopPropagation()}
-                        >
-                          <Button
-                            type="text"
-                            size="small"
-                            danger
-                            icon={<DeleteOutlined />}
-                            loading={deletingConvId === item.id}
-                            aria-label="删除"
-                            onClick={(e) => e.stopPropagation()}
-                          />
-                        </Popconfirm>,
-                      ]}
-                      style={{
-                        cursor: "pointer",
-                        background:
-                          currentConvId === item.id ? "#e6f7ff" : "transparent",
-                        padding: "10px 12px",
-                        borderBottom: "1px solid #f0f0f0",
-                      }}
-                    >
-                      <List.Item.Meta
-                        avatar={
-                          <MessageOutlined
-                            style={{
-                              color:
-                                currentConvId === item.id ? "#1890ff" : "#999",
-                            }}
-                          />
-                        }
-                        title={
-                          <Tooltip
-                            title={item.title || "新对话"}
-                            placement="topLeft"
-                          >
-                            <span
-                              style={{
-                                display: "inline-block",
-                                maxWidth: 170,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                                verticalAlign: "bottom",
-                              }}
-                            >
-                              {item.title || "新对话"}
-                            </span>
-                          </Tooltip>
-                        }
-                        description={new Date(item.updated_at).toLocaleString()}
-                      />
-                    </List.Item>
-                  )}
-                />
-              )}
-            </div>
-          </div>
-
-          {/* Main chat area */}
-          <div
-            style={{
-              flex: 1,
-              display: "flex",
-              flexDirection: "column",
-              minWidth: 0,
-            }}
-          >
-            <Card
-              style={{ flex: 1, overflow: "auto", marginBottom: 12 }}
-              styles={{ body: { padding: 16 } }}
-            >
-              {(() => {
-                // M21 T22: show the manager agent's KB binding banner above
-                // the message list. The team summary only carries
-                // `manager_agent_id` (an int), so we look the full Agent up
-                // in the already-loaded `agents` list. AgentKBBanner
-                // returns null when `knowledge_bases` is empty, so this is
-                // a safe no-op for managers without KB bindings.
-                const managerAgent = detailTeam
-                  ? agents.find((a) => a.id === detailTeam.manager_agent_id)
-                  : undefined;
-                if (!managerAgent) return null;
-                return <AgentKBBanner agent={managerAgent} />;
-              })()}
-              {loadingMessages ? (
-                <div style={{ textAlign: "center", padding: 48 }}>
-                  <Spin tip="加载历史消息..." />
-                </div>
-              ) : chatMessages.length === 0 ? (
-                <Empty description="开始一轮团队协作吧" />
-              ) : (
-                <List
-                  dataSource={chatMessages}
-                  renderItem={(msg, idx) => (
-                    <List.Item
-                      key={idx}
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems:
-                          msg.role === "user" ? "flex-end" : "flex-start",
-                      }}
-                    >
-                      <Space align="start">
-                        {msg.role === "assistant" && (
-                          <Avatar
-                            icon={<RobotOutlined />}
-                            style={{ backgroundColor: "#722ed1" }}
-                          />
-                        )}
-                        <Card
-                          size="small"
-                          style={{
-                            maxWidth: "85%",
-                            backgroundColor:
-                              msg.role === "user" ? "#1890ff" : "#f5f5f5",
-                            color: msg.role === "user" ? "#fff" : "#000",
-                          }}
-                        >
-                          {msg.content}
-                        </Card>
-                        {msg.role === "user" && (
-                          <Avatar
-                            icon={<UserOutlined />}
-                            style={{ backgroundColor: "#52c41a" }}
-                          />
-                        )}
-                      </Space>
-                      {msg.team && (
-                        <div
-                          style={{
-                            marginTop: 6,
-                            marginLeft: msg.role === "user" ? 0 : 44,
-                            fontSize: 12,
-                            color: "#888",
-                            width: "100%",
-                          }}
-                        >
-                          <div>
-                            <b>策略：</b>
-                            <Tag color="blue">{msg.team.policy_used}</Tag>
-                            {msg.team.routing_decision?.length ? (
-                              <Tag color="geekblue">
-                                路由: {msg.team.routing_decision.join(", ")}
-                              </Tag>
-                            ) : null}
-                          </div>
-                          {msg.team.manager_reasoning && (
-                            <div style={{ marginTop: 2 }}>
-                              <b>Manager 思路：</b>
-                              {msg.team.manager_reasoning}
-                            </div>
-                          )}
-                          {msg.team.worker_outputs?.length > 0 && (
-                            <div style={{ marginTop: 6 }}>
-                              <b>Worker 输出：</b>
-                              {msg.team.worker_outputs.map(
-                                (wo: WorkerOutput, i) => (
-                                  <Card
-                                    key={i}
-                                    size="small"
-                                    style={{ marginTop: 4, background: "#fafafa" }}
-                                  >
-                                    <div style={{ fontSize: 12, color: "#555" }}>
-                                      <Tag color="purple">
-                                        {wo.role || "worker"}
-                                      </Tag>
-                                      {wo.agent_name || `agent#${wo.agent_id}`}
-                                    </div>
-                                    <div style={{ whiteSpace: "pre-wrap" }}>
-                                      {wo.response}
-                                    </div>
-                                  </Card>
-                                ),
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </List.Item>
-                  )}
-                />
-              )}
-            </Card>
-            <Space.Compact style={{ width: "100%", padding: "0 12px 12px 0" }}>
-              <Input
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                onPressEnter={sendTeamMessage}
-                placeholder="向团队提问..."
-                disabled={chatSending}
-              />
-              <Button
-                type="primary"
-                icon={<SendOutlined />}
-                onClick={sendTeamMessage}
-                loading={chatSending}
-              >
-                发送
-              </Button>
-            </Space.Compact>
-          </div>
-        </div>
-      </Modal>
+        team={chatTeam}
+        managerAgent={
+          chatTeam
+            ? agents.find((a) => a.id === chatTeam.manager_agent_id)
+            : undefined
+        }
+        onClose={() => setChatOpen(false)}
+      />
     </div>
   );
 }

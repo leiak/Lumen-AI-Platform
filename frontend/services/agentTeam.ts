@@ -156,21 +156,13 @@ export const agentTeamApi = {
       `/agent-teams/${teamId}/members/${memberId}`,
     ),
 
-  chat: (
-    teamId: number,
-    message: string,
-    conversationId?: number,
-    opts?: { route_policy?: RoutePolicy; member_ids?: number[] },
-  ) =>
-    api.post<ApiResponse<TeamChatResponse>>(`/agent-teams/${teamId}/chat`, {
-      message,
-      // Backend pulls prior history from the DB when conversation_id is
-      // set; the legacy `history` field is dropped intentionally — see
-      // AgentTeamChatRequest schema note.
-      conversation_id: conversationId,
-      route_policy: opts?.route_policy,
-      member_ids: opts?.member_ids,
-    }),
+  // NOTE:`POST /agent-teams/{id}/chat` 已从本文件移除(2026-12-15)。
+  //
+  // 它是一次性 POST:不流式、不能 HiTL 审批、没有 checkpoint,已在 sunset
+  // 日历上(2027-01-31,见 backend/lumen_api/deprecation.py)。
+  // 团队对话走 P2-5 的 /runs 主路径 —— services/agentTeamRun.ts 的
+  // createRun + streamRun + resumeRun,前端入口是
+  // components/agent-team/TeamChatModal.tsx。
 
   // ---- Team conversations (history) ----
   // Mirrors the single-agent chat history endpoints in services/chat.ts.
