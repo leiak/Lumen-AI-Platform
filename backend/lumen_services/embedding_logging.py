@@ -30,6 +30,7 @@ from typing import Any, List, Optional
 
 from sqlalchemy.orm import Session
 
+from lumen_core.call_log_writer import insert_call_log_row
 from lumen_core.embedding_call_context import (
     EmbeddingCallContext,
     get_embedding_context,
@@ -117,47 +118,55 @@ class EmbeddingCallLoggingService:
         observability should not break embedding throughput.
         """
         try:
-            row = EmbeddingCallLog(
+            def _make_row(call_id: str, parent_call_id: Optional[str]) -> EmbeddingCallLog:
+                return EmbeddingCallLog(
+                    call_id=call_id,
+                    parent_call_id=parent_call_id,
+                    trace_id=ctx.trace_id,
+                    call_type=ctx.call_type,
+                    call_index=ctx.call_index,
+                    tenant_id=ctx.tenant_id,
+                    user_id=ctx.user_id,
+                    username=ctx.username,
+                    client_app=ctx.client_app,
+                    conversation_id=ctx.conversation_id,
+                    agent_id=ctx.agent_id,
+                    team_id=ctx.team_id,
+                    workflow_id=ctx.workflow_id,
+                    workflow_run_id=ctx.workflow_run_id,
+                    workflow_node_id=ctx.workflow_node_id,
+                    knowledge_base_id=ctx.knowledge_base_id,
+                    model_type=model_type,
+                    model_name=model_name,
+                    model_config_id=model_config_id,
+                    text_preview=text_preview,
+                    text_chars=text_chars,
+                    is_batch=is_batch,
+                    batch_size=batch_size,
+                    embedding_dim=embedding_dim,
+                    embedding_bytes=embedding_bytes,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    duration_ms=duration_ms,
+                    status=status,
+                    error_type=error_type,
+                    error_message=error_message,
+                    retry_count=retry_count,
+                    request_ip=ctx.request_ip,
+                    user_agent=ctx.user_agent,
+                    extra=ctx.extra,
+                )
+
+            # call_id 上有 UNIQUE 索引,而同一个 request-level context 会被
+            # 复用给多次 embedding 调用(多知识库检索)。第一次写入保留
+            # ctx.call_id,后续写入自动换新 uuid4 —— 详见
+            # lumen_core/call_log_writer.py。
+            return insert_call_log_row(
+                db,
+                _make_row,
                 call_id=ctx.call_id,
                 parent_call_id=ctx.parent_call_id,
-                trace_id=ctx.trace_id,
-                call_type=ctx.call_type,
-                call_index=ctx.call_index,
-                tenant_id=ctx.tenant_id,
-                user_id=ctx.user_id,
-                username=ctx.username,
-                client_app=ctx.client_app,
-                conversation_id=ctx.conversation_id,
-                agent_id=ctx.agent_id,
-                team_id=ctx.team_id,
-                workflow_id=ctx.workflow_id,
-                workflow_run_id=ctx.workflow_run_id,
-                workflow_node_id=ctx.workflow_node_id,
-                knowledge_base_id=ctx.knowledge_base_id,
-                model_type=model_type,
-                model_name=model_name,
-                model_config_id=model_config_id,
-                text_preview=text_preview,
-                text_chars=text_chars,
-                is_batch=is_batch,
-                batch_size=batch_size,
-                embedding_dim=embedding_dim,
-                embedding_bytes=embedding_bytes,
-                started_at=started_at,
-                finished_at=finished_at,
-                duration_ms=duration_ms,
-                status=status,
-                error_type=error_type,
-                error_message=error_message,
-                retry_count=retry_count,
-                request_ip=ctx.request_ip,
-                user_agent=ctx.user_agent,
-                extra=ctx.extra,
             )
-            db.add(row)
-            db.commit()
-            db.refresh(row)
-            return row
         except Exception:  # noqa: BLE001
             try:
                 db.rollback()

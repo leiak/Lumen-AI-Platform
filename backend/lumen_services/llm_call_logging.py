@@ -29,6 +29,7 @@ from langchain_core.messages import (
 )
 from sqlalchemy.orm import Session
 
+from lumen_core.call_log_writer import insert_call_log_row
 from lumen_core.llm_call_context import LLMCallContext
 from lumen_models.llm_call_log import LLMCallLog
 
@@ -298,59 +299,67 @@ class LLMCallLoggingService:
             input_tokens_estimate = max(1, input_chars // 4) if input_chars > 0 else 0
             output_tokens_estimate = max(1, output_chars // 4) if output_chars > 0 else 0
 
-            row = LLMCallLog(
+            def _make_row(call_id: str, parent_call_id: Optional[str]) -> LLMCallLog:
+                return LLMCallLog(
+                    call_id=call_id,
+                    parent_call_id=parent_call_id,
+                    trace_id=ctx.trace_id,
+                    call_type=ctx.call_type,
+                    call_index=ctx.call_index,
+                    tenant_id=ctx.tenant_id,
+                    user_id=ctx.user_id,
+                    username=ctx.username,
+                    client_app=ctx.client_app,
+                    conversation_id=ctx.conversation_id,
+                    message_id=ctx.message_id,
+                    agent_id=ctx.agent_id,
+                    team_id=ctx.team_id,
+                    team_member_id=ctx.team_member_id,
+                    workflow_id=ctx.workflow_id,
+                    workflow_run_id=ctx.workflow_run_id,
+                    workflow_node_id=ctx.workflow_node_id,
+                    image_id=ctx.image_id,
+                    model_type=model_type,
+                    model_name=model_name,
+                    model_config_id=model_config_id,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    system_messages=system_messages,
+                    user_message=user_message,
+                    messages=messages,
+                    tools=tools,
+                    extra_params=extra_params,
+                    input_chars=input_chars,
+                    input_tokens_estimate=input_tokens_estimate,
+                    response_content=response_content,
+                    finish_reason=finish_reason,
+                    tool_calls=tool_calls,
+                    output_chars=output_chars,
+                    output_tokens_estimate=output_tokens_estimate,
+                    token_usage=token_usage,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    duration_ms=duration_ms,
+                    first_token_latency_ms=first_token_latency_ms,
+                    status=status,
+                    error_type=error_type,
+                    error_message=error_message,
+                    retry_count=retry_count,
+                    request_ip=ctx.request_ip,
+                    user_agent=ctx.user_agent,
+                    extra=ctx.extra,
+                )
+
+            # call_id 上有 UNIQUE 索引,而同一个 request-level context 会被
+            # 复用给多次 LLM 调用(tool loop 多轮 / agent 多步)。第一次写入
+            # 保留 ctx.call_id,后续写入自动换新 uuid4 —— 见
+            # lumen_core/call_log_writer.py 的说明。
+            return insert_call_log_row(
+                db,
+                _make_row,
                 call_id=ctx.call_id,
                 parent_call_id=ctx.parent_call_id,
-                trace_id=ctx.trace_id,
-                call_type=ctx.call_type,
-                call_index=ctx.call_index,
-                tenant_id=ctx.tenant_id,
-                user_id=ctx.user_id,
-                username=ctx.username,
-                client_app=ctx.client_app,
-                conversation_id=ctx.conversation_id,
-                message_id=ctx.message_id,
-                agent_id=ctx.agent_id,
-                team_id=ctx.team_id,
-                team_member_id=ctx.team_member_id,
-                workflow_id=ctx.workflow_id,
-                workflow_run_id=ctx.workflow_run_id,
-                workflow_node_id=ctx.workflow_node_id,
-                image_id=ctx.image_id,
-                model_type=model_type,
-                model_name=model_name,
-                model_config_id=model_config_id,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                system_messages=system_messages,
-                user_message=user_message,
-                messages=messages,
-                tools=tools,
-                extra_params=extra_params,
-                input_chars=input_chars,
-                input_tokens_estimate=input_tokens_estimate,
-                response_content=response_content,
-                finish_reason=finish_reason,
-                tool_calls=tool_calls,
-                output_chars=output_chars,
-                output_tokens_estimate=output_tokens_estimate,
-                token_usage=token_usage,
-                started_at=started_at,
-                finished_at=finished_at,
-                duration_ms=duration_ms,
-                first_token_latency_ms=first_token_latency_ms,
-                status=status,
-                error_type=error_type,
-                error_message=error_message,
-                retry_count=retry_count,
-                request_ip=ctx.request_ip,
-                user_agent=ctx.user_agent,
-                extra=ctx.extra,
             )
-            db.add(row)
-            db.commit()
-            db.refresh(row)
-            return row
         except Exception:  # noqa: BLE001
             try:
                 db.rollback()
