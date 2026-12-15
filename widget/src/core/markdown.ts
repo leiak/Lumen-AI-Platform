@@ -47,3 +47,8 @@ const md = new MarkdownIt({
 export function renderMarkdown(src: string): string {
   return md.render(src);
 }
+
+/** HTML 转义 —— 用户消息走 innerHTML 注入,必须先转义。 */
+export function escapeHtml(src: string): string {
+  return md.utils.escapeHtml(src ?? "");
+}

@@ -178,6 +178,23 @@ describe("<lumen-chat>", () => {
     expect(seen[0].index).toBe(0);
   });
 
+  // 用户消息走 innerHTML —— 不转义的话 `<img onerror=...>` 会在宿主页执行。
+  it("用户消息里的 HTML 被转义,不执行", async () => {
+    const el = (await fixture<HTMLElement>(
+      html`<lumen-chat server="http://x" app-key="lc_pub_test"></lumen-chat>`
+    )) as any;
+    await elementUpdated(el);
+    await new Promise((r) => setTimeout(r, 50));
+    await elementUpdated(el);
+
+    el.messages = [{ role: "user", content: "<img src=x onerror=alert(1)>" }];
+    await elementUpdated(el);
+
+    const body = el.shadowRoot?.querySelector(".lc-msg-body");
+    expect(body?.querySelector("img")).toBeNull();
+    expect(body?.innerHTML).toContain("&lt;img");
+  });
+
   it("hides the KB badge when the active target is a team", async () => {
     globalThis.fetch = vi.fn(async (url: any) => {
       if (String(url).includes("/api/v1/external/auth/token")) {

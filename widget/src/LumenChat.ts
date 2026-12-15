@@ -4,7 +4,7 @@ import baseCss from "./styles/base.css";
 import tokensCss from "./styles/tokens.css";
 import { AuthStore, TokenExpiredError } from "./core/auth";
 import { fetchToken, streamChat, uploadFile, listConversations } from "./core/api";
-import { renderMarkdown } from "./core/markdown";
+import { renderMarkdown, escapeHtml } from "./core/markdown";
 import { mergeDoneMetadata } from "./core/sse-merge";
 import {
   citationLabel,
@@ -317,8 +317,10 @@ export class LumenChat extends LitElement {
     // 精确对上清单条目,渲染成可点的角标;对不上清单的(模型幻觉)保持
     // 普通文本,不做成死链。
     const citations = isUser ? [] : extractCitations(m);
+    // 用户消息走 innerHTML —— 必须先转义,否则 `<img onerror=...>` 之类
+    // 会在宿主页里执行(助手消息走 markdown-it,自带 html:false)。
     const body = isUser
-      ? m.content
+      ? escapeHtml(m.content)
       : renderMarkdown(injectCitationLinks(m.content, citations));
     return html`
       <div style="display:flex; justify-content:${isUser ? "flex-end" : "flex-start"}">
