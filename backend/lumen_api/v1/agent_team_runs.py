@@ -40,6 +40,7 @@ from lumen_schemas.agent_team_run import (
 from lumen_schemas.common import PaginatedResponse, SingleResponse
 from lumen_services.agents.runner import (
     CheckpointUnavailableError,
+    RunBusyError,
     RunNotFoundError,
     TeamRunError,
     TeamRunner,
@@ -174,8 +175,34 @@ async def stream_run(
 
     中断(HiTL)时流会**正常关闭**(不是异常)—— 前端拿到 ``interrupt``
     事件后渲染审批控件,提交决策后重新订阅本端点续跑。
+
+    **预检在建 StreamingResponse 之前**:SSE 一旦返回 200,后面的错误
+    只能塞进流里当 ``error`` 帧,HTTP 状态码改不了了 —— 前端分不清
+    「run 不存在」「PG 挂了」「这个 run 正在被别的订阅者执行」和
+    「服务端 bug」。所以能提前判定的都在这里判掉:
+
+    - run 不存在 / 不属于这个团队 → **404**
+    - PG(checkpointer)不可用 → **503**(fail closed,不假装能跑)
+    - run 正被别的订阅者执行 → **409**
     """
     runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+
+    try:
+        # 404:run 不存在 / 跨团队(IDOR 一律 404,不泄露存在性)
+        runner.get_run(run_id, team_id=team_id)
+        # 503:PG 真的连不上(真 SELECT 1 往返,不是纯算术)
+        await runner.ensure_checkpointer_healthy()
+    except TeamRunError as exc:
+        raise _http_error(exc)
+
+    # 409:同一个 run 正在被执行 —— 第二个订阅者别进去干等。
+    if runner.is_run_busy(run_id):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"run {run_id} 正在执行中 —— 请稍后重试或订阅已有连接"
+            ),
+        )
 
     async def generate():
         try:
@@ -191,6 +218,11 @@ async def stream_run(
                 f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
             )
         except CheckpointUnavailableError as exc:
+            yield (
+                "event: error\n"
+                f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+            )
+        except RunBusyError as exc:
             yield (
                 "event: error\n"
                 f"data: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"

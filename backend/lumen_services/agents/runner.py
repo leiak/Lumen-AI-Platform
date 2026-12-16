@@ -58,6 +58,13 @@ from lumen_schemas.agent_team_run import CheckpointSummary
 from lumen_services.agents.state_graph import build_team_graph, node_summary
 from lumen_services.agents.team import resolve_team_conversation
 
+try:  # psycopg 是 langgraph-checkpoint-postgres 的硬依赖,但别硬崩
+    import psycopg
+
+    _PG_ERRORS: Tuple[type[BaseException], ...] = (psycopg.Error,)
+except ImportError:  # pragma: no cover - 没装 psycopg 时退化成"不翻译"
+    _PG_ERRORS = ()
+
 logger = logging.getLogger(__name__)
 
 
@@ -260,6 +267,22 @@ class CheckpointUnavailableError(TeamRunError):
     """checkpointer 不可用(PG 没起 / 未启用)→ 503。"""
 
     status_code = 503
+
+
+def _is_pg_error(exc: BaseException) -> bool:
+    """异常是不是"PG / checkpointer 不可用"这一类。
+
+    ``psycopg_pool.PoolTimeout`` 也算 —— psycopg 3.3 里它继承自
+    ``psycopg.OperationalError``,所以一个 ``psycopg.Error`` 基类就够。
+    """
+    return bool(_PG_ERRORS) and isinstance(exc, _PG_ERRORS)
+
+
+def _pg_unavailable(exc: BaseException) -> CheckpointUnavailableError:
+    """PG 异常 → 503 语义的异常(fail closed,不假装能跑)。"""
+    return CheckpointUnavailableError(
+        f"checkpoint 服务(PG)不可用: {type(exc).__name__}: {exc}"
+    )
 
 
 class TeamRunner:
@@ -504,7 +527,14 @@ class TeamRunner:
         saver = self._checkpointer()
         config = self._checkpoint_config(self._run_spec(run))
         out: List[CheckpointSummary] = []
-        for item in saver.list(config):
+        try:
+            items = list(saver.list(config))
+        except Exception as exc:  # noqa: BLE001
+            # PG 挂了 → 503(不是 500)
+            if _is_pg_error(exc):
+                raise _pg_unavailable(exc) from exc
+            raise
+        for item in items:
             metadata = item.metadata or {}
             checkpoint = item.checkpoint or {}
             parent = (item.parent_config or {}).get("configurable", {})
@@ -540,7 +570,13 @@ class TeamRunner:
         saver = self._checkpointer()
         config = self._checkpoint_config(self._run_spec(run))
         config["configurable"]["checkpoint_id"] = checkpoint_id
-        item = saver.get_tuple(config)
+        try:
+            item = saver.get_tuple(config)
+        except Exception as exc:  # noqa: BLE001
+            # PG 挂了 → 503(不是 500)
+            if _is_pg_error(exc):
+                raise _pg_unavailable(exc) from exc
+            raise
         if item is None:
             raise RunNotFoundError("Checkpoint not found")
         return {
@@ -704,9 +740,15 @@ class TeamRunner:
         # 判定"全新启动 / 从 checkpoint 续跑 / 已跑完回放"。
         # ``get_state`` 只读 checkpointer(PG),不碰 MySQL —— 所以这里
         # 用不带 db 的 config,免得请求级 session 被带到别的线程。
-        state = await asyncio.to_thread(
-            graph.get_state, self._checkpoint_config(spec)
-        )
+        try:
+            state = await asyncio.to_thread(
+                graph.get_state, self._checkpoint_config(spec)
+            )
+        except Exception as exc:  # noqa: BLE001
+            # PG 挂了 → 503(不是 500)
+            if _is_pg_error(exc):
+                raise _pg_unavailable(exc) from exc
+            raise
         if state.next:
             graph_input: Any = None  # 从 checkpoint 续跑
         elif state.values:
@@ -761,6 +803,10 @@ class TeamRunner:
                 _emit("final", self._finalize_run(db, run_id, final_state))
             except BaseException as exc:  # noqa: BLE001
                 logger.exception("AgentRun %s execution failed", run_id)
+                # PG 掉了 → 换成 503 语义的错误,别让前端看到裸的
+                # "OperationalError: connection refused"。
+                if _is_pg_error(exc):
+                    exc = _pg_unavailable(exc)
                 if not finalized:
                     self._mark_failed_by_id(db, run_id, exc)
                 _emit("error", exc)
@@ -891,6 +937,45 @@ class TeamRunner:
             raise CheckpointUnavailableError(
                 f"checkpoint 服务不可用: {type(exc).__name__}: {exc}"
             ) from exc
+
+    async def ensure_checkpointer_healthy(self) -> None:
+        """PG 不可用时抛 503 语义的异常(fail closed)。
+
+        **为什么必须有这一步**:``CheckpointerService.get()`` 建连接池时
+        用的是 ``open=None``(后台建连接,不报错),``PostgresSaver.__init__``
+        也不连库 —— 所以 PG 真挂了,``get()`` 照样返回一个"看起来正常"的
+        saver,直到**第一次真查询**才炸 ``psycopg.OperationalError``。
+        那个异常不是 ``TeamRunError`` → 冒到 FastAPI 就是 **500**,
+        而不是 503(前端分不清"依赖挂了,稍后重试"和"服务端 bug")。
+
+        ``CheckpointerService.health()`` 是真的 ``SELECT 1`` 往返
+        (TCP + auth + 服务在跑,三样都过才算健康),所以它能反映
+        PG 是不是真的在跑。
+
+        **为什么在 API 层、建 StreamingResponse 之前调**:SSE 一旦返回
+        200,后面的错误只能塞进流里,HTTP 状态码改不了了 —— 前端只会
+        看到"流里有个 error 帧",分不清"PG 挂了"和"这个 run 跑失败了"。
+        """
+        if not settings.LANGGRAPH_CHECKPOINT_ENABLED:
+            raise CheckpointUnavailableError(
+                "checkpoint 服务未启用(LANGGRAPH_CHECKPOINT_ENABLED=false)"
+            )
+        healthy = await asyncio.to_thread(CheckpointerService.health)
+        if not healthy:
+            raise CheckpointUnavailableError(
+                "checkpoint 服务(PG)不可用 —— 请稍后重试"
+            )
+
+    def is_run_busy(self, run_id: int) -> bool:
+        """这个 run 当前**正在被执行**(某个订阅者持有执行锁)。
+
+        非阻塞探测 —— 用来在 API 层提前判 409。真正的判定仍在
+        ``stream()`` 里(拿不到锁会等 ``AGENT_TEAM_RUN_LOCK_TIMEOUT``,
+        超时抛 ``RunBusyError``);这里是"早点告诉前端"的优化。
+        """
+        with _RUN_LOCKS_GUARD:
+            entry = _RUN_LOCKS.get(run_id)
+        return bool(entry is not None and entry[0].locked())
 
     @staticmethod
     def _lock_timeout() -> float:

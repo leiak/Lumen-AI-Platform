@@ -526,6 +526,104 @@ def test_第二个订阅者等锁超时抛RunBusyError(
 
 
 # ---------------------------------------------------------------------------
+# 高-2 / 中-7:SSE 端点的预检(状态码要在建流之前定下来)
+# ---------------------------------------------------------------------------
+
+def test_stream_run不存在返404而不是200加error帧(
+    client, auth_header, team_setup
+):
+    """中-7:SSE 端点必须**先**判 run 存不存在。
+
+    之前 run 不存在时,端点照样返回 200 + 一个 ``error`` 事件帧 ——
+    前端拿到 200 就当"流建立成功",只能去解析流里的 error 帧才知道
+    出事了。HTTP 状态码这时已经改不了了。
+    """
+    resp = client.get(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs/999999999/stream",
+        headers=auth_header,
+    )
+    assert resp.status_code == 404, resp.text
+
+
+def test_stream_跨团队run返404(client, auth_header, team_setup):
+    """中-7:跨团队的 run → 404(IDOR 一律 404,不泄露存在性)。"""
+    run_id = _make_run(
+        client, auth_header, team_setup["team"].id, enable_hil=False
+    )
+    resp = client.get(
+        f"/api/v1/agent-teams/{team_setup['team'].id + 99999}"
+        f"/runs/{run_id}/stream",
+        headers=auth_header,
+    )
+    assert resp.status_code == 404, resp.text
+
+
+def test_stream_PG不可用返503(client, auth_header, team_setup):
+    """高-2:PG(checkpointer)连不上 → 503,不是 500。
+
+    之前 ``CheckpointerService.get()`` 建连接池用的是 ``open=None``
+    (后台建连接,不报错),``PostgresSaver.__init__`` 也不连库 —— PG 真
+    挂了照样返回一个"看起来正常"的 saver,直到第一次真查询才炸
+    ``psycopg.OperationalError``。那个异常不是 ``TeamRunError``
+    → 冒到 FastAPI 就是 500。
+
+    现在端点在建流之前做一次真的 ``SELECT 1`` 往返,不通就 503。
+    """
+    from lumen_core.checkpointer import CheckpointerService
+
+    run_id = _make_run(
+        client, auth_header, team_setup["team"].id, enable_hil=False
+    )
+    with patch.object(CheckpointerService, "health", return_value=False):
+        resp = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}"
+            f"/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    assert resp.status_code == 503, resp.text
+    assert resp.status_code != 500, resp.text
+
+
+def test_stream_checkpointer未启用返503(
+    client, auth_header, team_setup, monkeypatch
+):
+    """高-2:``LANGGRAPH_CHECKPOINT_ENABLED=false`` → 503(fail closed)。"""
+    from lumen_core.config import settings
+
+    monkeypatch.setattr(settings, "LANGGRAPH_CHECKPOINT_ENABLED", False)
+    run_id = _make_run(
+        client, auth_header, team_setup["team"].id, enable_hil=False
+    )
+    resp = client.get(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+        headers=auth_header,
+    )
+    assert resp.status_code == 503, resp.text
+
+
+def test_stream_run正在执行返409(client, auth_header, team_setup):
+    """中-7:同一个 run 正被别的订阅者执行 → 409(别进去干等)。"""
+    from lumen_services.agents.runner import _acquire_run_lock_handle
+
+    run_id = _make_run(
+        client, auth_header, team_setup["team"].id, enable_hil=False
+    )
+    # 假装另一个订阅者正拿着执行锁
+    handle = _acquire_run_lock_handle(run_id)
+    assert handle.try_acquire() is True
+    try:
+        resp = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}"
+            f"/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        handle.release()
+
+    assert resp.status_code == 409, resp.text
+
+
+# ---------------------------------------------------------------------------
 # 高-4:并发 resume
 # ---------------------------------------------------------------------------
 
