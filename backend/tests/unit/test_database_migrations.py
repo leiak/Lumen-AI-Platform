@@ -818,6 +818,57 @@ def test_ensure_agent_team_runs_archived_at_is_idempotent():
     )
 
 
+def test_ensure_agent_team_runs_list_index_is_idempotent():
+    """P2-5 复核(中-3): run 列表页的查询索引迁移必须幂等且列序正确。
+
+    run 列表页的主查询形状是::
+
+        WHERE team_id = ? AND tenant_id = ? AND archived_at IS NULL
+        ORDER BY created_at DESC
+
+    三个等值列在前、排序列在后,索引才能同时吃掉 WHERE 和 ORDER BY。
+    旧索引 ``idx_run_team_status(team_id, status, created_at)`` 的 status
+    夹在中间且默认查询不带 status → 用不上排序,退化成 filesort。
+
+    跑三遍不抛(MySQL 1061 Duplicate key name),并且索引真的建出来了:
+    """
+    from lumen_core.database import (
+        ensure_agent_team_runs_list_index,
+        engine,
+    )
+    from sqlalchemy import text as sa_text
+
+    ensure_agent_team_runs_list_index()
+    # 第二、三遍必须成功 —— 每次 uvicorn boot 都会重跑这个迁移。
+    ensure_agent_team_runs_list_index()
+    ensure_agent_team_runs_list_index()
+
+    def _index_columns(table: str, index: str) -> list:
+        with engine.connect() as conn:
+            return [
+                r[0]
+                for r in conn.execute(
+                    sa_text(
+                        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.STATISTICS "
+                        "WHERE TABLE_SCHEMA = DATABASE() "
+                        "AND TABLE_NAME = :t AND INDEX_NAME = :i "
+                        "ORDER BY SEQ_IN_INDEX"
+                    ),
+                    {"t": table, "i": index},
+                ).fetchall()
+            ]
+
+    idx_cols = _index_columns(
+        "agent_team_runs", "idx_run_team_tenant_arch_created"
+    )
+    assert idx_cols == [
+        "team_id",
+        "tenant_id",
+        "archived_at",
+        "created_at",
+    ], f"索引 idx_run_team_tenant_arch_created 列序不对: {idx_cols}"
+
+
 def test_ensure_model_configs_verifier_flag_is_idempotent():
     """P1-3: ``model_configs.is_verifier`` 迁移必须幂等。
 

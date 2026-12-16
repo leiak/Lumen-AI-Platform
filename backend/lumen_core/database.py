@@ -3425,3 +3425,54 @@ def ensure_agent_team_runs_archived_at() -> None:
             "ensure_agent_team_runs_archived_at failed; "
             "will retry on next startup"
         )
+
+
+def ensure_agent_team_runs_list_index() -> None:
+    """P2-5 复核(中-3): 给 ``agent_team_runs`` 补 run 列表页的查询索引。
+
+    run 列表页的主查询形状是::
+
+        WHERE team_id = ? AND tenant_id = ? AND archived_at IS NULL
+        ORDER BY created_at DESC
+        LIMIT ? OFFSET ?
+
+    旧有的两个索引都盖不住这个形状:
+
+      - ``idx_run_team_status(team_id, status, created_at)`` —— ``status``
+        夹在中间且默认查询**不带** status 条件 → 只能用到 team_id 前缀,
+        created_at 排不了序 → filesort + 全量排序;
+      - ``idx_atr_archived(archived_at, created_at)`` —— 不含 team/tenant
+        → 多租户下退化成全表扫。
+
+    新索引 ``idx_run_team_tenant_arch_created`` 把三个等值列
+    (team_id / tenant_id / archived_at) 放前面、排序列(created_at)放最后,
+    等值列在前、范围/排序列在后 —— 索引能同时吃掉 WHERE 和 ORDER BY。
+
+    Idempotent:_index_exists 守门,每次 uvicorn boot 重跑是 no-op。
+    回归测试见 ``tests/unit/test_database_migrations.py``。
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    try:
+        with engine.begin() as conn:
+            if not _table_exists("agent_team_runs"):
+                # 表都不存在时不能 CREATE INDEX —— 留给
+                # ensure_agent_team_runs_table 建表(它的 create_all
+                # 会带上 ORM 声明的新索引)。
+                logger.info(
+                    "ensure_agent_team_runs_list_index skipped: table missing"
+                )
+                return
+            if not _index_exists(
+                "agent_team_runs", "idx_run_team_tenant_arch_created"
+            ):
+                conn.execute(text(
+                    "CREATE INDEX idx_run_team_tenant_arch_created "
+                    "ON agent_team_runs "
+                    "(team_id, tenant_id, archived_at, created_at)"
+                ))
+    except Exception:
+        logger.exception(
+            "ensure_agent_team_runs_list_index failed; "
+            "will retry on next startup"
+        )

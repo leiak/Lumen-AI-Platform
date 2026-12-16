@@ -89,6 +89,20 @@ class AgentRun(BaseModel):
         # P2-6 retention 软删扫描:WHERE created_at < ? AND archived_at IS NULL。
         # 列序"等值列在前、范围列在后" —— archived_at 是等值条件。
         Index("idx_atr_archived", "archived_at", "created_at"),
+        # run 列表页的主查询形状:WHERE team_id = ? AND tenant_id = ?
+        # AND archived_at IS NULL ORDER BY created_at DESC。
+        # 三个等值列在前、排序列在后 → 索引可以同时吃掉 WHERE 和 ORDER BY,
+        # 避免 filesort + limit 的全量排序。旧索引
+        # ``idx_run_team_status(team_id, status, created_at)`` 的 status
+        # 夹在中间且不在 WHERE 里,``idx_atr_archived`` 又不含
+        # team/tenant → 多租户下退化成全表扫。
+        Index(
+            "idx_run_team_tenant_arch_created",
+            "team_id",
+            "tenant_id",
+            "archived_at",
+            "created_at",
+        ),
     )
 
     def __repr__(self) -> str:

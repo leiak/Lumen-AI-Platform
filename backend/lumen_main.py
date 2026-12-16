@@ -486,6 +486,7 @@ def _run_ensure_migrations() -> None:
         ensure_knowledge_bases_multimodal_columns,
         ensure_agent_team_runs_table,
         ensure_agent_team_runs_archived_at,
+        ensure_agent_team_runs_list_index,
         ensure_conversations_last_run_id,
         ensure_messages_run_id,
         ensure_conversations_deleted_at,
@@ -597,6 +598,8 @@ def _run_ensure_migrations() -> None:
     # 否则 retention 的 "WHERE created_at < ? AND archived_at IS NULL"
     # 会直接报 Unknown column。
     ensure_agent_team_runs_archived_at()
+    # run 列表页的查询形状专用索引(team/tenant/archived 等值 + created_at 排序)
+    ensure_agent_team_runs_list_index()
     ensure_conversations_deleted_at()
     ensure_conversations_team_id()
     ensure_conversations_user_id_nullable()
