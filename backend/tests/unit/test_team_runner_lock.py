@@ -12,12 +12,16 @@
   - ``_acquire_run_lock(run_id)`` 只登记引用并返回锁,**不阻塞**
   - 调用方自己 ``lock.acquire()`` / ``lock.release()``
   - ``_release_run_lock(run_id, lock)`` 只做引用计数递减 + 表项回收
+  - ``_RunLockHandle`` 是**持有权凭证**:可以在主线程和后台图线程之间
+    移交 —— 移交之后主线程的 ``release()`` 变成 no-op(客户端断线不会
+    提前把锁放掉,让第二个订阅者并发跑第二张图)
 """
 import threading
 import time
 
 from lumen_services.agents.runner import (
     _acquire_run_lock,
+    _acquire_run_lock_handle,
     _release_run_lock,
     _RUN_LOCKS,
 )
@@ -77,3 +81,59 @@ def test_lock_table_entry_released_when_last_user_leaves():
 
     _release_run_lock(99, lock)
     assert 99 not in _RUN_LOCKS
+
+
+def test_handle_移交后台线程后主线程释放是noop():
+    """移交之后主线程 ``release()`` 不能把锁放掉。
+
+    这是断线场景的核心:客户端一断,主线程的 finally 会跑 —— 如果它
+    把锁放掉,第二个订阅者立刻就能并发启动第二张图(同一个 thread_id
+    → checkpoint 互相覆盖 + 重复写 message)。
+    """
+    handle = _acquire_run_lock_handle(555)
+    assert handle.try_acquire() is True
+
+    handle.handoff_to_worker()
+    handle.release()  # 主线程放手 —— 应该什么也不做
+
+    entry = _RUN_LOCKS.get(555)
+    assert entry is not None, "移交之后锁表条目不该消失"
+    assert entry[0].locked(), "锁被提前放掉了"
+
+    # 后台线程跑完自己释放
+    handle.release_by_worker()
+    assert 555 not in _RUN_LOCKS
+
+
+def test_handle_放弃只回收引用不释放别人的锁():
+    """``abandon()``(没拿到锁就放弃)不能 release 别人的锁。"""
+    holder = _acquire_run_lock_handle(556)
+    assert holder.try_acquire() is True
+
+    waiter = _acquire_run_lock_handle(556)
+    # 没拿到锁 → 放弃
+    assert waiter.try_acquire() is False
+    waiter.abandon()
+
+    # 持有者的锁不能被影响
+    assert _RUN_LOCKS[556][0].locked()
+    assert _RUN_LOCKS[556][1] == 1  # 只剩持有者一个引用
+
+    holder.release()
+    assert 556 not in _RUN_LOCKS
+
+
+def test_handle_try_acquire拿不到锁返回false():
+    """锁被别人占着时 ``try_acquire()`` 立刻返回 False(不阻塞)。"""
+    first = _acquire_run_lock_handle(557)
+    assert first.try_acquire() is True
+
+    second = _acquire_run_lock_handle(557)
+    started = time.monotonic()
+    assert second.try_acquire() is False
+    # 非阻塞 —— 不能等
+    assert time.monotonic() - started < 0.5
+
+    second.abandon()
+    first.release()
+    assert 557 not in _RUN_LOCKS

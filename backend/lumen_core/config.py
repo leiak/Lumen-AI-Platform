@@ -255,6 +255,11 @@ class Settings(BaseSettings):
     # uvicorn / celery 才生效(lifespan close + new init)。
     CHECKPOINTER_POOL_MIN_SIZE: int = 2
     CHECKPOINTER_POOL_MAX_SIZE: int = 20
+    # AGENT_TEAM_RUN_LOCK_TIMEOUT:同一个 run 的第二个 ``/stream`` 订阅者
+    # 等执行锁的最长秒数。超时 → 409(该 run 正在执行中)。0 = 不等(试一次
+    # 拿不到就 409)。之前是无限等,一个卡死的 run 能把后续所有订阅请求
+    # 一起挂住。
+    AGENT_TEAM_RUN_LOCK_TIMEOUT: int = 60
 
     # --- P0-4 agent 停止条件(2026-12-12) ---
     # AGENT_MAX_TOOL_ROUNDS: 一个 agent 回合最多执行几轮工具调用。

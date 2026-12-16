@@ -43,6 +43,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 import uuid
 from datetime import datetime
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
@@ -51,6 +52,7 @@ from sqlalchemy.orm import Session
 
 from lumen_core.checkpointer import CheckpointerService
 from lumen_core.config import settings
+from lumen_core.database import SessionLocal
 from lumen_models.agent_team_run import AgentRun, AgentRunStatus
 from lumen_schemas.agent_team_run import CheckpointSummary
 from lumen_services.agents.state_graph import build_team_graph, node_summary
@@ -89,6 +91,9 @@ _GRAPH_NODE_NAMES = frozenset(
 _RUN_LOCKS: Dict[int, Tuple[threading.Lock, int]] = {}
 _RUN_LOCKS_GUARD = threading.Lock()
 
+# 等锁时的轮询间隔(秒)。够小 → 抢锁延迟低;够大 → 不忙等烧 CPU。
+_RUN_LOCK_POLL_INTERVAL = 0.05
+
 
 def _acquire_run_lock(run_id: int) -> threading.Lock:
     """取(必要时建)某个 run 的执行锁,并登记一次引用。
@@ -124,6 +129,105 @@ def _release_run_lock(run_id: int, lock: threading.Lock) -> None:
             _RUN_LOCKS[run_id] = (lock, count)
 
 
+class _RunLockHandle:
+    """一次 run 执行锁的**持有权凭证**(P2-5 并发修复)。
+
+    持有权可以在「主线程(事件循环)」和「后台图线程」之间**移交**:
+
+    - 主线程在客户端断线时**不能**直接释放锁 —— 后台线程还在跑图,
+      锁一放,第二个订阅者就能并发启动第二张图(同一个 ``thread_id``
+      → checkpoint 互相覆盖 + 重复写 message)。
+    - 所以后台线程启动前把持有权 ``handoff_to_worker()`` 交出去,
+      主线程之后调 ``release()`` 变成 no-op,由后台线程跑完自己释放。
+
+    引用计数(``_acquire_run_lock`` / ``_release_run_lock``)也跟着持有权
+    走:谁最后释放谁递减一次,锁表不会泄漏。
+    """
+
+    def __init__(self, run_id: int, lock: threading.Lock) -> None:
+        self.run_id = run_id
+        self._lock = lock
+        # main → 主线程持有;worker → 已移交给后台线程;released → 已释放
+        self._state = "main"
+        self._guard = threading.Lock()
+
+    def try_acquire(self) -> bool:
+        """非阻塞地试拿锁 —— 拿不到返回 False(**不阻塞事件循环**)。"""
+        if not self._lock.acquire(blocking=False):
+            return False
+        with self._guard:
+            if self._state == "main":
+                return True
+        # 状态已经不是 main(理论上走不到)—— 把锁退回去。
+        self._lock.release()
+        return False
+
+    def handoff_to_worker(self) -> None:
+        """把持有权交给后台线程(必须在 ``Thread.start()`` **之前**调)。"""
+        with self._guard:
+            if self._state == "main":
+                self._state = "worker"
+
+    def release(self) -> None:
+        """主线程释放。已移交给后台线程时是 no-op。"""
+        with self._guard:
+            if self._state != "main":
+                return
+            self._state = "released"
+        self._lock.release()
+        _release_run_lock(self.run_id, self._lock)
+
+    def release_by_worker(self) -> None:
+        """后台线程释放(线程没起来时由主线程代劳)。"""
+        with self._guard:
+            if self._state == "released":
+                return
+            self._state = "released"
+        self._lock.release()
+        _release_run_lock(self.run_id, self._lock)
+
+    def abandon(self) -> None:
+        """没拿到锁就放弃(超时 / 取消)—— 只回收引用,**不释放锁**。
+
+        锁不是我们拿到的,不能 release —— 否则会把**别人**正在跑的
+        执行门打开。
+        """
+        with self._guard:
+            if self._state == "released":
+                return
+            self._state = "released"
+        _release_run_lock(self.run_id, self._lock)
+
+
+def _acquire_run_lock_handle(run_id: int) -> _RunLockHandle:
+    """取(必要时建)run 的执行锁,登记一次引用,返回持有权凭证。"""
+    return _RunLockHandle(run_id, _acquire_run_lock(run_id))
+
+
+async def _acquire_run_lock_handle_async(
+    handle: _RunLockHandle, timeout: float
+) -> bool:
+    """在事件循环里等锁 —— **可取消**,超时返回 False。
+
+    之前是 ``await asyncio.to_thread(lock.acquire)``:``to_thread`` 一旦
+    开始跑就**取消不掉** —— 请求被取消 / 客户端断线时,那个线程仍然
+    阻塞在 ``acquire()`` 上;等锁被放出来它就把锁拿走了,而调用方早就
+    不在了 → **锁被永久占住**,这个 run 再也跑不了(而且没人知道是谁
+    占的)。
+
+    改成**非阻塞试拿 + ``await asyncio.sleep`` 轮询**:
+    - 不占线程,取消随时生效(``asyncio.sleep`` 会被 CancelledError 打断);
+    - 超时后干净地放弃(``abandon()`` 只回收引用,不碰别人的锁)。
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        if handle.try_acquire():
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(_RUN_LOCK_POLL_INTERVAL)
+
+
 class TeamRunError(Exception):
     """TeamRunner 的基类异常(facade 层,不带 HTTP 语义)。"""
 
@@ -138,6 +242,16 @@ class RunNotFoundError(TeamRunError):
 
 class RunStateError(TeamRunError):
     """run 当前状态不允许该操作(如对已完成的 run 调 resume)。"""
+
+    status_code = 409
+
+
+class RunBusyError(TeamRunError):
+    """同一个 run 正在被执行,第二个订阅者等锁超时 → 409。
+
+    不是 503:服务端是好的,只是**这个 run** 已经被别人占着了。
+    前端应该提示「该 run 正在执行中」并稍后重试,而不是当成故障。
+    """
 
     status_code = 409
 
@@ -244,13 +358,25 @@ class TeamRunner:
         )
         return run
 
-    def get_run(self, run_id: int, team_id: Optional[int] = None) -> AgentRun:
-        """按 (id, tenant) 取 run;``team_id`` 给了再校验团队归属。"""
-        run = (
-            self.db.query(AgentRun)
-            .filter(AgentRun.id == run_id, AgentRun.tenant_id == self.tenant_id)
-            .first()
+    def get_run(
+        self,
+        run_id: int,
+        team_id: Optional[int] = None,
+        for_update: bool = False,
+    ) -> AgentRun:
+        """按 (id, tenant) 取 run;``team_id`` 给了再校验团队归属。
+
+        ``for_update=True`` → ``SELECT ... FOR UPDATE``:把行锁住,直到
+        本事务提交/回滚。并发写同一行时(比如两个 POST /resume)第二个
+        事务会**阻塞**在读上,等第一个提交后才拿到最新值 —— 不会读到
+        别人还没提交的中间态,也不会两个都基于同一份旧值写。
+        """
+        query = self.db.query(AgentRun).filter(
+            AgentRun.id == run_id, AgentRun.tenant_id == self.tenant_id
         )
+        if for_update:
+            query = query.with_for_update()
+        run = query.first()
         if run is None:
             raise RunNotFoundError("Run not found")
         if team_id is not None and run.team_id != team_id:
@@ -316,7 +442,14 @@ class TeamRunner:
           - ``reject``           —— 直接取消 run(图不再续跑)
           - ``retry_worker``     —— **未实现**,fail closed(见下)
         """
-        run = self.get_run(run_id, team_id=team_id)
+        # **并发 resume 的处理**:两个 POST /resume 同时进来,都读到
+        # status=awaiting,都会写 decision —— 后写的覆盖先写的,而且两个
+        # 都把 status 改回 RUNNING,后续会有**两个** stream 订阅者各自
+        # 启动第二张图(同一个 thread_id → checkpoint 互相覆盖 +
+        # 重复写 message)。
+        # 用 ``SELECT ... FOR UPDATE`` 把两个事务串起来:第二个等到
+        # 第一个提交后才读,读到的是 RUNNING → 409(fail closed)。
+        run = self.get_run(run_id, team_id=team_id, for_update=True)
         if run.status not in (
             AgentRunStatus.AWAITING_PLAN,
             AgentRunStatus.AWAITING_RESULT,
@@ -346,8 +479,11 @@ class TeamRunner:
         if action == "reject":
             run.status = AgentRunStatus.CANCELLED
             run.error_message = "rejected by user"
+            # 先把 latency 读出来再 commit —— commit 之后属性过期,
+            # 再读会触发一次多余的 lazy refresh SELECT。
+            latency_ms = run.latency_ms or 0
             self.db.commit()
-            self._inc_run_metric("rejected", run)
+            self._inc_run_metric("rejected", latency_ms)
             logger.info("AgentRun %s rejected by user", run.id)
             return run
 
@@ -366,7 +502,7 @@ class TeamRunner:
         """列 run 的 LangGraph checkpoint(新 → 旧)。"""
         run = self.get_run(run_id)
         saver = self._checkpointer()
-        config = self._checkpoint_config(run)
+        config = self._checkpoint_config(self._run_spec(run))
         out: List[CheckpointSummary] = []
         for item in saver.list(config):
             metadata = item.metadata or {}
@@ -402,7 +538,7 @@ class TeamRunner:
         """取单个 checkpoint 的完整内容(含 state 快照)。"""
         run = self.get_run(run_id)
         saver = self._checkpointer()
-        config = self._checkpoint_config(run)
+        config = self._checkpoint_config(self._run_spec(run))
         config["configurable"]["checkpoint_id"] = checkpoint_id
         item = saver.get_tuple(config)
         if item is None:
@@ -426,28 +562,42 @@ class TeamRunner:
 
         同一个 run 同时只允许一个执行流:第二个订阅(前端断线重连 / 用户
         手滑点两下)会等第一个跑完,然后回放终态,不会重复执行图、不会
-        写两条一模一样的消息。
+        写两条一模一样的消息。等锁超时会抛 ``RunBusyError``(409)。
 
         ``team_id`` 给了就校验 run 的团队归属 —— SSE 端点跟
         ``GET /runs/{rid}`` / ``POST /runs/{rid}/resume`` 必须给出**一致**
         的授权结论(否则同一个资源在两个端点上一个 404 一个出流)。
         """
-        lock = _acquire_run_lock(run_id)
+        handle = _acquire_run_lock_handle(run_id)
         try:
-            await asyncio.to_thread(lock.acquire)
+            acquired = await _acquire_run_lock_handle_async(
+                handle, self._lock_timeout()
+            )
         except BaseException:
-            # 没拿到锁(事件循环被取消等)—— 只回收引用,不 release
-            _release_run_lock(run_id, lock)
+            # 事件循环被取消(客户端断线)—— 只回收引用,不碰锁。
+            handle.abandon()
             raise
+        if not acquired:
+            handle.abandon()
+            raise RunBusyError(
+                f"run {run_id} 正在执行中,等待执行锁超过 "
+                f"{self._lock_timeout()} 秒仍未拿到 —— 请稍后重试"
+            )
         try:
-            async for event in self._stream_inner(run_id, team_id=team_id):
+            async for event in self._stream_inner(
+                run_id, team_id=team_id, handle=handle
+            ):
                 yield event
         finally:
-            lock.release()
-            _release_run_lock(run_id, lock)
+            # 持有权移交给后台线程之后这里就是 no-op —— 客户端断线不会
+            # 提前放锁(放了第二个订阅者就能并发跑第二张图)。
+            handle.release()
 
     async def _stream_inner(
-        self, run_id: int, team_id: Optional[int] = None
+        self,
+        run_id: int,
+        team_id: Optional[int] = None,
+        handle: Optional[_RunLockHandle] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
         """执行(或续跑)run,产出 SSE 事件字典。
 
@@ -475,9 +625,15 @@ class TeamRunner:
         ``graph.stream(...)``,并把整个图放进**单独一个线程**跑,事件用
         ``asyncio.Queue`` 搬回事件循环 —— SSE 仍然是流式的(节点一完成
         就发一条),不会等整张图跑完才吐数据。
+
+        **后台线程自己开 DB session + 自己落终态**(见 ``_drive_graph``):
+        请求级 session 不是线程安全的,ORM 对象也不能跨线程读。
         """
         run = self.get_run(run_id, team_id=team_id)
         trace_id = str(uuid.uuid4())
+        # 后台线程只认这个纯值快照,不碰 ORM 对象(跨线程读 ORM 属性
+        # 会触发 lazy refresh SELECT → InterfaceError)。
+        spec = self._run_spec(run)
 
         if run.status in (
             AgentRunStatus.COMPLETED,
@@ -487,13 +643,7 @@ class TeamRunner:
             # 终态 run:直接回放,不再执行(图再跑一遍会重复写 message)。
             yield {
                 "event": "run_done",
-                "data": {
-                    "run_id": run.id,
-                    "status": run.status,
-                    "final_answer": run.final_answer,
-                    "conversation_id": run.conversation_id,
-                    "latency_ms": run.latency_ms,
-                },
+                "data": self._snapshot(run),
             }
             return
 
@@ -548,32 +698,100 @@ class TeamRunner:
 
         graph = build_team_graph(
             checkpointer=saver,
-            enable_hil=self._hil_enabled(run),
+            enable_hil=self._hil_enabled(spec),
         )
-        config = self._graph_config(run, trace_id)
 
         # 判定"全新启动 / 从 checkpoint 续跑 / 已跑完回放"。
-        state = await asyncio.to_thread(graph.get_state, config)
+        # ``get_state`` 只读 checkpointer(PG),不碰 MySQL —— 所以这里
+        # 用不带 db 的 config,免得请求级 session 被带到别的线程。
+        state = await asyncio.to_thread(
+            graph.get_state, self._checkpoint_config(spec)
+        )
         if state.next:
             graph_input: Any = None  # 从 checkpoint 续跑
         elif state.values:
             # 图已经跑完但 run 记录没更新(比如进程在 persist 之后崩了)
             # —— 用 checkpoint 里的 state 补齐 run 记录,别重跑。
-            self._mark_completed(run, state.values, state.config)
-            yield {
-                "event": "run_done",
-                "data": {
-                    "run_id": run.id,
-                    "status": run.status,
-                    "final_answer": run.final_answer,
-                    "conversation_id": run.conversation_id,
-                    "latency_ms": run.latency_ms,
-                },
-            }
+            snapshot = self._mark_completed(run, state.values, state.config)
+            yield {"event": "run_done", "data": snapshot}
             return
         else:
-            graph_input = self._initial_state(run)
+            graph_input = self._initial_state(spec)
 
+        queue: "asyncio.Queue[Tuple[str, Any]]" = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        # 事件循环已经关掉(客户端早断了)之后就别再推了 —— 推不动还推
+        # 只会抛异常。状态落地不依赖 SSE,所以图照跑不误。
+        loop_alive = True
+
+        def _emit(kind: str, payload: Any) -> None:
+            nonlocal loop_alive
+            if not loop_alive:
+                return
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
+            except RuntimeError:
+                # 事件循环已关闭(请求结束 / 测试里每个请求一个新 loop)
+                loop_alive = False
+
+        def _drive_graph() -> None:
+            """在独立线程里跑同步的图(同步 saver 只能这么用)。
+
+            **这个线程自己开 DB session**。之前 config 里塞的是请求级
+            session,而 SQLAlchemy Session **不是线程安全的** —— 后台
+            线程用它写 message 时,事件循环线程可能同时在用同一条 MySQL
+            连接,包会交错,服务端直接 ``Packet sequence number wrong``
+            掐掉连接。``expire_on_commit=True`` 还会让主线程读 ORM
+            属性时触发跨线程的 lazy refresh SELECT,同样炸。
+
+            **终态也在这里落**:客户端可能在图跑完之前就断线,主线程
+            的 async generator 被关闭 → 终态永远写不进去 → run 永远停在
+            running。终态跟着图的执行走,与 SSE 连不连得上无关。
+            """
+            db = SessionLocal()
+            finalized = False
+            try:
+                worker_config = self._graph_config(spec, trace_id, db=db)
+                for chunk in graph.stream(
+                    graph_input, config=worker_config, stream_mode="debug"
+                ):
+                    _emit("chunk", chunk)
+                final_state = graph.get_state(worker_config)
+                finalized = True
+                _emit("final", self._finalize_run(db, run_id, final_state))
+            except BaseException as exc:  # noqa: BLE001
+                logger.exception("AgentRun %s execution failed", run_id)
+                if not finalized:
+                    self._mark_failed_by_id(db, run_id, exc)
+                _emit("error", exc)
+            finally:
+                try:
+                    db.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                # 锁的持有权在启动前就移交给本线程了 —— 跑完(成功/
+                # 失败/异常)都由这里释放,客户端断线也不会提前放锁。
+                if handle is not None:
+                    handle.release_by_worker()
+
+        if handle is not None:
+            # **必须在 Thread.start() 之前**移交 —— 移交之后主线程的
+            # release() 就是 no-op,断线不会把锁提前放掉。
+            handle.handoff_to_worker()
+        thread = threading.Thread(
+            target=_drive_graph, name=f"team-run-{run_id}", daemon=True
+        )
+        try:
+            thread.start()
+        except BaseException:
+            # 线程没起来 → 后台线程不会来释放锁,主线程代劳。
+            if handle is not None:
+                handle.release_by_worker()
+            raise
+
+        # ``run_started`` 放在线程启动**之后**发:客户端在收到这条事件
+        # 之后立刻断线的话,图已经在跑了(终态会落),而不是"收到
+        # run_started 但图压根没启动" → run 永远停在 running。
         yield {
             "event": "run_started",
             "data": {
@@ -584,26 +802,6 @@ class TeamRunner:
             },
         }
 
-        queue: "asyncio.Queue[Tuple[str, Any]]" = asyncio.Queue()
-        loop = asyncio.get_running_loop()
-
-        def _drive_graph() -> None:
-            """在独立线程里跑同步的图(同步 saver 只能这么用)。"""
-            try:
-                for chunk in graph.stream(
-                    graph_input, config=config, stream_mode="debug"
-                ):
-                    loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
-                final_state = graph.get_state(config)
-                loop.call_soon_threadsafe(queue.put_nowait, ("final", final_state))
-            except BaseException as exc:  # noqa: BLE001
-                loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
-
-        threading.Thread(
-            target=_drive_graph, name=f"team-run-{run_id}", daemon=True
-        ).start()
-
-        final_state: Any = None
         while True:
             kind, payload = await queue.get()
             if kind == "chunk":
@@ -611,52 +809,34 @@ class TeamRunner:
                 if event is not None:
                     yield event
             elif kind == "final":
-                final_state = payload
-                break
+                final = payload or {}
+                interrupt_payload = final.get("interrupt_payload")
+                if interrupt_payload is not None:
+                    yield {
+                        "event": "interrupt",
+                        "data": {
+                            "run_id": run_id,
+                            "phase": final.get("phase") or "plan",
+                            "payload": interrupt_payload,
+                        },
+                    }
+                else:
+                    yield {"event": "run_done", "data": final.get("snapshot") or {}}
+                return
             else:  # error
                 # 变量名用 ``err`` 而不是 ``exc`` —— ``exc`` 在上面的
                 # ``except ... as exc`` 里已经绑过,类型检查器会把这里的
                 # 赋值当成"在 except 块外给 except 变量赋值"。
                 err = payload
-                logger.exception("AgentRun %s execution failed", run.id, exc_info=err)
-                self._mark_failed(run, err)
+                logger.exception("AgentRun %s execution failed", run_id, exc_info=err)
                 yield {
                     "event": "error",
                     "data": {
                         "error": f"{type(err).__name__}: {err}",
-                        "run_id": run.id,
+                        "run_id": run_id,
                     },
                 }
                 return
-
-        # 流结束:要么跑完了,要么停在 HiTL 中断点。以 checkpoint 的
-        # ``next`` 为准(权威),不靠事件推断。
-        if final_state.next:
-            phase = _INTERRUPT_PHASE_BY_NODE.get(final_state.next[0], "plan")
-            payload = self._build_interrupt_payload(phase, final_state.values)
-            self._mark_awaiting(run, phase, payload, final_state.config)
-            _inc_interrupt_metric(phase)
-            yield {
-                "event": "interrupt",
-                "data": {
-                    "run_id": run.id,
-                    "phase": phase,
-                    "payload": payload,
-                },
-            }
-            return
-
-        self._mark_completed(run, final_state.values, final_state.config)
-        yield {
-            "event": "run_done",
-            "data": {
-                "run_id": run.id,
-                "status": run.status,
-                "final_answer": run.final_answer,
-                "conversation_id": run.conversation_id,
-                "latency_ms": run.latency_ms,
-            },
-        }
 
     @staticmethod
     def _node_event(chunk: Dict[str, Any], trace_id: str) -> Optional[Dict[str, Any]]:
@@ -712,52 +892,93 @@ class TeamRunner:
                 f"checkpoint 服务不可用: {type(exc).__name__}: {exc}"
             ) from exc
 
-    def _checkpoint_config(self, run: AgentRun) -> Dict[str, Any]:
+    @staticmethod
+    def _lock_timeout() -> float:
+        """等执行锁的最长秒数(0 = 不等,试一次拿不到就 409)。"""
+        return float(settings.AGENT_TEAM_RUN_LOCK_TIMEOUT or 0)
+
+    @staticmethod
+    def _run_spec(run: AgentRun) -> Dict[str, Any]:
+        """把 ORM run 拍成**纯值**快照 —— 后台线程只认这个。
+
+        ORM 对象**不能跨线程读**:``expire_on_commit=True`` 会让属性在
+        commit 之后过期,任何一次读取都触发 lazy refresh SELECT,而那条
+        SELECT 走的是请求级 session 的连接 —— 在另一个线程上发,直接
+        ``InterfaceError: Packet sequence number wrong``。
+        """
+        return {
+            "id": run.id,
+            "team_id": run.team_id,
+            "tenant_id": run.tenant_id,
+            "user_id": run.user_id,
+            "conversation_id": run.conversation_id,
+            "thread_id": run.thread_id,
+            "checkpoint_ns": run.checkpoint_ns or "",
+            "msg_metadata": dict(run.msg_metadata or {}),
+            "created_at": run.created_at,
+        }
+
+    @staticmethod
+    def _snapshot(run: AgentRun) -> Dict[str, Any]:
+        """run 的对外快照(``run_done`` 事件的数据体)。"""
+        return {
+            "run_id": run.id,
+            "status": run.status,
+            "final_answer": run.final_answer,
+            "conversation_id": run.conversation_id,
+            "latency_ms": run.latency_ms or 0,
+        }
+
+    def _checkpoint_config(self, spec: Dict[str, Any]) -> Dict[str, Any]:
         """给 checkpointer 直查用的 config(不带 db session)。"""
         return {
             "configurable": {
-                "thread_id": run.thread_id,
+                "thread_id": spec["thread_id"],
                 # LangGraph 1.2 顶层图 checkpoint_ns 恒为 "" —— 这里必须
                 # 跟写入时一致,否则 list/get 查不到。
-                "checkpoint_ns": run.checkpoint_ns or "",
+                "checkpoint_ns": spec["checkpoint_ns"],
             }
         }
 
-    def _graph_config(self, run: AgentRun, trace_id: str) -> Dict[str, Any]:
-        """给 graph.invoke/astream 用的 config(含 db session + trace)。"""
-        config = self._checkpoint_config(run)
+    def _graph_config(
+        self, spec: Dict[str, Any], trace_id: str, db: Session
+    ) -> Dict[str, Any]:
+        """给 graph.stream 用的 config(含 db session + trace)。
+
+        ``db`` 必须是**调用线程自己的** session —— 图的节点全都用它读
+        写 MySQL,跨线程共用一条连接会炸。
+        """
+        config = self._checkpoint_config(spec)
         config["configurable"].update(
             {
-                "db": self.db,
+                "db": db,
                 "trace_id": trace_id,
                 "root_call_id": trace_id,
             }
         )
         return config
 
-    def _hil_enabled(self, run: AgentRun) -> bool:
+    def _hil_enabled(self, spec: Dict[str, Any]) -> bool:
         """这次 run 要不要开 HiTL 中断(默认开)。
 
         checkpointer 与 HiTL 是**两件事**:关掉 HiTL 图不会中断,但
         checkpoint 照样写(持久化 / 时间旅行 / 崩溃恢复都还在)。
         """
-        metadata = run.msg_metadata or {}
-        request = metadata.get("request") or {}
+        request = (spec.get("msg_metadata") or {}).get("request") or {}
         return bool(request.get("enable_hil", True))
 
-    def _initial_state(self, run: AgentRun) -> Dict[str, Any]:
+    def _initial_state(self, spec: Dict[str, Any]) -> Dict[str, Any]:
         """run 的初始图状态(从 ``msg_metadata.request`` 取回用户输入)。"""
-        metadata = run.msg_metadata or {}
-        request = metadata.get("request") or {}
+        request = (spec.get("msg_metadata") or {}).get("request") or {}
         return {
-            "team_id": run.team_id,
-            "tenant_id": run.tenant_id,
-            "user_id": run.user_id,
+            "team_id": spec["team_id"],
+            "tenant_id": spec["tenant_id"],
+            "user_id": spec["user_id"],
             "user_message": request.get("user_message") or "",
-            "request_conversation_id": run.conversation_id,
+            "request_conversation_id": spec["conversation_id"],
             "request_member_ids": request.get("member_ids"),
             "request_route_policy": request.get("route_policy"),
-            "run_id": run.id,
+            "run_id": spec["id"],
         }
 
     def _build_interrupt_payload(
@@ -780,13 +1001,14 @@ class TeamRunner:
             payload["worker_outputs"] = list(values.get("worker_outputs") or [])
         return payload
 
-    def _mark_awaiting(
+    def _apply_awaiting(
         self,
         run: AgentRun,
         phase: str,
         payload: Dict[str, Any],
         config: Optional[Dict[str, Any]] = None,
-    ) -> None:
+    ) -> Dict[str, Any]:
+        """把"等审批"写进 run 对象(**不 commit**)—— 返回对外快照。"""
         run.status = (
             AgentRunStatus.AWAITING_PLAN
             if phase == "plan"
@@ -798,14 +1020,15 @@ class TeamRunner:
             run.latest_checkpoint_id = (
                 (config.get("configurable") or {}).get("checkpoint_id")
             )
-        self.db.commit()
+        return self._snapshot(run)
 
-    def _mark_completed(
+    def _apply_completion(
         self,
         run: AgentRun,
         values: Dict[str, Any],
         config: Optional[Dict[str, Any]] = None,
-    ) -> None:
+    ) -> Dict[str, Any]:
+        """把"跑完"写进 run 对象(**不 commit**)—— 返回对外快照。"""
         values = values or {}
         run.status = AgentRunStatus.COMPLETED
         run.final_answer = values.get("final_answer")
@@ -828,17 +1051,108 @@ class TeamRunner:
         run.latency_ms = int(
             (datetime.utcnow() - started_at).total_seconds() * 1000
         )
-        self.db.commit()
-        self._inc_run_metric("completed", run)
+        return self._snapshot(run)
 
-    def _mark_failed(self, run: AgentRun, exc: Exception) -> None:
-        run.status = AgentRunStatus.FAILED
-        run.error_message = f"{type(exc).__name__}: {exc}"
-        run.awaiting_since_at = None
-        self.db.commit()
-        self._inc_run_metric("errored", run)
+    def _mark_completed(
+        self,
+        run: AgentRun,
+        values: Dict[str, Any],
+        config: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """跑完(**请求线程**里用,自带 commit)。
 
-    def _inc_run_metric(self, status: str, run: AgentRun) -> None:
+        只有"图已经跑完但 run 记录没更新"那条路径用它 —— 那时候还没
+        起后台线程,请求线程自己落终态没问题。正常执行路径的终态由
+        后台线程的 ``_finalize_run`` 落(客户端断线也要落)。
+        """
+        snapshot = self._apply_completion(run, values, config)
+        self.db.commit()
+        self._inc_run_metric("completed", snapshot["latency_ms"])
+        return snapshot
+
+    def _finalize_run(
+        self, db: Session, run_id: int, final_state: Any
+    ) -> Dict[str, Any]:
+        """在**后台线程自己的 session** 里给 run 落终态。
+
+        为什么必须在这一层做(而不是主线程收到 final 事件后做):
+        客户端可能在图跑完之前就断线 —— 主线程的 async generator 被
+        关闭,终态就永远写不进去,run **永远停在 running**(详情页一直
+        转圈)。终态落地跟着图的执行走,与 SSE 连不连得上无关。
+
+        返回给 SSE 用的结构::
+
+            {"status": ..., "snapshot": {...}, "phase": ..., "interrupt_payload": ...}
+
+        ``interrupt_payload`` 非空 = 图停在 HiTL 中断点,否则是跑完。
+        """
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        if run is None:
+            logger.warning("AgentRun %s vanished before finalization", run_id)
+            return {"status": "missing", "snapshot": {}, "phase": None,
+                    "interrupt_payload": None}
+
+        if final_state.next:
+            phase = _INTERRUPT_PHASE_BY_NODE.get(final_state.next[0], "plan")
+            payload = self._build_interrupt_payload(phase, final_state.values)
+            snapshot = self._apply_awaiting(
+                run, phase, payload, final_state.config
+            )
+            db.commit()
+            _inc_interrupt_metric(phase)
+            return {
+                "status": "awaiting",
+                "snapshot": snapshot,
+                "phase": phase,
+                "interrupt_payload": payload,
+            }
+
+        snapshot = self._apply_completion(
+            run, final_state.values, final_state.config
+        )
+        db.commit()
+        self._inc_run_metric("completed", snapshot["latency_ms"])
+        return {
+            "status": "completed",
+            "snapshot": snapshot,
+            "phase": None,
+            "interrupt_payload": None,
+        }
+
+    def _mark_failed_by_id(
+        self, db: Session, run_id: int, exc: BaseException
+    ) -> None:
+        """失败落库(**后台线程**里用,session 是线程私有的)。
+
+        **先 rollback**:图是在这个 session 上跑的,节点里 flush 失败
+        (FK 冲突 / 连接断了)之后 session 会进入 "pending rollback" 状态
+        —— 之后任何查询都直接抛 ``PendingRollbackError``。不先 rollback
+        的话,**连 run 行都读不到**,run 就永远停在 running(而且这条
+        失败路径本身也静默失败了)。
+        """
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            # rollback 都失败(连接已经断了)—— 下面再兜一层
+            logger.debug("rollback before marking run failed failed",
+                         exc_info=True)
+        try:
+            run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+            if run is None:
+                return
+            run.status = AgentRunStatus.FAILED
+            run.error_message = f"{type(exc).__name__}: {exc}"
+            run.awaiting_since_at = None
+            snapshot = self._snapshot(run)
+            db.commit()
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "AgentRun %s failed and could not be marked failed", run_id
+            )
+            return
+        self._inc_run_metric("errored", snapshot["latency_ms"])
+
+    def _inc_run_metric(self, status: str, latency_ms: int) -> None:
         """M39 T1.17 指标:run 终态计数 + 耗时分布。"""
         try:
             from lumen_core.metrics import (
@@ -848,7 +1162,7 @@ class TeamRunner:
 
             team_run_started_total.labels(status=status).inc()
             team_run_duration_seconds.labels(status=status).observe(
-                max(run.latency_ms, 0) / 1000.0
+                max(latency_ms, 0) / 1000.0
             )
         except Exception:  # noqa: BLE001
             # 指标失败不能影响主流程
