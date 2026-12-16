@@ -285,6 +285,8 @@ class LifespanState:
     slo_budget_calculator_shutdown: Optional["asyncio.Event"] = None
     checkpointer_health_task: Optional["asyncio.Task"] = None
     checkpointer_health_shutdown: Optional["asyncio.Event"] = None
+    run_reaper_task: Optional["asyncio.Task"] = None
+    run_reaper_shutdown: Optional["asyncio.Event"] = None
 
 
 async def _shutdown(state: LifespanState) -> None:
@@ -365,6 +367,25 @@ async def _shutdown(state: LifespanState) -> None:
             import logging as _shutdown_logger
             _shutdown_logger.getLogger(__name__).warning(
                 "checkpointer_health_loop shutdown error: %s", e,
+            )
+    # M39 P2-6 (2026-12-16):run 兜底 reaper 优雅退出。
+    # 同 celery_queue_monitor 套路 —— Event + wait_for 5s + cancel。
+    # 必须早于连接池 dispose:reaper 循环里还在开 session 扫 stale run,
+    # 池先关就会刷一串连接错误。
+    if state.run_reaper_task is not None and state.run_reaper_shutdown is not None:
+        state.run_reaper_shutdown.set()
+        try:
+            await asyncio.wait_for(state.run_reaper_task, timeout=5.0)
+        except asyncio.TimeoutError:
+            state.run_reaper_task.cancel()
+            import logging as _shutdown_logger
+            _shutdown_logger.getLogger(__name__).warning(
+                "run_reaper_loop didn't exit in 5s; cancelled"
+            )
+        except Exception as e:  # noqa: BLE001
+            import logging as _shutdown_logger
+            _shutdown_logger.getLogger(__name__).warning(
+                "run_reaper_loop shutdown error: %s", e,
             )
     # Phase 1 Group B 4.4 Day 5 (2026-09-06): OTel BatchSpanProcessor 强制 flush。
     # BatchSpanProcessor 默认 5s flush 间隔 —— uvicorn 收 SIGTERM 立刻退出
@@ -848,6 +869,42 @@ async def _lifespan(app: FastAPI):
             postgres_health.set(1)
         except Exception:  # noqa: BLE001
             pass
+
+    # M39 P2-6 (2026-12-16):启 run 兜底 reaper。
+    #
+    # run 的终态由后台图线程落(``TeamRunner._finalize_run``)。进程被
+    # kill / OOM / 重启时那个线程来不及落 → run 永远停在 ``running``,
+    # 列表页一直转圈。这个循环定期把「长时间没活动」的 running run
+    # 收敛成 failed。
+    #
+    # 不依赖 PG(checkpointer)—— 只碰 MySQL,所以不受
+    # LANGGRAPH_CHECKPOINT_ENABLED 影响。多 worker 部署时每个 worker
+    # 都跑:判定完全基于 MySQL 里的 ``updated_at``,重复执行是幂等的。
+    if settings.AGENT_TEAM_RUN_REAPER_ENABLED:
+        try:
+            from lumen_services.agents.run_reaper import run_reaper_loop
+
+            state.run_reaper_shutdown = asyncio.Event()
+            state.run_reaper_task = asyncio.create_task(
+                run_reaper_loop(
+                    state.run_reaper_shutdown,
+                    interval=float(settings.AGENT_TEAM_RUN_REAPER_INTERVAL_SECONDS),
+                ),
+                name="lumen.run_reaper",
+            )
+            import logging as _lifespan_logger
+
+            _lifespan_logger.getLogger(__name__).info(
+                "run_reaper_loop started (interval=%ss stale=%smin)",
+                settings.AGENT_TEAM_RUN_REAPER_INTERVAL_SECONDS,
+                settings.AGENT_TEAM_RUN_STALE_MINUTES,
+            )
+        except Exception as e:  # noqa: BLE001
+            import logging as _lifespan_logger
+
+            _lifespan_logger.getLogger(__name__).warning(
+                "run_reaper_loop start failed (%s); stale runs won't be reaped", e,
+            )
 
     # Phase 0 Unit 2 (2026-09-02):标记 startup 跑完。
     # 必须在所有 ensure_* / scheduler 启动之后才 flip,否则 readiness

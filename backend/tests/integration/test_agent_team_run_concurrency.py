@@ -526,6 +526,71 @@ def test_第二个订阅者等锁超时抛RunBusyError(
 
 
 # ---------------------------------------------------------------------------
+# 高-1:进度心跳(reaper 的地基)
+# ---------------------------------------------------------------------------
+
+def test_run执行期间会发心跳(
+    client, auth_header, team_setup, tmp_user
+):
+    """图在跑的时候必须发心跳 —— 这是 reaper 的地基。
+
+    兜底 reaper 靠 ``updated_at`` 判断"这条 run 还有没有人管":进程死了
+    就没人再心跳,reaper 才能把它收敛成 failed。反过来,心跳不推进的话,
+    **正在跑的 run 会被 reaper 误杀**。
+
+    这里断言的是"worker 线程在图跑的时候调过 ``touch_run``"——不看
+    时间戳,因为**终态落库本身也会 bump ``updated_at``**,直接比时间戳
+    分不清是心跳还是收尾。
+    (``touch_run`` 确实会推进时间戳这件事由
+    ``tests/unit/test_run_reaper.py`` 负责。)
+    """
+    from lumen_core.database import SessionLocal
+    from lumen_services.agents import runner as runner_mod
+    from lumen_services.agents.runner import TeamRunner
+
+    calls: List[int] = []
+    real_touch = runner_mod.touch_run
+
+    def _spy(run_id: int) -> bool:
+        calls.append(run_id)
+        return real_touch(run_id)
+
+    decider, service = _slow_llm([team_setup["member"].id], delay=3.0)
+    try:
+        run_id = _make_run(
+            client, auth_header, team_setup["team"].id, enable_hil=False
+        )
+
+        db = SessionLocal()
+        try:
+            async def _run_until_worker() -> None:
+                runner = TeamRunner(db, tmp_user.tenant_id, tmp_user.id)
+                gen = runner.stream(run_id)
+                await _drain_until(
+                    gen,
+                    lambda e: (
+                        e["event"] == "node_start"
+                        and e["data"].get("step") == "run_worker"
+                    ),
+                )
+                await gen.aclose()
+
+            with patch.object(runner_mod, "touch_run", _spy):
+                asyncio.run(_run_until_worker())
+
+            assert run_id in calls, (
+                "图在跑但没发心跳 —— reaper 会把正在跑的 run 误判成卡死"
+            )
+        finally:
+            db.close()
+
+        _wait_for_status(run_id, ["completed", "failed"])
+    finally:
+        decider.stop()
+        service.stop()
+
+
+# ---------------------------------------------------------------------------
 # 高-2 / 中-7:SSE 端点的预检(状态码要在建流之前定下来)
 # ---------------------------------------------------------------------------
 

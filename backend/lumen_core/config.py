@@ -260,6 +260,16 @@ class Settings(BaseSettings):
     # 拿不到就 409)。之前是无限等,一个卡死的 run 能把后续所有订阅请求
     # 一起挂住。
     AGENT_TEAM_RUN_LOCK_TIMEOUT: int = 60
+    # AGENT_TEAM_RUN_REAPER_ENABLED:兜底 reaper 总开关。reaper 定期把
+    # 卡在 ``running`` 的 run 收敛成 ``failed``(进程崩了/被杀,没人再
+    # 落终态)。关掉之后那类 run 会永远停在 running。
+    AGENT_TEAM_RUN_REAPER_ENABLED: bool = True
+    # AGENT_TEAM_RUN_REAPER_INTERVAL_SECONDS:reaper 的扫描间隔(秒)。
+    AGENT_TEAM_RUN_REAPER_INTERVAL_SECONDS: int = 300
+    # AGENT_TEAM_RUN_STALE_MINUTES:run 多久没活动(``updated_at`` 没被
+    # 推进)就判定为卡死并回收。图每跑完一个节点会心跳一次,所以正常
+    # 执行的 run 不会命中。0 = 关掉回收(只留心跳)。
+    AGENT_TEAM_RUN_STALE_MINUTES: int = 30
 
     # --- P0-4 agent 停止条件(2026-12-12) ---
     # AGENT_MAX_TOOL_ROUNDS: 一个 agent 回合最多执行几轮工具调用。

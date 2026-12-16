@@ -55,6 +55,7 @@ from lumen_core.config import settings
 from lumen_core.database import SessionLocal
 from lumen_models.agent_team_run import AgentRun, AgentRunStatus
 from lumen_schemas.agent_team_run import CheckpointSummary
+from lumen_services.agents.run_reaper import touch_run
 from lumen_services.agents.state_graph import build_team_graph, node_summary
 from lumen_services.agents.team import resolve_team_conversation
 
@@ -86,6 +87,25 @@ _GRAPH_NODE_NAMES = frozenset(
         "persist",
     }
 )
+
+# 进度心跳的最小间隔(秒)。图每推进一个节点都会推一次 ``updated_at``,
+# 节流一下,免得节点密集的图把 MySQL 打满(心跳只是兜底信号,精度到
+# 十秒完全够 —— reaper 的 stale 阈值是分钟级)。
+_HEARTBEAT_MIN_INTERVAL = 10.0
+
+
+def _is_node_progress(chunk: Any) -> bool:
+    """这条 debug chunk 是不是"图节点有进展"。
+
+    只有图自己的节点(``_GRAPH_NODE_NAMES``)算进展 —— LangGraph 内部的
+    chain / checkpoint 事件不代表图在往前走。
+    """
+    if not isinstance(chunk, dict):
+        return False
+    if chunk.get("type") not in ("task", "task_result"):
+        return False
+    payload = chunk.get("payload") or {}
+    return payload.get("name") in _GRAPH_NODE_NAMES
 
 
 # 每个 run 一把进程内锁:防止同一个 run 被并发执行两次(前端断线重连
@@ -792,12 +812,23 @@ class TeamRunner:
             """
             db = SessionLocal()
             finalized = False
+            last_heartbeat = 0.0
             try:
                 worker_config = self._graph_config(spec, trace_id, db=db)
                 for chunk in graph.stream(
                     graph_input, config=worker_config, stream_mode="debug"
                 ):
                     _emit("chunk", chunk)
+                    # 进度心跳:图每推进一个节点就推一次 ``updated_at``。
+                    # 兜底 reaper 靠这列判断"这条 run 还有没有人管"——
+                    # 进程死了就没人再心跳,reaper 才能把它收敛掉。
+                    # 节流到 ``_HEARTBEAT_MIN_INTERVAL`` 一次,免得节点多
+                    # 的时候把 MySQL 打满。
+                    now = time.monotonic()
+                    if now - last_heartbeat >= _HEARTBEAT_MIN_INTERVAL:
+                        if _is_node_progress(chunk):
+                            last_heartbeat = now
+                            touch_run(run_id)
                 final_state = graph.get_state(worker_config)
                 finalized = True
                 _emit("final", self._finalize_run(db, run_id, final_state))
