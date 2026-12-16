@@ -481,6 +481,77 @@ def test_stream_开hil停在plan中断(client, auth_header, team_setup):
         db.close()
 
 
+def test_stream_未resume不会自动放行审批(client, auth_header, team_setup):
+    """回归:awaiting 状态下再连 stream **不能**自动跑图(HiTL 审批门)。
+
+    之前没有闸门 —— status 是 awaiting 时 checkpoint 里 ``state.next``
+    非空,直接命中"从 checkpoint 续跑"分支;``plan_review`` 读不到
+    decision 就 ``return {}``,图继续扇出跑 worker → **审批被静默自动
+    放行**。触发路径全是日常操作(刷新页面 / run 列表页点"查看执行
+    过程" / SSE 断线重连 / 第二个标签页),不需要调 POST /resume。
+
+    断言两件事:
+      1. 第二次 stream 只回放 ``interrupt``,不出现任何执行类事件;
+      2. 库里只有 load_context 写的那条 user message —— 没有
+         persist 节点写的 assistant message,说明图真没往下跑。
+    """
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+
+        # 第一次 stream → 停在 plan 中断
+        resp1 = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        # 第二次 stream —— **不调 resume**
+        resp2 = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp1.status_code == 200
+    assert resp2.status_code == 200
+
+    names1 = [e["event"] for e in _parse_sse_events(resp1.text)]
+    assert "interrupt" in names1
+    assert "run_done" not in names1
+
+    names2 = [e["event"] for e in _parse_sse_events(resp2.text)]
+    assert names2 == ["interrupt"], f"第二次 stream 不该推进图,实际:{names2}"
+    assert "node_start" not in names2
+    assert "run_done" not in names2
+
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+    from lumen_models.chat import Message
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        # 状态没被自动放行
+        assert run.status == "awaiting_plan"
+        assert run.final_answer is None
+
+        # 只有 load_context 写的那条 user message;persist 节点没跑 →
+        # 没有 assistant message。
+        roles = [
+            m.role
+            for m in db.query(Message).filter(Message.run_id == run_id).all()
+        ]
+        assert roles == ["user"], f"图不该继续跑,实际消息角色:{roles}"
+    finally:
+        db.close()
+
+
 def test_resume_approve_后续跑完成(client, auth_header, team_setup):
     """approve → run 回 running → 重新订阅 stream → 跑完。"""
     decider, service = _mock_llm([team_setup["worker_a"].id])

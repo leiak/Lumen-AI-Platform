@@ -179,7 +179,7 @@ async def stream_run(
 
     async def generate():
         try:
-            async for event in runner.stream(run_id):
+            async for event in runner.stream(run_id, team_id=team_id):
                 data = event.get("data") or {}
                 yield (
                     f"event: {event.get('event')}\n"

@@ -419,12 +419,18 @@ class TeamRunner:
     # ------------------------------------------------------------------
     # 执行
     # ------------------------------------------------------------------
-    async def stream(self, run_id: int) -> AsyncIterator[Dict[str, Any]]:
+    async def stream(
+        self, run_id: int, team_id: Optional[int] = None
+    ) -> AsyncIterator[Dict[str, Any]]:
         """执行(或续跑)run,产出 SSE 事件字典 —— **并发安全的入口**。
 
         同一个 run 同时只允许一个执行流:第二个订阅(前端断线重连 / 用户
         手滑点两下)会等第一个跑完,然后回放终态,不会重复执行图、不会
         写两条一模一样的消息。
+
+        ``team_id`` 给了就校验 run 的团队归属 —— SSE 端点跟
+        ``GET /runs/{rid}`` / ``POST /runs/{rid}/resume`` 必须给出**一致**
+        的授权结论(否则同一个资源在两个端点上一个 404 一个出流)。
         """
         lock = _acquire_run_lock(run_id)
         try:
@@ -434,13 +440,15 @@ class TeamRunner:
             _release_run_lock(run_id, lock)
             raise
         try:
-            async for event in self._stream_inner(run_id):
+            async for event in self._stream_inner(run_id, team_id=team_id):
                 yield event
         finally:
             lock.release()
             _release_run_lock(run_id, lock)
 
-    async def _stream_inner(self, run_id: int) -> AsyncIterator[Dict[str, Any]]:
+    async def _stream_inner(
+        self, run_id: int, team_id: Optional[int] = None
+    ) -> AsyncIterator[Dict[str, Any]]:
         """执行(或续跑)run,产出 SSE 事件字典。
 
         事件序列:
@@ -456,6 +464,10 @@ class TeamRunner:
         ``input=None`` 从 checkpoint 继续;``values`` 有但 ``next`` 空 →
         图已跑完(回放);两者都空 → 全新启动。
 
+        **但先过一道状态闸门**:终态 run 只回放不执行;``awaiting_*``
+        (等审批)run **只回放 interrupt 也不执行** —— 审批没拿到决策之前
+        绝不推进图,详见下面 awaiting 分支的注释。
+
         **为什么走同步 graph API**:``langgraph-checkpoint-postgres`` 的
         ``PostgresSaver`` 只有同步实现(``aget_tuple`` 在基类里直接
         ``raise NotImplementedError``),而 ``astream_events`` /
@@ -464,7 +476,7 @@ class TeamRunner:
         ``asyncio.Queue`` 搬回事件循环 —— SSE 仍然是流式的(节点一完成
         就发一条),不会等整张图跑完才吐数据。
         """
-        run = self.get_run(run_id)
+        run = self.get_run(run_id, team_id=team_id)
         trace_id = str(uuid.uuid4())
 
         if run.status in (
@@ -481,6 +493,49 @@ class TeamRunner:
                     "final_answer": run.final_answer,
                     "conversation_id": run.conversation_id,
                     "latency_ms": run.latency_ms,
+                },
+            }
+            return
+
+        if run.status in (
+            AgentRunStatus.AWAITING_PLAN,
+            AgentRunStatus.AWAITING_RESULT,
+        ):
+            # **等审批 —— 绝不推进图。**
+            #
+            # 这里之前没有闸门,是整个 HiTL 面最严重的洞:status 是
+            # awaiting 时,checkpoint 里 ``state.next`` 非空 → 命中
+            # "从 checkpoint 续跑"分支 → ``plan_review`` 读不到 decision
+            # 就 ``return {}`` → 图继续扇出跑 worker → **审批被自动放行**。
+            #
+            # 触发路径全是日常操作(前端刷新页面 / run 列表页点"查看执行
+            # 过程" / SSE 断线重连 / 第二个浏览器标签页),**不需要调
+            # POST /resume** 就会执行 —— 等于审批门形同虚设,而且是静默
+            # 的:前端拿到的是 run_done/completed,没有任何"被自动批准"的
+            # 痕迹,决策还留在 interrupt_payload 里覆盖掉审计线索。
+            #
+            # 现在的契约:**status == awaiting ⟺ 还没拿到人的决策**。
+            # 唯一的放行路径是 POST /resume —— 它把 status 改回 RUNNING
+            # 并把决策写进 ``interrupt_payload['decision']``。
+            # 这里只回放已存的 payload 让前端渲染审批控件,然后关流。
+            payload = dict(run.interrupt_payload or {})
+            phase = payload.get("phase") or (
+                "result"
+                if run.status == AgentRunStatus.AWAITING_RESULT
+                else "plan"
+            )
+            payload.setdefault("phase", phase)
+            logger.info(
+                "AgentRun %s still awaiting %s approval — replay interrupt, "
+                "not advancing the graph",
+                run.id, phase,
+            )
+            yield {
+                "event": "interrupt",
+                "data": {
+                    "run_id": run.id,
+                    "phase": phase,
+                    "payload": payload,
                 },
             }
             return
