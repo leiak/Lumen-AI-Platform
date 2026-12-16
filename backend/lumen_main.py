@@ -487,6 +487,7 @@ def _run_ensure_migrations() -> None:
         ensure_agent_team_runs_table,
         ensure_agent_team_runs_archived_at,
         ensure_agent_team_runs_list_index,
+        ensure_agent_team_runs_client_run_id,
         ensure_conversations_last_run_id,
         ensure_messages_run_id,
         ensure_conversations_deleted_at,
@@ -600,6 +601,8 @@ def _run_ensure_migrations() -> None:
     ensure_agent_team_runs_archived_at()
     # run 列表页的查询形状专用索引(team/tenant/archived 等值 + created_at 排序)
     ensure_agent_team_runs_list_index()
+    # 幂等键列 + 唯一索引(同一租户内同一个 Idempotency-Key 只有一条 run)
+    ensure_agent_team_runs_client_run_id()
     ensure_conversations_deleted_at()
     ensure_conversations_team_id()
     ensure_conversations_user_id_nullable()

@@ -3476,3 +3476,51 @@ def ensure_agent_team_runs_list_index() -> None:
             "ensure_agent_team_runs_list_index failed; "
             "will retry on next startup"
         )
+
+
+def ensure_agent_team_runs_client_run_id() -> None:
+    """P2-5 复核(中-4): 给 ``agent_team_runs`` 加幂等键列 + 唯一索引。
+
+    客户端超时重试是最常见的触发场景:第一个 ``POST /runs`` 其实已经在
+    服务端建好了 run,只是响应没回来,客户端重发 → 第二个 run + 第二条
+    Conversation,而只有被 stream 的那个会有消息 → 另一条永远空转但污染
+    会话列表。
+
+    幂等键列 ``client_run_id VARCHAR(128) NULL`` + 唯一索引
+    ``uq_run_tenant_client_run_id (tenant_id, client_run_id)``:
+    同一租户内同一个 key 只允许一条 run;没带 key 的请求存 NULL ——
+    MySQL 唯一索引里多个 NULL 互不冲突,不影响正常请求。
+
+    Idempotent:_column_exists + _index_exists 守门,每次 uvicorn boot
+    重跑是 no-op。回归测试见 ``tests/unit/test_database_migrations.py``。
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    try:
+        with engine.begin() as conn:
+            if not _table_exists("agent_team_runs"):
+                # 表都不存在时不能 ALTER —— 留给 ensure_agent_team_runs_table
+                # 建表(它的 create_all 会带上 ORM 声明的列 + 索引)。
+                logger.info(
+                    "ensure_agent_team_runs_client_run_id skipped: table missing"
+                )
+                return
+            if not _column_exists("agent_team_runs", "client_run_id"):
+                conn.execute(text(
+                    "ALTER TABLE agent_team_runs "
+                    "ADD COLUMN client_run_id VARCHAR(128) NULL "
+                    "COMMENT 'Idempotency-Key header value; "
+                    "unique per tenant via uq_run_tenant_client_run_id'"
+                ))
+            if not _index_exists(
+                "agent_team_runs", "uq_run_tenant_client_run_id"
+            ):
+                conn.execute(text(
+                    "CREATE UNIQUE INDEX uq_run_tenant_client_run_id "
+                    "ON agent_team_runs (tenant_id, client_run_id)"
+                ))
+    except Exception:
+        logger.exception(
+            "ensure_agent_team_runs_client_run_id failed; "
+            "will retry on next startup"
+        )

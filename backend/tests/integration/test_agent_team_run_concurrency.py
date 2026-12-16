@@ -652,18 +652,42 @@ def test_stream_PG不可用返503(client, auth_header, team_setup):
 def test_stream_checkpointer未启用返503(
     client, auth_header, team_setup, monkeypatch
 ):
-    """高-2:``LANGGRAPH_CHECKPOINT_ENABLED=false`` → 503(fail closed)。"""
+    """高-2:``LANGGRAPH_CHECKPOINT_ENABLED=false`` → 503(fail closed)。
+
+    run 要在**关掉开关之前**建好 —— POST /runs 现在自己也会做
+    checkpointer 预检(中-4),开关关着的时候 POST 直接 503,建不出 run。
+    """
     from lumen_core.config import settings
 
-    monkeypatch.setattr(settings, "LANGGRAPH_CHECKPOINT_ENABLED", False)
     run_id = _make_run(
         client, auth_header, team_setup["team"].id, enable_hil=False
     )
+    monkeypatch.setattr(settings, "LANGGRAPH_CHECKPOINT_ENABLED", False)
     resp = client.get(
         f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
         headers=auth_header,
     )
     assert resp.status_code == 503, resp.text
+
+
+def test_post_runs_checkpointer未启用返503(
+    client, auth_header, team_setup, monkeypatch
+):
+    """中-4:checkpointer 不可用时 POST /runs 也要 503。
+
+    建 run 之前不探 PG 的话,PG 挂了照样 201 —— 留下一条永远
+    ``running`` 的僵尸 run(checkpoint 写不进去,run 也不会推进)。
+    """
+    from lumen_core.config import settings
+
+    monkeypatch.setattr(settings, "LANGGRAPH_CHECKPOINT_ENABLED", False)
+    resp = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=auth_header,
+    )
+    assert resp.status_code == 503, resp.text
+    assert resp.status_code != 500, resp.text
 
 
 def test_stream_run正在执行返409(client, auth_header, team_setup):

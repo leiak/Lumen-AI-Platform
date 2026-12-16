@@ -869,6 +869,60 @@ def test_ensure_agent_team_runs_list_index_is_idempotent():
     ], f"索引 idx_run_team_tenant_arch_created 列序不对: {idx_cols}"
 
 
+def test_ensure_agent_team_runs_client_run_id_is_idempotent():
+    """P2-5 复核(中-4): 幂等键列 + 唯一索引的迁移必须幂等且列序正确。
+
+    ``POST /runs`` 的 ``Idempotency-Key`` 头落到
+    ``agent_team_runs.client_run_id``,靠唯一索引
+    ``uq_run_tenant_client_run_id (tenant_id, client_run_id)`` 保证
+    「同一租户内同一个 key 只有一条 run」。
+
+    跑三遍不抛(MySQL 1060 Duplicate column / 1061 Duplicate key name),
+    并且列 / 索引真的建出来了。
+    """
+    from lumen_core.database import (
+        ensure_agent_team_runs_client_run_id,
+        engine,
+    )
+    from sqlalchemy import text as sa_text
+
+    ensure_agent_team_runs_client_run_id()
+    # 第二、三遍必须成功 —— 每次 uvicorn boot 都会重跑这个迁移。
+    ensure_agent_team_runs_client_run_id()
+    ensure_agent_team_runs_client_run_id()
+
+    with engine.connect() as conn:
+        cols = [
+            r[0]
+            for r in conn.execute(
+                sa_text(
+                    "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                    "WHERE TABLE_SCHEMA = DATABASE() "
+                    "AND TABLE_NAME = 'agent_team_runs'"
+                )
+            ).fetchall()
+        ]
+        idx_rows = conn.execute(
+            sa_text(
+                "SELECT COLUMN_NAME, NON_UNIQUE FROM "
+                "INFORMATION_SCHEMA.STATISTICS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'agent_team_runs' "
+                "AND INDEX_NAME = 'uq_run_tenant_client_run_id' "
+                "ORDER BY SEQ_IN_INDEX"
+            )
+        ).fetchall()
+
+    assert "client_run_id" in cols, "client_run_id 列没建出来"
+    assert [r[0] for r in idx_rows] == ["tenant_id", "client_run_id"], (
+        f"唯一索引列序不对: {idx_rows}"
+    )
+    # NON_UNIQUE = 0 → 是唯一索引(幂等靠它兜底)。
+    assert all(r[1] == 0 for r in idx_rows), (
+        f"uq_run_tenant_client_run_id 不是唯一索引: {idx_rows}"
+    )
+
+
 def test_ensure_model_configs_verifier_flag_is_idempotent():
     """P1-3: ``model_configs.is_verifier`` 迁移必须幂等。
 

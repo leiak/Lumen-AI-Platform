@@ -45,9 +45,11 @@ import logging
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from lumen_core.checkpointer import CheckpointerService
@@ -289,6 +291,18 @@ class CheckpointUnavailableError(TeamRunError):
     status_code = 503
 
 
+@dataclass
+class RunStartResult:
+    """``start_idempotent`` 的返回值 —— run + 这次是不是「重放」。
+
+    ``replayed=True`` 表示:客户端带着幂等键重发了一个**已经存在**的
+    run,服务端没有新建任何东西,只是把原来那条原样返回。
+    """
+
+    run: AgentRun
+    replayed: bool
+
+
 def _is_pg_error(exc: BaseException) -> bool:
     """异常是不是"PG / checkpointer 不可用"这一类。
 
@@ -329,6 +343,7 @@ class TeamRunner:
         route_policy: Optional[str] = None,
         member_ids: Optional[List[int]] = None,
         enable_hil: bool = True,
+        client_run_id: Optional[str] = None,
     ) -> AgentRun:
         """建一条 run 记录(status=running),**不执行图**。
 
@@ -337,6 +352,57 @@ class TeamRunner:
 
         用户消息由图的 ``load_context`` 写(带 ``run_id``),这里不重复写
         —— 两条路径都写就会出现两条一模一样的 user message。
+
+        幂等键(``client_run_id``)的语义见 ``start_idempotent`` —— 这里
+        只关心"建一条新 run",重复提交的场景走 ``start_idempotent``。
+        """
+        return self.start_idempotent(
+            team_id=team_id,
+            message=message,
+            conversation_id=conversation_id,
+            route_policy=route_policy,
+            member_ids=member_ids,
+            enable_hil=enable_hil,
+            client_run_id=client_run_id,
+        ).run
+
+    def start_idempotent(
+        self,
+        *,
+        team_id: int,
+        message: str,
+        conversation_id: Optional[int] = None,
+        route_policy: Optional[str] = None,
+        member_ids: Optional[List[int]] = None,
+        enable_hil: bool = True,
+        client_run_id: Optional[str] = None,
+    ) -> "RunStartResult":
+        """建 run 记录,支持幂等键 —— 返回 ``(run, replayed)``。
+
+        **为什么需要幂等键**:客户端超时重试是最常见的触发场景 —— 第一
+        个 ``POST /runs`` 其实已经在服务端建好了 run,只是响应没回来,
+        客户端重发 → **第二个 run + 第二条 Conversation**,而只有被
+        stream 的那个会有消息 → 另一条永远空转但污染会话列表。
+
+        **语义**(跟 Stripe 等幂等 API 一致):
+
+        - 没带 ``client_run_id`` → 每次都建新 run(老行为);
+        - 带了且**已经存在** → 返回那一条已有的 run,``replayed=True``,
+          **不建第二条 Conversation、不建第二个 run**;
+        - 带了但**不存在** → 建新的,并把 key 写进
+          ``AgentRun.client_run_id``(唯一索引
+          ``uq_run_tenant_client_run_id (tenant_id, client_run_id)``
+          兜底并发)。
+
+        **查找必须发生在 resolve 对话之前**:``resolve_team_conversation``
+        在 ``conversation_id is None`` 时会**新建**一条 Conversation 并
+        立刻 commit —— 幂等重放如果先解析对话,就会留下一条没人用的
+        空对话。
+
+        **并发兜底**:两个请求拿着同一个 key 同时进来,都查到"不存在",
+        然后同时 INSERT → 唯一索引让其中一个撞 1062 Duplicate entry。
+        撞上的那个 rollback 掉自己(连带它刚建的那条空对话),然后重新
+        查一次 → 返回先到那个的 run。
         """
         from lumen_models.agent_team import AgentTeam
 
@@ -351,6 +417,24 @@ class TeamRunner:
         if team is None:
             raise RunNotFoundError("Team not found")
 
+        # --- 幂等重放:必须在 resolve 对话之前 ---
+        if client_run_id:
+            existing = self.find_by_client_run_id(client_run_id)
+            if existing is not None:
+                if existing.team_id != team_id:
+                    # 同一个 key 被用到别的团队上了 —— fail closed,
+                    # 别把别的团队的 run 返回给调用方。
+                    raise RunStateError(
+                        f"Idempotency-Key 已用于团队 {existing.team_id},"
+                        f"不能用于团队 {team_id}"
+                    )
+                logger.info(
+                    "AgentRun idempotent replay id=%s client_run_id=%s",
+                    existing.id, client_run_id,
+                )
+                return RunStartResult(run=existing, replayed=True)
+
+        created_conversation = conversation_id is None
         try:
             conv = resolve_team_conversation(
                 self.db,
@@ -379,6 +463,7 @@ class TeamRunner:
             # thread_id 要 run id,先占位,flush 拿到 id 后再改写。
             thread_id="pending",
             checkpoint_ns="",
+            client_run_id=client_run_id,
             msg_metadata={
                 "request": {
                     "user_message": message,
@@ -391,15 +476,81 @@ class TeamRunner:
             },
         )
         self.db.add(run)
-        self.db.flush()  # 拿自增 id
-        run.thread_id = f"team-{team_id}-conv-{conv.id}-run-{run.id}"
-        self.db.commit()
+        try:
+            self.db.flush()  # 拿自增 id
+            run.thread_id = f"team-{team_id}-conv-{conv.id}-run-{run.id}"
+            self.db.commit()
+        except IntegrityError:
+            # 并发幂等撞车:唯一索引 ``uq_run_tenant_client_run_id`` 拦下了
+            # 第二个 INSERT(1062 Duplicate entry)。回滚自己,重新查一次
+            # → 返回先到那个请求建的 run。
+            self.db.rollback()
+            if client_run_id:
+                existing = self.find_by_client_run_id(client_run_id)
+                if existing is not None:
+                    # 顺手把自己刚建的那条空对话删掉(没 run / 消息引用它)。
+                    if created_conversation:
+                        self._drop_empty_conversation(conv.id)
+                    logger.info(
+                        "AgentRun idempotent race resolved id=%s "
+                        "client_run_id=%s",
+                        existing.id, client_run_id,
+                    )
+                    return RunStartResult(run=existing, replayed=True)
+            raise
+
         self.db.refresh(run)
         logger.info(
             "AgentRun started id=%s thread_id=%s team=%s conv=%s",
             run.id, run.thread_id, team_id, conv.id,
         )
-        return run
+        return RunStartResult(run=run, replayed=False)
+
+    def find_by_client_run_id(self, client_run_id: str) -> Optional[AgentRun]:
+        """按幂等键查本租户下已有的 run(没有则 None)。"""
+        return (
+            self.db.query(AgentRun)
+            .filter(
+                AgentRun.tenant_id == self.tenant_id,
+                AgentRun.client_run_id == client_run_id,
+            )
+            .first()
+        )
+
+    def _drop_empty_conversation(self, conversation_id: int) -> None:
+        """删掉并发幂等撞车时自己刚建的那条空对话。
+
+        只删**自己刚建的**(没给 ``conversation_id`` 的那种)—— 那条
+        对话此刻没有任何 run / 消息引用,留着就是在会话列表里多一条
+        没人用的空对话(正是幂等键要消灭的现象)。
+
+        删不掉就算了 —— 清理失败不该把整个请求变成 500(主流程已经
+        拿到正确的 run 了)。
+        """
+        from lumen_models.chat import Conversation, Message
+
+        try:
+            has_messages = (
+                self.db.query(Message.id)
+                .filter(Message.conversation_id == conversation_id)
+                .first()
+            )
+            if has_messages is not None:
+                return
+            self.db.query(Conversation).filter(
+                Conversation.id == conversation_id
+            ).delete(synchronize_session=False)
+            self.db.commit()
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "failed to drop empty conversation %s after idempotency "
+                "race",
+                conversation_id, exc_info=True,
+            )
+            try:
+                self.db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
 
     def get_run(
         self,

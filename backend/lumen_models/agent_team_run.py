@@ -81,6 +81,17 @@ class AgentRun(BaseModel):
     # ``WHERE created_at < :cutoff AND archived_at IS NULL``。
     archived_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+    # 客户端幂等键(``POST /runs`` 的 ``Idempotency-Key`` 头)。
+    #
+    # 客户端超时重试是最常见的触发场景:第一个请求其实已经在服务端建好了
+    # run,只是响应没回来,客户端重发 → 第二个 run + 第二条 Conversation,
+    # 而只有被 stream 的那个会有消息 → 另一条永远空转但污染会话列表。
+    #
+    # 同一租户内同一个 key 只允许有一条 run(唯一索引
+    # ``uq_run_tenant_client_run_id``);没有 key 的请求存 NULL —— MySQL
+    # 唯一索引里多个 NULL 互不冲突。
+    client_run_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
     __table_args__ = (
         # 按 (tenant_id, thread_id) 高频查同一线程的所有 run(resume 场景)
         Index("idx_run_thread", "tenant_id", "thread_id"),
@@ -102,6 +113,14 @@ class AgentRun(BaseModel):
             "tenant_id",
             "archived_at",
             "created_at",
+        ),
+        # 幂等键唯一约束:同一租户内同一个 client_run_id 只允许一条 run。
+        # NULL(没带 Idempotency-Key 的请求)在 MySQL 唯一索引里互不冲突。
+        Index(
+            "uq_run_tenant_client_run_id",
+            "tenant_id",
+            "client_run_id",
+            unique=True,
         ),
     )
 

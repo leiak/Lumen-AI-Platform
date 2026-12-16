@@ -329,6 +329,155 @@ def test_post_runs_建run并分配per_run_thread_id(client, auth_header, team_se
     assert f"-run-{run['id']}" in run["thread_id"]
 
 
+def test_post_runs_带幂等键重复提交返回同一条run(
+    client, auth_header, team_setup, tmp_user
+):
+    """同一个 ``Idempotency-Key`` 重复提交 → 返回**同一条** run,不新建。
+
+    触发场景:客户端超时重试。第一个请求其实已经在服务端建好了 run,
+    只是响应没回来 → 客户端重发。如果服务端不认幂等键,就会留下
+    **第二个 run + 第二条空对话**,而只有被 stream 的那个会有消息 ——
+    另一条永远空转但污染会话列表。
+
+    契约:
+      - 第一次 → 201;
+      - 第二次 → 200 + 响应头 ``Idempotent-Replay: true``;
+      - run id / conversation id 完全一样。
+    """
+    key = f"idem-{uuid.uuid4().hex}"
+    headers = {**auth_header, "Idempotency-Key": key}
+
+    resp1 = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=headers,
+    )
+    assert resp1.status_code == 201, resp1.text
+    run1 = resp1.json()["data"]
+
+    resp2 = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=headers,
+    )
+    # 重放不是"新建" → 200 而不是 201
+    assert resp2.status_code == 200, resp2.text
+    assert resp2.headers.get("Idempotent-Replay") == "true"
+    run2 = resp2.json()["data"]
+
+    assert run2["id"] == run1["id"]
+    assert run2["conversation_id"] == run1["conversation_id"]
+    assert run2["thread_id"] == run1["thread_id"]
+
+    # 库里只能有一条 run + 一条对话
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+    from lumen_models.chat import Conversation
+
+    db = SessionLocal()
+    try:
+        runs = db.query(AgentRun).filter(
+            AgentRun.team_id == team_setup["team"].id,
+            AgentRun.client_run_id == key,
+        ).all()
+        assert len(runs) == 1, f"幂等键重复建了 {len(runs)} 条 run"
+
+        convs = db.query(Conversation).filter(
+            Conversation.team_id == team_setup["team"].id,
+            Conversation.user_id == tmp_user.id,
+        ).all()
+        # 只建了一条对话(重放没有再 resolve 一次)
+        assert len(convs) == 1, f"幂等重放多建了对话:{len(convs)}"
+    finally:
+        db.close()
+
+
+def test_post_runs_不带幂等键每次都新建run(client, auth_header, team_setup):
+    """没带 ``Idempotency-Key`` → 老行为:每次都是新 run。"""
+    resp1 = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=auth_header,
+    )
+    resp2 = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=auth_header,
+    )
+    assert resp1.status_code == 201, resp1.text
+    assert resp2.status_code == 201, resp2.text
+    assert resp1.json()["data"]["id"] != resp2.json()["data"]["id"]
+
+
+def test_post_runs_幂等键超长返回400(client, auth_header, team_setup):
+    """幂等键超过列宽(VARCHAR(128))→ 400,不是 DB 的 1062。"""
+    resp = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers={**auth_header, "Idempotency-Key": "x" * 200},
+    )
+    assert resp.status_code == 400, resp.text
+    assert resp.status_code != 500, resp.text
+
+
+def test_post_runs_幂等键跨团队复用返回409(client, auth_header, team_setup):
+    """同一个幂等键被用到**别的团队** → 409(fail closed)。
+
+    不 fail closed 的话,客户端拿 A 团队的 key 去建 B 团队的 run,服务端
+    会把 A 团队那条 run 原样返回 —— 跨团队的数据泄漏。
+    """
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent import Agent
+    from lumen_models.agent_team import AgentTeam
+
+    db = SessionLocal()
+    other_team_id = None
+    other_agent_id = None
+    try:
+        suffix = uuid.uuid4().hex[:8]
+        other_agent = Agent(
+            name=f"idem-other-{suffix}", description="other",
+            prompt_template="You manage.", model_name="qwen2.5:0.5b",
+            tenant_id=1, is_active=True,
+        )
+        db.add(other_agent)
+        db.commit()
+        db.refresh(other_agent)
+
+        other_team = AgentTeam(
+            name=f"idem-other-team-{suffix}", description="other team",
+            manager_agent_id=other_agent.id, tenant_id=1, is_active=True,
+            route_policy="manager_decides",
+        )
+        db.add(other_team)
+        db.commit()
+        db.refresh(other_team)
+        other_team_id = other_team.id
+        other_agent_id = other_agent.id
+    finally:
+        db.close()
+
+    key = f"idem-xteam-{uuid.uuid4().hex}"
+    headers = {**auth_header, "Idempotency-Key": key}
+    try:
+        resp1 = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=headers,
+        )
+        assert resp1.status_code == 201, resp1.text
+
+        resp2 = client.post(
+            f"/api/v1/agent-teams/{other_team_id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=headers,
+        )
+        assert resp2.status_code == 409, resp2.text
+    finally:
+        if other_team_id is not None:
+            _cleanup(other_team_id, [other_agent_id] if other_agent_id else None)
+
+
 def test_post_runs_对话被软删后返回400(client, auth_header, team_setup, tmp_user):
     """conversation_id 指向一条已被软删的对话 → 400(fail closed)。
 

@@ -22,7 +22,7 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -79,14 +79,53 @@ def _http_error(exc: TeamRunError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=str(exc))
 
 
+# 幂等键长度上限 —— 对齐 ``agent_team_runs.client_run_id`` 的列宽
+# (VARCHAR(128))。超长的 key 存不进去,直接 400 比让 DB 抛 1062 好。
+_IDEMPOTENCY_KEY_MAX_LEN = 128
+
+
+def _normalize_idempotency_key(raw: Optional[str]) -> Optional[str]:
+    """规整 ``Idempotency-Key`` 头 → 存库的 key(没带就返回 None)。
+
+    - ``None`` / 空串 / 纯空白 → 当作没带(不启用幂等);
+    - 长度超上限 → 400(而不是等 DB 报 1062 Duplicate entry);
+    - 前后空白去掉后再存(同一个 key 带不带空格应该算同一个)。
+    """
+    if raw is None:
+        return None
+    key = raw.strip()
+    if not key:
+        return None
+    if len(key) > _IDEMPOTENCY_KEY_MAX_LEN:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Idempotency-Key 过长(最多 {_IDEMPOTENCY_KEY_MAX_LEN} 字符)"
+                " / Idempotency-Key too long"
+            ),
+        )
+    return key
+
+
 @router.post(
     "/{team_id}/runs",
     response_model=SingleResponse[AgentRunResponse],
     status_code=201,
+    responses={
+        200: {"description": "幂等重放:返回已存在的 run(Idempotent-Replay: true)"},
+        409: {"description": "幂等键已被用于其它团队 / run 状态冲突"},
+        503: {"description": "checkpointer(PG)不可用"},
+    },
 )
 async def create_run(
     team_id: int,
     data: AgentRunCreate,
+    response: Response,
+    idempotency_key: Optional[str] = Header(
+        None,
+        alias="Idempotency-Key",
+        description="客户端幂等键(同一租户内唯一)。重复提交返回已存在的 run。",
+    ),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -94,20 +133,44 @@ async def create_run(
 
     **这一步不执行图** —— 执行在 ``GET /runs/{rid}/stream``。这样 HiTL
     之后前端能重新订阅流(一个 SSE 连接只干一件事)。
+
+    **幂等键(``Idempotency-Key`` 头)**:客户端超时重试时,第一个请求其实
+    已经在服务端建好了 run(只是响应没回来)。带着同一个 key 重发 →
+    服务端**不新建 run、不新建对话**,直接返回原来那条,并在响应头里
+    带上 ``Idempotent-Replay: true``(HTTP 状态 200 而不是 201)。
+
+    **checkpointer 预检**:run 一建出来就会去写 checkpoint,PG 挂了还让
+    建 run 只会留下一条永远 ``running`` 的僵尸记录 —— 所以建之前先探一次
+    PG,不健康直接 503(fail closed,跟 ``/stream`` 同一套语义)。
     """
     runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+
+    client_run_id = _normalize_idempotency_key(idempotency_key)
+
+    # checkpointer 预检:PG 不可用 → 503(不留僵尸 run)。
     try:
-        run = runner.start(
+        await runner.ensure_checkpointer_healthy()
+    except TeamRunError as exc:
+        raise _http_error(exc)
+
+    try:
+        result = runner.start_idempotent(
             team_id=team_id,
             message=data.message,
             conversation_id=data.conversation_id,
             route_policy=data.route_policy,
             member_ids=data.member_ids,
             enable_hil=data.enable_hil,
+            client_run_id=client_run_id,
         )
     except TeamRunError as exc:
         raise _http_error(exc)
-    return SingleResponse(data=_to_response(run))
+
+    if result.replayed:
+        # 重放不是「新建」→ 200 + Idempotent-Replay 头。
+        response.status_code = 200
+        response.headers["Idempotent-Replay"] = "true"
+    return SingleResponse(data=_to_response(result.run))
 
 
 @router.get(
