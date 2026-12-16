@@ -271,3 +271,78 @@ def tmp_workspace(tmp_user):
             db.rollback()
         finally:
             db.close()
+
+
+def delete_fk_dependents(
+    db,
+    *,
+    conv_ids=None,
+    run_ids=None,
+    agent_ids=None,
+    team_id=None,
+):
+    """删掉引用 conversations / messages / agents / agent_teams 的附属行。
+
+    这些表都有 FK 指向主表(conversations / messages / agents /
+    agent_teams),主表一删就被 MySQL 1451 挡住 —— 清理直接失败,测试
+    垃圾就留在 dev DB 里(``65b955d`` 那类问题的根因)。
+
+    覆盖范围按 information_schema 里**实际存在**的 FK 关系列的:
+    ``llm_call_logs`` / ``embedding_call_logs`` / ``agent_runs`` /
+    ``generated_audios`` / ``generated_videos`` / ``ppt_tasks``。
+    ``agent_steps`` 是 ``agent_runs`` 的 ON DELETE CASCADE,跟着走。
+
+    调用方负责 session 的生命周期。
+    """
+    from lumen_models.agent_run import AgentRunRecord
+    from lumen_models.chat import Message
+    from lumen_models.embedding_call_log import EmbeddingCallLog
+    from lumen_models.llm_call_log import LLMCallLog
+    from lumen_models.ppt_task import PptTask
+    from lumen_models.tts import GeneratedAudio
+    from lumen_models.video import GeneratedVideo
+
+    conv_ids = set(conv_ids or ())
+    run_ids = list(run_ids or ())
+    agent_ids = set(agent_ids or ())
+    team_ids = {team_id} if team_id else set()
+
+    def _del(model, *conds):
+        q = db.query(model)
+        for attr, values in conds:
+            if values:
+                q = q.filter(getattr(model, attr).in_(values))
+        q.delete(synchronize_session=False)
+
+    # 日志可能只挂了 message_id(没挂 conversation_id)—— 按消息 id 也得删。
+    msg_ids = set()
+    if conv_ids or run_ids:
+        msg_q = db.query(Message.id)
+        if conv_ids:
+            msg_q = msg_q.filter(Message.conversation_id.in_(conv_ids))
+        if run_ids:
+            msg_q = msg_q.filter(Message.run_id.in_(run_ids))
+        msg_ids = {r[0] for r in msg_q.all()}
+
+    _del(
+        LLMCallLog,
+        ("conversation_id", conv_ids),
+        ("message_id", msg_ids),
+        ("agent_id", agent_ids),
+        ("team_id", team_ids),
+    )
+    _del(
+        EmbeddingCallLog,
+        ("conversation_id", conv_ids),
+        ("agent_id", agent_ids),
+        ("team_id", team_ids),
+    )
+    # 单 agent 的 run 记录(不是 team run);步骤表是 CASCADE,跟着走。
+    _del(
+        AgentRunRecord,
+        ("conversation_id", conv_ids),
+        ("agent_id", agent_ids),
+    )
+    _del(GeneratedAudio, ("conversation_id", conv_ids))
+    _del(GeneratedVideo, ("conversation_id", conv_ids))
+    _del(PptTask, ("conversation_id", conv_ids))

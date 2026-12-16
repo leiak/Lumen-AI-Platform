@@ -673,6 +673,9 @@ class TeamRunner:
         if action == "reject":
             run.status = AgentRunStatus.CANCELLED
             run.error_message = "rejected by user"
+            # 终态:审批面板不该再出现(中-5)。decision 挪进
+            # msg_metadata 存档,不会丢审计信息。
+            self._clear_interrupt(run)
             # 先把 latency 读出来再 commit —— commit 之后属性过期,
             # 再读会触发一次多余的 lazy refresh SELECT。
             latency_ms = run.latency_ms or 0
@@ -1289,6 +1292,32 @@ class TeamRunner:
             )
         return self._snapshot(run)
 
+    def _clear_interrupt(self, run: AgentRun) -> None:
+        """把 ``interrupt_payload`` 清掉,``decision`` 挪进 ``msg_metadata`` 存档。
+
+        **语义统一为"decision 只在 awaiting 期间有值"**。run 一旦离开
+        awaiting(跑完 / 失败 / 被拒绝),``interrupt_payload`` 里的
+        plan / proposed_workers / worker_outputs / decision 就是**过期**
+        的 —— 前端拿到非空的 ``interrupt_payload`` 就渲染审批面板
+        (``TeamRunsPanel.handleSelectRun``),一个已经跑完的 run 不该
+        再显示"等你审批"。
+
+        decision 本身挪进 ``msg_metadata["decision"]`` 存档 —— 审计
+        需要知道"用户批准/拒绝了什么",但它不属于"当前还等着审批"这
+        个语义。
+
+        **注意别在 resume(approve / modify)之后清**:那会儿图还没
+        消费决策 —— ``state_graph.plan_review`` 是从
+        ``AgentRun.interrupt_payload['decision']`` 把决策读回来的。
+        """
+        payload = run.interrupt_payload or {}
+        decision = payload.get("decision")
+        if decision:
+            metadata = dict(run.msg_metadata or {})
+            metadata["decision"] = decision
+            run.msg_metadata = metadata
+        run.interrupt_payload = None
+
     def _apply_completion(
         self,
         run: AgentRun,
@@ -1300,6 +1329,8 @@ class TeamRunner:
         run.status = AgentRunStatus.COMPLETED
         run.final_answer = values.get("final_answer")
         run.awaiting_since_at = None
+        # 终态:审批面板不该再出现(中-5)。
+        self._clear_interrupt(run)
         metadata = dict(run.msg_metadata or {})
         metadata.update(
             {
@@ -1410,6 +1441,8 @@ class TeamRunner:
             run.status = AgentRunStatus.FAILED
             run.error_message = f"{type(exc).__name__}: {exc}"
             run.awaiting_since_at = None
+            # 终态:审批面板不该再出现(中-5)。
+            self._clear_interrupt(run)
             snapshot = self._snapshot(run)
             db.commit()
         except Exception:  # noqa: BLE001

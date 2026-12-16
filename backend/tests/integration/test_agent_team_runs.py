@@ -25,6 +25,8 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
+from tests.conftest import delete_fk_dependents  # noqa: E402
+
 # Transitive SQLAlchemy imports — FK 目标要注册进 Base.metadata。
 from lumen_models.external_app import ExternalApp, ExternalVisitor  # noqa: F401
 
@@ -198,6 +200,19 @@ def _cleanup(team_id: int, agent_ids: Optional[List[int]] = None) -> None:
         run_ids = [r.id for r in runs]
         conv_ids = {r.conversation_id for r in runs}
         thread_ids = [r.thread_id for r in runs if r.thread_id]
+        agent_id_set = set(agent_ids or [])
+
+        # 0. 先清**引用** conversations / messages / agents / agent_teams 的
+        #    日志与附属表 —— 它们都有 FK 指向上面那些表,不先删的话删
+        #    conversation / agent 会撞 MySQL 1451(Cannot delete or update
+        #    a parent row),清理直接失败,垃圾就留在 dev DB 里了。
+        delete_fk_dependents(
+            db,
+            conv_ids=conv_ids,
+            run_ids=run_ids,
+            agent_ids=agent_id_set,
+            team_id=team_id,
+        )
 
         # 1. messages
         if run_ids:
@@ -327,6 +342,111 @@ def test_post_runs_建run并分配per_run_thread_id(client, auth_header, team_se
     assert run["thread_id"].endswith(f"-run-{run['id']}")
     # thread_id 里带 run id → 同对话的不同 run 不共用 checkpoint
     assert f"-run-{run['id']}" in run["thread_id"]
+
+
+def test_run跑完后interrupt_payload被清空(client, auth_header, team_setup):
+    """中-5:run 跑完后 ``interrupt_payload`` 必须清空。
+
+    语义统一为"decision 只在 awaiting 期间有值"。之前跑完的 run 身上
+    还挂着审批 payload(plan + proposed_workers + decision)→ 前端
+    ``handleSelectRun`` 拿到非空的 ``interrupt_payload`` 就渲染审批
+    面板,一个**已经跑完**的 run 又显示"等你审批"。
+
+    decision 本身不丢 —— 挪进 ``msg_metadata`` 存档(审计要用)。
+    """
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        # 第一次 stream → 停在 plan 中断(awaiting 时 payload 有值)
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/resume",
+            json={"action": "approve"},
+            headers=auth_header,
+        )
+        # 第二次 stream → 跑完
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        assert run.status == "completed"
+        assert run.interrupt_payload is None, (
+            f"跑完的 run 不该还挂着 interrupt_payload: {run.interrupt_payload}"
+        )
+        # decision 挪进 msg_metadata,没丢
+        assert run.msg_metadata["decision"]["action"] == "approve"
+    finally:
+        db.close()
+
+
+def test_run失败后interrupt_payload被清空(client, auth_header, team_setup):
+    """中-5:run 失败后 ``interrupt_payload`` 同样要清。
+
+    失败也是终态 —— 审批面板不该再出现。让 ``persist`` 节点抛异常来
+    触发失败路径(worker 的异常被节点自己吞掉了,不会让整张图失败)。
+    """
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+
+    def _boom(state, config):
+        raise RuntimeError("persist 故意炸")
+
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/resume",
+            json={"action": "approve"},
+            headers=auth_header,
+        )
+        # 让 persist 节点抛异常 → 整张图失败 → run 落 failed
+        with patch("lumen_services.agents.state_graph.persist", _boom):
+            client.get(
+                f"/api/v1/agent-teams/{team_setup['team'].id}"
+                f"/runs/{run_id}/stream",
+                headers=auth_header,
+            )
+    finally:
+        decider.stop()
+        service.stop()
+
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        assert run.status == "failed", f"预期 failed,实际 {run.status}"
+        assert run.interrupt_payload is None, (
+            f"失败的 run 不该还挂着 interrupt_payload: {run.interrupt_payload}"
+        )
+    finally:
+        db.close()
 
 
 def test_post_runs_带幂等键重复提交返回同一条run(

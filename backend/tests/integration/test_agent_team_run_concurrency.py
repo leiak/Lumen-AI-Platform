@@ -28,6 +28,8 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
+from tests.conftest import delete_fk_dependents  # noqa: E402
+
 # Transitive SQLAlchemy imports — FK 目标要注册进 Base.metadata。
 from lumen_models.external_app import ExternalApp, ExternalVisitor  # noqa: F401
 
@@ -145,6 +147,18 @@ def _cleanup(team_id: int, agent_ids: Optional[List[int]] = None) -> None:
         run_ids = [r.id for r in runs]
         conv_ids = {r.conversation_id for r in runs}
         thread_ids = [r.thread_id for r in runs if r.thread_id]
+
+        # 先清**引用** conversations / messages / agents / agent_teams 的
+        # 日志与附属表 —— 它们有 FK 指向上面那些表,不先删的话删
+        # conversation / agent 会撞 MySQL 1451,清理直接失败,垃圾留在
+        # dev DB 里。
+        delete_fk_dependents(
+            db,
+            conv_ids=conv_ids,
+            run_ids=run_ids,
+            agent_ids=set(agent_ids or []),
+            team_id=team_id,
+        )
 
         if run_ids:
             db.query(Message).filter(Message.run_id.in_(run_ids)).delete(
