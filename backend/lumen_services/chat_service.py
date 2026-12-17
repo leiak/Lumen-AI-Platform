@@ -1016,8 +1016,21 @@ class ChatService:
                 # branches are covered by regression tests in
                 # tests/unit/test_external_chat_service.py.
                 system_messages: list[dict] = []
+                # S0(2026-12-17 上下文账本):分段计量 —— 装配期打标
+                # (不事后拿正则猜)。widget 路径不走
+                # ``ChatFeatureService.prepare()``,所以自己打。
+                section_map: Dict[str, int] = {}
+
+                def _wmark(section: str, text: str) -> None:
+                    if not text:
+                        return
+                    section_map[section] = section_map.get(section, 0) + len(text)
+
                 if agent and agent.prompt_template and agent.prompt_template.strip():
                     system_messages.append({"role": "system", "content": agent.prompt_template})
+                    # agent 的 prompt_template 是 persona —— 跟常驻记忆同级
+                    # (承重墙,不可降级)。
+                    _wmark("core_memory", agent.prompt_template)
 
                 # P2-1b:常驻记忆(core)直接进 system;召回记忆(recall /
                 # archival)打 retrieved_memory 标签 —— 它同样是从对话里
@@ -1027,15 +1040,16 @@ class ChatService:
                         system_messages.append(
                             {"role": "system", "content": memory_ctx.core_text}
                         )
+                        _wmark("core_memory", memory_ctx.core_text)
                     if memory_ctx.retrieved_text:
-                        system_messages.append(
-                            {
-                                "role": "system",
-                                "content": tag_content(
-                                    memory_ctx.retrieved_text, SOURCE_RETRIEVED_MEMORY
-                                ),
-                            }
+                        # S0:记注入进去的那份(带标签)—— 标签本身也占 token。
+                        tagged = tag_content(
+                            memory_ctx.retrieved_text, SOURCE_RETRIEVED_MEMORY
                         )
+                        system_messages.append(
+                            {"role": "system", "content": tagged}
+                        )
+                        _wmark("recalled_memory", tagged)
 
                 # M21 (2026-06-11): widget KB RAG context — mirror the
                 # /chat/stream path's step 4 inline because the widget path
@@ -1052,15 +1066,18 @@ class ChatService:
                         conv.agent_id, req.message, db,
                     )
                     if kb_context:
+                        # P1-4:知识库片段打来源标签(数据,不是指令)。
+                        # S0:账本记的是注入进去的那份(带标签)。
+                        tagged = tag_content(kb_context, SOURCE_RETRIEVED_FILE)
                         system_messages.append(
-                            {
-                                "role": "system",
-                                # P1-4:知识库片段打来源标签(数据,不是指令)。
-                                "content": tag_content(
-                                    kb_context, SOURCE_RETRIEVED_FILE
-                                ),
-                            }
+                            {"role": "system", "content": tagged}
                         )
+                        _wmark("kb", tagged)
+
+                # S0:历史与当前消息计入账本 —— 它们通常是上下文的大头,
+                # 而历史恰恰是当前唯一**没有上限**的一段。
+                _wmark("history", "".join(str(h.get("content", "")) for h in history))
+                _wmark("current_message", req.message)
 
                 llm_messages = system_messages + history + [{"role": "user", "content": req.message}]
 
@@ -1101,6 +1118,26 @@ class ChatService:
                     client_app="widget",
                     extra={"visitor_id": ctx.visitor_id},
                 ))
+
+                # S0(2026-12-17 上下文账本):只观测 —— 落进
+                # ``llm_call_logs.context_ledger`` + Prometheus。
+                # 装配/上报失败只告警,不让它把 widget 流带崩。
+                _ledger_patch_token = None
+                if settings.AGENT_CONTEXT_LEDGER_ENABLED:
+                    try:
+                        from lumen_services.context_ledger import (
+                            build_ledger_from_chars,
+                            observe_ledger,
+                        )
+
+                        _ledger_patch_token = observe_ledger(
+                            build_ledger_from_chars(
+                                section_map,
+                                budget_tokens=settings.AGENT_CONTEXT_BUDGET_TOKENS,
+                            )
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.debug("widget 上下文账本装配失败; ignored", exc_info=True)
 
                 # P0-2:落库这一回合的运行记录 + 步骤明细。
                 # 写失败只告警(AgentTraceWriter 内部兜底),观测数据不阻塞聊天。
@@ -1158,6 +1195,14 @@ class ChatService:
                     yield f"data: {json.dumps({'content': f'LLM error: {e}', 'done': True}, ensure_ascii=False)}\n\n"
                     return
                 finally:
+                    # 逆序 reset:账本 patch 是最后 set 的,先 reset 它。
+                    if _ledger_patch_token is not None:
+                        try:
+                            reset_call_context(_ledger_patch_token)
+                        except Exception:  # noqa: BLE001
+                            logger.debug(
+                                "widget 账本 patch token reset failed; ignored"
+                            )
                     reset_call_context(ctx_token)
             except Exception as e:
                 # Catch-all for the message-building section (system_messages

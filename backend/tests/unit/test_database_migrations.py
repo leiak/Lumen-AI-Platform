@@ -932,3 +932,37 @@ def test_ensure_model_configs_verifier_flag_is_idempotent():
     ensure_model_configs_verifier_flag()
     # 第二次调用必须不抛(列已在 → 直接 return)。
     ensure_model_configs_verifier_flag()
+
+
+def test_ensure_llm_call_logs_context_ledger_is_idempotent():
+    """S0: ``llm_call_logs.context_ledger`` 迁移必须幂等且列真的建出来。
+
+    上下文账本(``lumen_services/context_ledger.py``)按段记录一次请求的
+    prompt 体积 —— 这一列是落点。列**可空**:账本开关关着时是 NULL,
+    老行不受影响(H3:只加不改)。
+
+    这个 ``ensure_*`` 每次 uvicorn 启动都会跑 —— 第二次跑还去 ADD COLUMN
+    就会撞 MySQL 1060 "Duplicate column name",把服务起不来。
+    """
+    from lumen_core.database import ensure_llm_call_logs_context_ledger, engine
+    from sqlalchemy import text as sa_text
+
+    ensure_llm_call_logs_context_ledger()
+    # 第二遍必须成功 —— 每次 uvicorn boot 都会重跑这个迁移。
+    ensure_llm_call_logs_context_ledger()
+    ensure_llm_call_logs_context_ledger()
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            sa_text(
+                "SELECT COLUMN_NAME, IS_NULLABLE, DATA_TYPE FROM "
+                "INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'llm_call_logs' "
+                "AND COLUMN_NAME = 'context_ledger'"
+            )
+        ).fetchall()
+
+    assert rows, "context_ledger 列没建出来"
+    assert rows[0][1] == "YES", f"context_ledger 必须可空: {rows[0]}"
+    assert rows[0][2].lower() == "json", f"context_ledger 必须是 JSON 列: {rows[0]}"

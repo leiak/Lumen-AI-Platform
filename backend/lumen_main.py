@@ -514,6 +514,7 @@ def _run_ensure_migrations() -> None:
         ensure_stock_assets_table,
         ensure_stock_musics_table,
         ensure_llm_call_logs_table,
+        ensure_llm_call_logs_context_ledger,
         ensure_embedding_call_logs_table,
         ensure_soft_delete_columns,
         ensure_faq_entries_table,
@@ -636,6 +637,9 @@ def _run_ensure_migrations() -> None:
     ensure_stock_assets_table()  # M36.2.1: stock_assets (video素材库)
     ensure_stock_musics_table()  # M36.2.2: stock_musics (背景音乐库)
     ensure_llm_call_logs_table()  # M26: llm_call_logs
+    # S0 (2026-12-17): 上下文账本列 —— llm_call_logs 上的可空 JSON 列。
+    # 必须排在 ensure_llm_call_logs_table() 之后(表得先在)。
+    ensure_llm_call_logs_context_ledger()
     ensure_embedding_call_logs_table()  # M27: embedding_call_logs
     ensure_soft_delete_columns()  # M27: archived_at on llm + embedding logs
     ensure_faq_entries_table()  # M31: faq_entries (Q&A entry feature)

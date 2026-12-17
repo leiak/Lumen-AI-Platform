@@ -60,6 +60,16 @@ class LLMCallContext(NamedTuple):
     # Free-form metadata (visitor_id, kb_ids, etc.). Stored on the row's
     # ``extra`` JSON column.
     extra: Optional[Dict[str, Any]] = None
+    # S0(2026-12-17 上下文账本):本轮上下文的分段计量。
+    #
+    # 形状见 ``lumen_services/context_ledger.py::ContextLedger.to_dict()``:
+    # ``{"total_chars", "total_approx_tokens", "budget_tokens",
+    # "model_context_window", "over_budget", "sections":[…]}``。
+    #
+    # 由调用方在装配完上下文之后用 ``patch_call_context`` 补进来 ——
+    # 账本只有在"整条 prompt 都拼好了"之后才量得出来。
+    # 落库到 ``llm_call_logs.context_ledger`` 列(可空)。
+    context_ledger: Optional[Dict[str, Any]] = None
 
 
 # Default is None — outside a logged request, the wrapper simply skips

@@ -320,3 +320,101 @@ class TestRunWebSearchContract:
         feats._search_provider.search.side_effect = RuntimeError("ddg down")
         with pytest.raises(RuntimeError):
             feats._run_web_search("q")
+
+
+class TestSectionMap:
+    """S0(2026-12-17 上下文账本):分段计量在**装配期**打标。
+
+    ``PreparedContext.section_map`` = 段名 → 字符数。这是账本的输入 ——
+    账本只在"整条 prompt 都拼好了"之后才算得出它有多大。
+    """
+
+    def _request(self, **overrides):
+        from lumen_schemas.chat import ChatRequest
+        base = {"message": "hi"}
+        base.update(overrides)
+        return ChatRequest(**base)
+
+    def test_section_map_records_current_message(self, feats):
+        ctx = feats.prepare(history=[], request=self._request(message="hello"))
+        assert ctx.section_map.get("current_message") == len("hello")
+
+    def test_section_map_records_history(self, feats):
+        history = [
+            {"role": "user", "content": "abc"},
+            {"role": "assistant", "content": "de"},
+        ]
+        ctx = feats.prepare(history=history, request=self._request())
+        assert ctx.section_map.get("history") == len("abc") + len("de")
+
+    def test_section_map_records_thinking(self, feats):
+        ctx = feats.prepare(
+            history=[],
+            request=self._request(enable_thinking=True),
+        )
+        assert ctx.section_map.get("thinking", 0) > 0
+
+    def test_section_map_records_kb(self, feats, monkeypatch):
+        monkeypatch.setattr(
+            "lumen_services.chat_features.build_agent_kb_context_with_citations",
+            lambda agent_id, query, db, user=None: (
+                "## Knowledge Context\n[知识#1] kb body",
+                [
+                    {
+                        "citation_id": "知识#1",
+                        "kind": "knowledge",
+                        "ref_id": "chunk-1",
+                        "title": "Test KB",
+                        "snippet": "kb body",
+                    }
+                ],
+            ),
+        )
+        ctx = feats.prepare(history=[], request=self._request(), agent_id=42)
+        assert ctx.section_map.get("kb", 0) > 0
+        # 有数据块 → 护栏也会被计入
+        assert ctx.section_map.get("guardrail", 0) > 0
+
+    def test_section_map_is_empty_for_bare_request(self, feats):
+        """什么都没开的时候,不该凭空多出段。"""
+        ctx = feats.prepare(history=[], request=self._request())
+        assert set(ctx.section_map.keys()) == {"current_message"}
+
+    def test_section_map_total_equals_injected_length(self, feats):
+        """账本分段总和 = **实际注入**的消息长度(误差 0)。
+
+        spec A.5 第一条验收。账本要是比实际 prompt 大,降级就会算错
+        要降多少;要是小,就会以为没超预算。
+        """
+        ctx = feats.prepare(
+            history=[
+                {"role": "user", "content": "abc"},
+                {"role": "assistant", "content": "de"},
+            ],
+            request=self._request(enable_thinking=True),
+        )
+        injected = sum(len(str(m.content)) for m in ctx.messages)
+        assert sum(ctx.section_map.values()) == injected
+
+    def test_section_map_total_equals_injected_length_with_attachment(self, feats):
+        """带附件时也要对得上 —— 附件是**带标签**注入的,标签占 token。"""
+        from lumen_schemas.chat import AttachmentRef
+
+        ctx = feats.prepare(
+            history=[],
+            request=self._request(attachments=[
+                AttachmentRef(file_id="x", name="a.txt", size=1,
+                              mime_type="text/plain", content_text="BODY"),
+            ]),
+        )
+        injected = sum(len(str(m.content)) for m in ctx.messages)
+        assert sum(ctx.section_map.values()) == injected
+
+    def test_system_role_history_is_not_counted(self, feats):
+        """system 角色的历史在装配时被丢了 —— 账本不能把它算进去。"""
+        ctx = feats.prepare(
+            history=[{"role": "system", "content": "DROP"}],
+            request=self._request(),
+        )
+        assert "history" not in ctx.section_map
+        assert "DROP" not in "".join(str(m.content) for m in ctx.messages)

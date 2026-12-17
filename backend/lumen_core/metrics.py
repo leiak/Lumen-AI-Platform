@@ -259,6 +259,30 @@ postgres_health = Gauge(
     "1 = PG container healthy, 0 = unhealthy",
 )
 
+# ---- S0 上下文账本(2026-12-17 虚拟上下文方案) ----
+#
+# 「这一轮 prompt 到底被谁占满了」—— 之前完全看不到。
+#
+# 用 Histogram 而不是 Gauge:账本是**每次请求**的快照,Gauge 只能存
+# "最后一次"的值,请求一多就丢历史;Histogram 能按段给出分位数,
+# 才能回答"history 这段在 p95 里占多少"。
+#
+# label 只有 ``section``(固定 12 个取值 + "total")—— **不带 tenant_id**:
+# 段名是低基数枚举,租户不是;把租户塞进 label 会让 series 数随租户数
+# 线性膨胀,这是 Prometheus 指标的头号踩坑方式。租户维度靠
+# ``llm_call_logs.context_ledger`` 落库后按 SQL 聚合。
+lumen_context_tokens_approx = Histogram(
+    "lumen_context_tokens_approx",
+    "Approximate prompt tokens per LLM request, by context section "
+    '(section="total" = the whole assembled prompt)',
+    ["section"],
+    buckets=(256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072),
+)
+lumen_context_over_budget_total = Counter(
+    "lumen_context_over_budget_total",
+    "LLM requests whose assembled prompt exceeded the configured context budget",
+)
+
 
 # ---- /metrics 端点 helper ----
 
@@ -347,6 +371,9 @@ def reset_metrics_for_test() -> None:
         team_run_interrupt_total,
         team_checkpoint_write_seconds,
         postgres_health,
+        # S0 上下文账本(2026-12-17)
+        lumen_context_tokens_approx,
+        lumen_context_over_budget_total,
     )
     for metric in _LUMEN_METRICS:
         try:
@@ -380,6 +407,9 @@ __all__ = [
     "team_run_interrupt_total",
     "team_checkpoint_write_seconds",
     "postgres_health",
+    # S0 上下文账本(2026-12-17)
+    "lumen_context_tokens_approx",
+    "lumen_context_over_budget_total",
     "render_metrics",
     "get_metric_value",
     "reset_metrics_for_test",

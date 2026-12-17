@@ -135,6 +135,57 @@ async def test_astream_writes_one_row_with_full_content():
 
 
 @pytest.mark.asyncio
+async def test_context_ledger_lands_on_the_row():
+    """S0: 账本挂到调用上下文上 → 落进 ``llm_call_logs.context_ledger`` 列。
+
+    这一列是「上下文被谁占满了」的落点 —— 没有它,账本只在内存里飘一下。
+    """
+    from lumen_services.context_ledger import build_ledger_from_chars, observe_ledger
+
+    ledger = build_ledger_from_chars({"history": 400, "kb": 80})
+    ctx = _make_ctx()
+    token = set_call_context(ctx)
+    try:
+        # 装配完 prompt 之后才挂上去 —— 账本量的是"整条 prompt"。
+        observe_ledger(ledger)
+
+        inner = MagicMock()
+        async def fake_astream(messages, **kwargs):
+            chunk = MagicMock()
+            chunk.content = "ok"
+            chunk.tool_calls = []
+            chunk.response_metadata = {}
+            chunk.usage_metadata = None
+            yield chunk
+        inner.astream = fake_astream
+
+        proxy = LoggingChatModel(
+            inner,
+            model_type="ollama",
+            model_name="qwen2.5:7b",
+            temperature=0.7,
+        )
+        async for _ in proxy.astream([HumanMessage(content="hi")]):
+            pass
+
+        db = SessionLocal()
+        try:
+            row = db.query(LLMCallLog).filter(LLMCallLog.call_id == ctx.call_id).first()
+            assert row is not None
+            assert row.context_ledger is not None
+            assert row.context_ledger["total_approx_tokens"] == 120
+            assert row.context_ledger["over_budget"] is False
+            sections = {s["key"]: s for s in row.context_ledger["sections"]}
+            assert sections["history"]["approx_tokens"] == 100
+            assert sections["kb"]["approx_tokens"] == 20
+        finally:
+            db.close()
+    finally:
+        reset_call_context(token)
+        _delete_call(ctx.call_id)
+
+
+@pytest.mark.asyncio
 async def test_astream_no_active_context_is_transparent():
     """Outside a logged request, the wrapper must not write any row."""
     assert get_call_context() is None  # sanity

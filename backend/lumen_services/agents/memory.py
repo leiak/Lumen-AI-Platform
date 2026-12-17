@@ -25,6 +25,8 @@ import logging
 from enum import Enum
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
+from lumen_services.context_ledger import approx_tokens
+
 logger = logging.getLogger(__name__)
 
 
@@ -67,10 +69,11 @@ class MemoryPolicy(str, Enum):
 # Approximate token counter. We avoid pulling in tiktoken here (extra dep)
 # and just use the common "4 chars ≈ 1 token" heuristic, which is good
 # enough to keep the LLM context within budget.
-def _approx_tokens(text: str) -> int:
-    if not text:
-        return 0
-    return max(1, len(text) // 4)
+#
+# 单一真相源在 ``lumen_services/context_ledger.py::approx_tokens`` ——
+# 上下文账本(S0)也要用同一套估算,两份启发式各自漂移会让账本数字和
+# 实际裁剪行为对不上。这里保留私有名,调用点一行都不用改。
+_approx_tokens = approx_tokens
 
 
 def _filter_valid(messages: Sequence[Mapping[str, Any]]) -> List[MessageDict]:

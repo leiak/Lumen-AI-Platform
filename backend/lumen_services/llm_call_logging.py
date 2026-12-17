@@ -348,6 +348,8 @@ class LLMCallLoggingService:
                     request_ip=ctx.request_ip,
                     user_agent=ctx.user_agent,
                     extra=ctx.extra,
+                    # S0(2026-12-17):上下文账本 —— 没有就是 NULL。
+                    context_ledger=ctx.context_ledger,
                 )
 
             # call_id 上有 UNIQUE 索引,而同一个 request-level context 会被

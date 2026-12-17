@@ -300,6 +300,19 @@ class Settings(BaseSettings):
     #
     # 默认开。关掉 = 回到 2026-12-17 之前的行为(仅用于回退排查)。
     AGENT_SECURITY_TAGS_ENABLED: bool = True
+    # AGENT_CONTEXT_LEDGER_ENABLED: 是否给每次 LLM 请求装配「上下文账本」
+    # (见 ``lumen_services/context_ledger.py``)—— 把拼出来的 prompt 按段
+    # 计量,落库到 ``llm_call_logs.context_ledger``,并打到 Prometheus。
+    #
+    # **只观测,不改行为**:账本是旁路统计,不动 prompt、不动模型输入、
+    # 不动输出。默认开 —— 关掉只是看不到账本,其它一切照旧。
+    AGENT_CONTEXT_LEDGER_ENABLED: bool = True
+    # AGENT_CONTEXT_BUDGET_TOKENS: 上下文预算(近似 token,「4 字符 ≈ 1 token」)。
+    # 0 = 不设预算 —— 既不判定超预算,也不出降级计划(不猜预算)。
+    #
+    # 这条**目前只是观测口径**:超预算会被计数上报,但上下文**不会被裁剪**。
+    # 真正的强制降级是 S5(默认关,按 agent 逐个开启),不在本条生效。
+    AGENT_CONTEXT_BUDGET_TOKENS: int = 0
     # AGENT_VERIFIER_ENABLED: 是否在**高风险工具**执行后跑接地校验器
     # (CRITIC,见 lumen_services/agent_verifier.py)。当前覆盖 http 写操作
     # + text2sql —— 有副作用、且结果直接影响答案正确性。

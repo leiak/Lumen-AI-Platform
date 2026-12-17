@@ -90,6 +90,15 @@ class LLMCallLog(BaseModel):
     extra_params: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     input_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)
     input_tokens_estimate: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # S0(2026-12-17 上下文账本):本轮上下文的**分段计量**。
+    #
+    # 形状见 ``lumen_services/context_ledger.py::ContextLedger.to_dict()``:
+    # ``{"total_chars", "total_approx_tokens", "budget_tokens",
+    # "model_context_window", "over_budget",
+    # "sections": [{"key", "chars", "approx_tokens", …}]}``。
+    #
+    # 可空 —— 账本开关关着 / 这条路径没装配账本时是 NULL,老行不受影响。
+    context_ledger: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # === 出参(完整存) ===
     response_content: Mapped[str | None] = mapped_column(Text, nullable=True)

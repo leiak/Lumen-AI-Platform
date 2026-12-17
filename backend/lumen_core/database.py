@@ -1870,6 +1870,28 @@ def ensure_llm_call_logs_table() -> None:
         ))
 
 
+def ensure_llm_call_logs_context_ledger() -> None:
+    """S0 (2026-12-17): add ``context_ledger`` JSON column to ``llm_call_logs``.
+
+    上下文账本(见 ``lumen_services/context_ledger.py``)按段记录一次请求的
+    prompt 体积 —— 现在项目里各处只有**局部**上限(召回记忆 4000 字符 /
+    core 块 2000 字符 / KB top-3),没有任何一处把它们加起来;历史消息在
+    管线 B 里更是全量加载。这一列是"上下文到底被谁占满了"的落点。
+
+    列**可空**:账本开关关着时是 NULL,老行不受影响。
+
+    幂等:``_column_exists`` 守卫 —— 每次 uvicorn 启动都跑,第二遍是
+    no-op。回归见 ``tests/unit/test_database_migrations.py``。
+    """
+    if _column_exists("llm_call_logs", "context_ledger"):
+        return
+    with engine.begin() as conn:
+        conn.execute(text(
+            "ALTER TABLE llm_call_logs "
+            "ADD COLUMN context_ledger JSON NULL"
+        ))
+
+
 def ensure_generated_images_table() -> None:
     """Create ``generated_images`` table if it doesn't exist.
 

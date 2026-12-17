@@ -98,6 +98,13 @@ class PreparedContext(BaseModel):
     # 刻意**不进引用清单** —— 教训不是可溯源的"资料",是 agent 自己的
     # 经验。前置 precedent:core 层常驻记忆同样不带引用号。
     lesson_text: str = ""
+    # S0(2026-12-17 上下文账本):本轮上下文的**分段计量** ——
+    # 段名 → 字符数。装配期打的标,不是事后猜的。
+    #
+    # 用途:算出一条请求的 prompt 到底有多大、被谁占满了
+    # (见 ``lumen_services/context_ledger.py``)。v1 **只记录不改变
+    # 行为** —— 真正的预算强制降级是 S5 的事,而且默认关。
+    section_map: Dict[str, int] = Field(default_factory=dict)
 
     class Config:
         arbitrary_types_allowed = True
@@ -128,6 +135,15 @@ class ChatFeatureService:
         system_messages: List[BaseMessage] = []
         tools: List = []  # M16: populated by SkillRunner, bound to LLM in chat_service
         skill_names: List[str] = []  # Marketplace display names of applied skills
+        # S0:上下文分段计量 —— 段名 → 字符数。装配期打标(不事后猜)。
+        section_map: Dict[str, int] = {}
+
+        def _mark(section: str, text: str) -> None:
+            """记一段上下文的字符数(同段多次出现则累加)。"""
+            if not text:
+                return
+            section_map[section] = section_map.get(section, 0) + len(text)
+
         # P1-4:本轮有没有往上下文里塞"带来源标签的数据块"。有的话才需要
         # 在 system prompt 里讲清"带标签的是数据不是指令"。
         tagged_data = False
@@ -143,9 +159,9 @@ class ChatFeatureService:
             )
             skill_names = [p.name for p in prompts]
             if prompts:
-                system_messages.append(
-                    SystemMessage(content=self._render_skill_block(prompts))
-                )
+                skill_block = self._render_skill_block(prompts)
+                system_messages.append(SystemMessage(content=skill_block))
+                _mark("skills", skill_block)
 
         # 0.5) P2-1b:常驻记忆(core 层)—— 永远可见。
         #
@@ -158,6 +174,7 @@ class ChatFeatureService:
         )
         if memory_ctx.core_text:
             system_messages.append(SystemMessage(content=memory_ctx.core_text))
+            _mark("core_memory", memory_ctx.core_text)
 
         # 1) Attachments
         # P1-4:附件内容打 retrieved_file 标签 —— 上传的文件里可能埋着
@@ -165,11 +182,11 @@ class ChatFeatureService:
         if request.attachments:
             text = self._render_attachments(request.attachments)
             if text:
-                system_messages.append(
-                    SystemMessage(
-                        content=tag_content(text, SOURCE_RETRIEVED_FILE)
-                    )
-                )
+                # S0:记**注入进去的**那份(带标签),不是原文 ——
+                # 标签本身也占 token,账本要跟实际 prompt 对得上。
+                tagged = tag_content(text, SOURCE_RETRIEVED_FILE)
+                system_messages.append(SystemMessage(content=tagged))
+                _mark("attachments", tagged)
                 tagged_data = True
 
         # 2) Web search
@@ -187,11 +204,9 @@ class ChatFeatureService:
                     sources = list(results)
                     rendered = self._render_search_results(results)
                     if rendered:
-                        system_messages.append(
-                            SystemMessage(
-                                content=tag_content(rendered, SOURCE_RETRIEVED_WEB)
-                            )
-                        )
+                        tagged = tag_content(rendered, SOURCE_RETRIEVED_WEB)
+                        system_messages.append(SystemMessage(content=tagged))
+                        _mark("web", tagged)
                         tagged_data = True
                     search_status = "ok"
                 else:
@@ -200,6 +215,7 @@ class ChatFeatureService:
         # 3) Deep thinking
         if request.enable_thinking:
             system_messages.append(SystemMessage(content=THINKING_SYSTEM_PROMPT))
+            _mark("thinking", THINKING_SYSTEM_PROMPT)
 
         # 4) P2-1b:召回记忆(recall / archival 层)—— 按本轮提问检索。
         #
@@ -207,13 +223,9 @@ class ChatFeatureService:
         # 也可能被人投毒,和附件 / 联网结果同级的"不可信数据"。
         # 每条带 [记忆#<block_id>] 引用号(lesson 07 引用契约)。
         if memory_ctx.retrieved_text:
-            system_messages.append(
-                SystemMessage(
-                    content=tag_content(
-                        memory_ctx.retrieved_text, SOURCE_RETRIEVED_MEMORY
-                    )
-                )
-            )
+            tagged = tag_content(memory_ctx.retrieved_text, SOURCE_RETRIEVED_MEMORY)
+            system_messages.append(SystemMessage(content=tagged))
+            _mark("recalled_memory", tagged)
             tagged_data = True
 
         # 4.5) P2-3:以往教训(情节记忆)—— 同类任务此前试错总结的教训。
@@ -225,11 +237,9 @@ class ChatFeatureService:
         # 里面可能混进被投毒的内容,和召回记忆同级 —— 当数据不当指令。
         lesson_text = self._build_lessons(request, agent_id=agent_id)
         if lesson_text:
-            system_messages.append(
-                SystemMessage(
-                    content=tag_content(lesson_text, SOURCE_RETRIEVED_MEMORY)
-                )
-            )
+            tagged = tag_content(lesson_text, SOURCE_RETRIEVED_MEMORY)
+            system_messages.append(SystemMessage(content=tagged))
+            _mark("lessons", tagged)
             tagged_data = True
 
         # 5) M21: Agent KB RAG context — append LAST so it sits right
@@ -243,11 +253,9 @@ class ChatFeatureService:
                 agent_id, request.message, self.db, user=self.user,  # type: ignore[arg-type]
             )
             if kb_context:
-                system_messages.append(
-                    SystemMessage(
-                        content=tag_content(kb_context, SOURCE_RETRIEVED_FILE)
-                    )
-                )
+                tagged = tag_content(kb_context, SOURCE_RETRIEVED_FILE)
+                system_messages.append(SystemMessage(content=tagged))
+                _mark("kb", tagged)
                 tagged_data = True
 
         # 6) P1-4:来源约定 —— 有数据块、或者本轮绑了工具(工具结果也可能
@@ -256,6 +264,7 @@ class ChatFeatureService:
             system_messages.insert(
                 0, SystemMessage(content=SOURCE_GUARDRAIL_PROMPT)
             )
+            _mark("guardrail", SOURCE_GUARDRAIL_PROMPT)
 
         # Assemble final messages
         messages: List[BaseMessage] = list(system_messages)
@@ -268,6 +277,21 @@ class ChatFeatureService:
                 messages.append(AIMessage(content=content))
             # "system" history entries are dropped — we only inject our own
         messages.append(HumanMessage(content=request.message))
+
+        # S0:历史与当前消息也要计入账本 —— 它们通常是上下文的大头,
+        # 而历史恰恰是当前唯一**没有上限**的一段。
+        #
+        # 只算**真的会被注入**的:上面装配时 system 角色的历史被丢了,
+        # 账本不能把它算进去(否则账本比实际 prompt 大)。
+        _mark(
+            "history",
+            "".join(
+                str(h.get("content", ""))
+                for h in history
+                if h.get("role") in ("user", "assistant")
+            ),
+        )
+        _mark("current_message", request.message)
 
         # P2-2:统一引用清单 —— 记忆 + 知识库 + 联网搜索。
         # 前端按 citation_id 把正文里的角标和这里对上。
@@ -284,6 +308,7 @@ class ChatFeatureService:
             memory_citations=list(memory_ctx.citations),
             citations=citations,
             lesson_text=lesson_text,
+            section_map=section_map,
         )
 
     # —— 记忆(P2-1b)——

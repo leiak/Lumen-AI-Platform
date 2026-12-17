@@ -51,6 +51,13 @@ from lumen_api.v1.memory import verify_conversation
 from lumen_services.document_parser import DocumentParser
 from lumen_services.chat_features import ChatFeatureService
 from lumen_services.skill_recommender import SkillRecommender
+# S0(2026-12-17 上下文账本):只观测 —— 把拼好的 prompt 按段计量。
+from lumen_services.context_ledger import (
+    apply_ledger_to_span,
+    build_ledger_from_chars,
+    observe_ledger,
+)
+from lumen_core.config import settings
 from lumen_models.chat import Conversation, Message as MessageModel
 from lumen_schemas.common import SingleResponse
 
@@ -408,6 +415,8 @@ async def chat_stream(
         # 再 reset 原 token(逆序 reset 才不会把旧值留下来)。
         _ctx_patch_token: Optional[Any] = None
         _emb_patch_token: Optional[Any] = None
+        # S0(2026-12-17 上下文账本):账本 patch 的 token —— 同样要逆序 reset。
+        _ledger_patch_token: Optional[Any] = None
 
         try:
             service = ChatService()
@@ -600,6 +609,26 @@ async def chat_stream(
                     }
                     user_msg.msg_metadata = json.dumps(user_msg_meta, ensure_ascii=False)
                     db.commit()
+
+                # S0(2026-12-17 上下文账本):整条 prompt 拼好了,现在才算得出
+                # 它有多大、被谁占满了。分段是**装配期**打的标
+                # (``chat_features.prepare()`` 里的 ``section_map``),
+                # 不是事后拿正则猜的。
+                #
+                # **只观测**:不动 prompt、不动模型输入、不动输出。账本会
+                # 落进 ``llm_call_logs.context_ledger``,并打到 Prometheus。
+                # 装配/上报失败只告警 —— 观测不该把对话带崩(H5)。
+                if settings.AGENT_CONTEXT_LEDGER_ENABLED:
+                    try:
+                        _ledger = build_ledger_from_chars(
+                            ctx.section_map,
+                            tools=ctx.tools,
+                            budget_tokens=settings.AGENT_CONTEXT_BUDGET_TOKENS,
+                        )
+                        _ledger_patch_token = observe_ledger(_ledger)
+                        apply_ledger_to_span(_ledger, _endpoint_span)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("上下文账本装配失败; ignored", exc_info=True)
             except Exception as e:
                 _endpoint_status = "error"
                 yield f"data: {json.dumps({'type': 'error', 'content': f'Feature prep error: {str(e)}', 'done': True})}\n\n"
@@ -928,6 +957,12 @@ async def chat_stream(
                     reset_embedding_context(_emb_patch_token)
                 except Exception:  # noqa: BLE001
                     logger.debug("embedding context patch token reset failed; ignored")
+            # S0:账本 patch 是最后 set 的,最先 reset(逆序)。
+            if _ledger_patch_token is not None:
+                try:
+                    reset_call_context(_ledger_patch_token)
+                except Exception:  # noqa: BLE001
+                    logger.debug("context ledger patch token reset failed; ignored")
             if _ctx_patch_token is not None:
                 try:
                     reset_call_context(_ctx_patch_token)
