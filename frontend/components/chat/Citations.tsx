@@ -6,6 +6,21 @@ import { FileTextOutlined, LinkOutlined } from "@ant-design/icons";
 import { CITATION_KIND_LABELS } from "@/lib/citation-markers";
 import type { CitationSource } from "@/types/chat";
 
+/**
+ * 从记忆引用里解析出**记忆块 id**。
+ *
+ * 后端 `Citation.from_memory` 把 block_id 写进 `ref_id`(字符串),角标编号
+ * `citation_id` 是 `记忆#550` —— 两者指向同一个号。优先用 `ref_id`,
+ * 退回从角标里抠。
+ */
+function memoryBlockIdOf(citation: CitationSource): number | null {
+  const raw =
+    citation.ref_id ?? citation.citation_id?.split("#")[1] ?? null;
+  if (raw == null) return null;
+  const n = Number(String(raw).replace(/^#/, ""));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 interface CitationsProps {
   sources: CitationSource[];
   /**
@@ -63,6 +78,24 @@ export function CitationPreviewModal({
             {citation.url && (
               <a href={citation.url} target="_blank" rel="noopener noreferrer">
                 <LinkOutlined /> 打开原链接
+              </a>
+            )}
+            {/*
+              S4:记忆来源多一条「查看记忆块详情」入口 —— 深链到
+              /dashboard/memory/blocks?block_id=N,那里能看到正文、版本链
+              和来源引用,还能标记失效。
+
+              纯**新增**:原来的角标点击行为(弹 snippet 弹窗)一个字没动。
+              记忆的 block id 藏在 `ref_id` 里(后端 Citation.from_memory
+              写的),`citation_id` 里的编号也是同一个号。
+            */}
+            {citation.kind === "memory" && memoryBlockIdOf(citation) != null && (
+              <a
+                href={`/dashboard/memory/blocks?block_id=${memoryBlockIdOf(citation)}`}
+                data-testid="citation-memory-deep-link"
+                style={{ marginLeft: 12 }}
+              >
+                <LinkOutlined /> 查看记忆块详情
               </a>
             )}
           </div>

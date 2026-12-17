@@ -119,10 +119,18 @@ const menuItems = [
       { path: "/dashboard/eval/runs", name: "评测运行" },
     ],
   },
+  // S4(2026-12-17 虚拟上下文方案 · 提案 D)—— 记忆管理拆 parent + 1 child。
+  // parent path = /dashboard/memory 是**老的**对话记忆页(M15 全局上下文),
+  // **不动**(老用户的书签 + 现有测试都指着它);新增的「记忆块」页挂在
+  // 下面 —— 分层记忆(core / recall / archival)的查看 / 纠错入口。
+  // children 不含 parent path,避免 ProLayout "Duplicated key" 警告(同 eval 组模式)。
   {
     path: "/dashboard/memory",
     name: "记忆管理",
     icon: <ClockCircleOutlined />,
+    children: [
+      { path: "/dashboard/memory/blocks", name: "记忆块" },
+    ],
   },
   // M30b 2.0 (2026-09-07): 工作流拆 4 子页 + sidebar 4 menu items。
   // parent path = /dashboard/workflow 即 list 页(ProLayout child[0]

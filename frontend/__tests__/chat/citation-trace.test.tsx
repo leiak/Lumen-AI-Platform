@@ -122,4 +122,16 @@ describe("Citations 角标列表", () => {
     // 内部弹窗没开
     expect(document.querySelector(".ant-modal")).toBeNull();
   });
+
+  it("S4:记忆来源的溯源弹窗里带「查看记忆块详情」深链", () => {
+    render(<Citations sources={citations} />, { wrapper: TestWrapper });
+    // 点第一个角标(记忆)—— 弹出溯源弹窗
+    fireEvent.click(
+      document.querySelectorAll(".chat-citation-chip")[0] as HTMLElement,
+    );
+    const link = screen.getByTestId("citation-memory-deep-link");
+    expect(link.getAttribute("href")).toBe(
+      "/dashboard/memory/blocks?block_id=550",
+    );
+  });
 });
