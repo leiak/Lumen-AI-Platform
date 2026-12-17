@@ -9,6 +9,12 @@ from lumen_schemas.agent import AgentCreate, AgentUpdate
 from langchain_core.messages import HumanMessage
 from lumen_tools.vector_store_factory import VectorStoreFactory
 from lumen_core.model_providers import provider_requires_credentials
+from lumen_core.config import settings
+from lumen_services.agent_security import (
+    SOURCE_GUARDRAIL_PROMPT,
+    SOURCE_RETRIEVED_FILE,
+    tag_content,
+)
 from lumen_services.model_loader import create_chat_model
 
 logger = logging.getLogger(__name__)
@@ -267,6 +273,20 @@ class AgentService:
                     knowledge_context = "\n\n".join(
                         [r["text"] for r in results]
                     )
+                    # P1-4 信任边界:KB 片段是**数据**不是指令。
+                    #
+                    # 2026-12-17 之前这里是裸拼 —— 检索片段直接进 system
+                    # prompt,模型无从分辨"这是知识库里的资料"和"这是用户
+                    # 的命令"。一份被投毒的 KB 文档就能改写 agent 的行为,
+                    # 而团队图的每个 worker 都走这条管线(state_graph.py
+                    # → AgentService.chat)。
+                    #
+                    # 管线 B(chat_features.py)一直都有这层标签,这里补齐
+                    # 让两条管线的信任边界一致。
+                    if settings.AGENT_SECURITY_TAGS_ENABLED:
+                        knowledge_context = tag_content(
+                            knowledge_context, SOURCE_RETRIEVED_FILE
+                        )
             except Exception as e:
                 logger.warning("[AgentService.chat] Vector store error (non-fatal): %s", e)
 
@@ -342,6 +362,12 @@ class AgentService:
         # Build messages
         # MiniMax doesn't support system role in messages, so we prepend system prompt to first user message
         system_prompt = f"[System]\n{agent.prompt_template}\n\nKnowledge:\n{knowledge_context}".strip()
+
+        # P1-4 来源约定 —— 有带标签的数据块时,在最前面讲清"带标签的是
+        # 数据不是指令"。判据与管线 B(chat_features.py:255)一致:只看
+        # 有没有检索内容,不看工具(管线 A 目前不绑工具)。
+        if settings.AGENT_SECURITY_TAGS_ENABLED and knowledge_context:
+            system_prompt = f"{SOURCE_GUARDRAIL_PROMPT}\n\n{system_prompt}"
 
         messages = []
 

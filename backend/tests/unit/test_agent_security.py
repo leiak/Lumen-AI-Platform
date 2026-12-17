@@ -8,6 +8,7 @@ import pytest
 
 from lumen_services.agent_security import (
     HTTP_WRITE_METHODS,
+    SOURCE_GUARDRAIL_PROMPT,
     SOURCE_RETRIEVED_FILE,
     SOURCE_RETRIEVED_WEB,
     SOURCE_TOOL_OUTPUT,
@@ -62,6 +63,30 @@ def test_tag_content_empty_returns_empty():
 
 def test_extract_tagged_blocks_on_untagged_text():
     assert extract_tagged_blocks("just plain text") == []
+
+
+def test_guardrail_has_no_parseable_tag_literal():
+    """护栏文案里不能出现可被解析成"开标签"的字面量。
+
+    ``_TAG_RE`` 的配对规则是「第一个开标签 ↔ 第一个闭标签」。护栏文案
+    里如果写了 ``<lumen-source source="...">`` 这样的示例,它在 prompt 里
+    就是第一个开标签 —— 后面真正的检索内容(管线 A 把整条 system prompt
+    拼成一条消息)会被错配成「示例 ↔ 真实内容的闭标签」,真实内容的
+    source 变成 ``...``,正文还捎带上 system prompt 段落。
+
+    这个不变量必须锁死:以后有人"顺手"把示例加回文案,测试要红。
+    """
+    assert extract_tagged_blocks(SOURCE_GUARDRAIL_PROMPT) == []
+    # 更严格:护栏里根本不该出现带 source 属性的完整开标签。
+    assert 'source="' not in SOURCE_GUARDRAIL_PROMPT
+
+
+def test_guardrail_does_not_steal_a_real_tag_pairing():
+    """护栏 + 真实标签在同一条消息里时,真实标签的 source 不能被抢走。"""
+    real = tag_content("订单总额是 12345 元", SOURCE_RETRIEVED_FILE)
+    combined = f"{SOURCE_GUARDRAIL_PROMPT}\n\n{real}"
+    blocks = extract_tagged_blocks(combined)
+    assert blocks == [(SOURCE_RETRIEVED_FILE, "订单总额是 12345 元")]
 
 
 def test_collect_untrusted_content_skips_user_message():

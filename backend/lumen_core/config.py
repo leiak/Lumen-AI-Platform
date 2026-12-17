@@ -288,6 +288,18 @@ class Settings(BaseSettings):
     # 默认开 —— 误报只影响副作用工具(脚本执行 / http 写操作 / text2sql /
     # MCP),读操作不受影响;关掉就等于放弃了间接注入防护。
     AGENT_PVE_ENABLED: bool = True
+    # AGENT_SECURITY_TAGS_ENABLED: 是否给**检索类内容**打来源标签
+    # (``<lumen-source source="...">``),并在有标签内容时于 system prompt
+    # 最前面插入"内容来源约定"。
+    #
+    # 这条覆盖**管线 A**(lumen_services/agent_service.py —— 单 agent 对话
+    # 与团队图的 worker 都走这条)。管线 B(chat_features.py)本来就一直
+    # 打标签。2026-12-17 之前管线 A 是裸拼:KB 片段直接 ``"\n\n".join()``
+    # 进 system prompt,既没有标签也没有来源约定 —— 团队 run 的 worker
+    # 因此完全裸奔在间接注入面下。
+    #
+    # 默认开。关掉 = 回到 2026-12-17 之前的行为(仅用于回退排查)。
+    AGENT_SECURITY_TAGS_ENABLED: bool = True
     # AGENT_VERIFIER_ENABLED: 是否在**高风险工具**执行后跑接地校验器
     # (CRITIC,见 lumen_services/agent_verifier.py)。当前覆盖 http 写操作
     # + text2sql —— 有副作用、且结果直接影响答案正确性。
