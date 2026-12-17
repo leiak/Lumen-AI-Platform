@@ -1417,6 +1417,63 @@ class TeamRunner:
             "interrupt_payload": None,
         }
 
+    def _drop_orphan_user_message(self, db: Session, run_id: int) -> None:
+        """删掉"没有回答"的那条 user message(中-8)。
+
+        **为什么会有孤儿**:``load_context`` 在图的**开头**就 commit 了
+        user message,``persist`` 在图的**末尾**才 commit assistant
+        message —— 两次独立的事务。中间任何一步失败(LLM 挂了 /
+        persist 写失败 / 连接断了),就会留下一条**没有回答的 user
+        message**:会话列表里多出半截轮次,用户看着像"消息发出去了但
+        没人理"。
+
+        失败是终态 → 把那条孤儿 user message 一起清掉,让"失败"在数据
+        上是干净的(没有半个轮次)。**用户输入没丢** —— 它在
+        ``AgentRun.msg_metadata["request"]["user_message"]`` 里,run
+        记录还留着(带 error_message),排查 / 重试都拿得到。
+
+        **只在没有 assistant message 时才删**:assistant 在了说明这一轮
+        其实写完了(失败发生在更后面的收尾步骤,比如落终态时 DB 抖
+        了一下),那不是孤儿。
+
+        **不在 awaiting 状态时删**:HiTL 中断时图是"正常停在审批点",
+        user message 单独存在是对的 —— 它正等着用户批。
+        """
+        from lumen_models.chat import Message
+
+        try:
+            has_assistant = (
+                db.query(Message.id)
+                .filter(
+                    Message.run_id == run_id,
+                    Message.role == "assistant",
+                )
+                .first()
+            )
+            if has_assistant is not None:
+                return
+            deleted = (
+                db.query(Message)
+                .filter(
+                    Message.run_id == run_id,
+                    Message.role == "user",
+                )
+                .delete(synchronize_session=False)
+            )
+            if deleted:
+                logger.info(
+                    "dropped orphan user message of failed run %s "
+                    "(%s row(s))",
+                    run_id, deleted,
+                )
+        except Exception:  # noqa: BLE001
+            # 清理失败不该把"标记失败"这条主流程也带崩 —— 孤儿 message
+            # 只是脏数据,run 状态才是关键。
+            logger.warning(
+                "failed to drop orphan user message of run %s",
+                run_id, exc_info=True,
+            )
+
     def _mark_failed_by_id(
         self, db: Session, run_id: int, exc: BaseException
     ) -> None:
@@ -1443,6 +1500,9 @@ class TeamRunner:
             run.awaiting_since_at = None
             # 终态:审批面板不该再出现(中-5)。
             self._clear_interrupt(run)
+            # 中-8:把"没有回答"的 user message 一起清掉 —— 跟状态
+            # 落在同一个事务里,失败在数据上是干净的。
+            self._drop_orphan_user_message(db, run_id)
             snapshot = self._snapshot(run)
             db.commit()
         except Exception:  # noqa: BLE001

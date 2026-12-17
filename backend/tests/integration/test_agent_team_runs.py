@@ -449,6 +449,106 @@ def test_run失败后interrupt_payload被清空(client, auth_header, team_setup)
         db.close()
 
 
+def test_run失败后不留孤儿user_message(client, auth_header, team_setup):
+    """中-8:run 失败 → 那条"没有回答"的 user message 也要清掉。
+
+    ``load_context`` 在图的**开头**就 commit 了 user message,
+    ``persist`` 在图的**末尾**才 commit assistant message —— 两次独立
+    的事务。中间失败(这里让 persist 抛异常)就会留下一条**没有回答**
+    的 user message:会话列表里多出半截轮次,用户看着像"消息发出去了
+    但没人理"。
+
+    失败是终态 → 那条孤儿 message 一起清掉(跟状态落在同一事务里)。
+    **用户输入没丢** —— 还在 run 的 ``msg_metadata`` 里。
+    """
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+
+    def _boom(state, config):
+        raise RuntimeError("persist 故意炸")
+
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        with patch("lumen_services.agents.state_graph.persist", _boom):
+            client.get(
+                f"/api/v1/agent-teams/{team_setup['team'].id}"
+                f"/runs/{run_id}/stream",
+                headers=auth_header,
+            )
+    finally:
+        decider.stop()
+        service.stop()
+
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+    from lumen_models.chat import Message
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        assert run.status == "failed", f"预期 failed,实际 {run.status}"
+        assert run.error_message
+
+        msgs = db.query(Message).filter(Message.run_id == run_id).all()
+        assert msgs == [], (
+            f"失败的 run 不该留下孤儿 message:{[(m.role, m.content) for m in msgs]}"
+        )
+        # 用户输入没丢 —— 在 run 的 msg_metadata 里。
+        assert run.msg_metadata["request"]["user_message"] == "hello"
+    finally:
+        db.close()
+
+
+def test_有assistant消息时孤儿清理不动user_message(
+    client, auth_header, team_setup
+):
+    """中-8:assistant message 在 → user message 不是孤儿,不能删。
+
+    那一轮其实写完了(失败发生在更后面的收尾步骤),删掉 user message
+    反而会让对话少半截。
+    """
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+    from lumen_models.chat import Message
+    from lumen_services.agents.runner import TeamRunner
+
+    db = SessionLocal()
+    try:
+        before = db.query(Message).filter(Message.run_id == run_id).all()
+        assert {m.role for m in before} == {"user", "assistant"}
+
+        run_row = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        runner = TeamRunner(db, run_row.tenant_id, run_row.user_id)
+        runner._drop_orphan_user_message(db, run_id)
+
+        after = db.query(Message).filter(Message.run_id == run_id).all()
+        assert {m.role for m in after} == {"user", "assistant"}, (
+            "assistant 在的时候 user message 不能被当成孤儿删掉"
+        )
+    finally:
+        db.close()
+
+
 def test_post_runs_带幂等键重复提交返回同一条run(
     client, auth_header, team_setup, tmp_user
 ):
