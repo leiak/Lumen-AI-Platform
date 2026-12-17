@@ -41,6 +41,15 @@ class AgentCreate(AgentBase):
     tool_choice_required: Optional[bool] = False
     allowed_tools: Optional[List[str]] = []
 
+    # S5(2026-12-18 上下文预算强制降级):per-agent 开关 —— **三态**。
+    #
+    #   不传 / null = 继承全局 ``AGENT_CONTEXT_BUDGET_ENFORCED``;
+    #   true        = 该 agent 强制开降级;
+    #   false       = 该 agent 强制关降级。
+    #
+    # 默认 None → 落库 NULL → 继承全局 → 与 S5 之前行为逐字节相同(H1)。
+    context_budget_enforced: Optional[bool] = None
+
 
 class AgentUpdate(BaseModel):
     name: Optional[str] = None
@@ -62,6 +71,17 @@ class AgentUpdate(BaseModel):
     tool_choice: Optional[str] = None
     tool_choice_required: Optional[bool] = None
     allowed_tools: Optional[List[str]] = None
+
+    # S5(2026-12-18 上下文预算强制降级):per-agent 开关 —— **三态**。
+    #
+    #   不传  = 不动这一行;
+    #   true  = 该 agent 强制开降级;
+    #   false = 该 agent 强制关降级;
+    #   null  = 回到「继承全局开关」。
+    #
+    # 「没传」和「显式传 null」是两回事 —— service 层靠
+    # ``model_fields_set`` 区分(见 ``AgentService.update_agent``)。
+    context_budget_enforced: Optional[bool] = None
 
     # M21: 新增 ↓
     knowledge_base_ids: Optional[List[int]] = None
@@ -142,6 +162,10 @@ class AgentResponse(AgentBase):
     tool_choice: Optional[str] = "auto"
     tool_choice_required: Optional[bool] = False
     allowed_tools: Optional[List[str]] = []
+
+    # S5:per-agent 的上下文预算强制降级开关 —— ``None`` = 继承全局
+    # ``AGENT_CONTEXT_BUDGET_ENFORCED``。
+    context_budget_enforced: Optional[bool] = None
 
     # M21: 新增 ↓
     knowledge_bases: List[KBRef] = Field(default_factory=list)

@@ -352,6 +352,27 @@ lumen_memory_stale_hits_total = Counter(
 )
 
 
+# ---- S5 上下文预算强制降级(2026-12-18 虚拟上下文方案) ----
+#
+# 「超预算之后到底降了什么」—— 降级执行了才知道有没有用。
+#
+# label 是两个低基数枚举:
+#   ``section`` —— 被降的段(history / recalled_memory / kb / lessons / ...);
+#   ``action``  —— 动作(summarize / drop_tail / reduce_top_k / collapse /
+#                  drop_all)。
+# **不带 tenant_id**(同 S0/S2/S3 的理由:租户维度靠 llm_call_logs 落库聚合)。
+lumen_context_degradation_total = Counter(
+    "lumen_context_degradation_total",
+    "Context degradation steps actually applied, by section and action",
+    ["section", "action"],
+)
+lumen_context_degraded_tokens = Histogram(
+    "lumen_context_degraded_tokens",
+    "Approximate prompt tokens reclaimed by context degradation, per request",
+    buckets=(0, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384),
+)
+
+
 # ---- /metrics 端点 helper ----
 
 
@@ -452,6 +473,9 @@ def reset_metrics_for_test() -> None:
         lumen_memory_core_slots_total,
         lumen_memory_conflict_slots_total,
         lumen_memory_stale_hits_total,
+        # S5 上下文预算强制降级(2026-12-18)
+        lumen_context_degradation_total,
+        lumen_context_degraded_tokens,
     )
     for metric in _LUMEN_METRICS:
         try:
@@ -498,6 +522,8 @@ __all__ = [
     "lumen_memory_core_slots_total",
     "lumen_memory_conflict_slots_total",
     "lumen_memory_stale_hits_total",
+    "lumen_context_degradation_total",
+    "lumen_context_degraded_tokens",
     "render_metrics",
     "get_metric_value",
     "reset_metrics_for_test",

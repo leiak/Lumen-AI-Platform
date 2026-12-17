@@ -313,6 +313,27 @@ class Settings(BaseSettings):
     # 这条**目前只是观测口径**:超预算会被计数上报,但上下文**不会被裁剪**。
     # 真正的强制降级是 S5(默认关,按 agent 逐个开启),不在本条生效。
     AGENT_CONTEXT_BUDGET_TOKENS: int = 0
+    # AGENT_CONTEXT_BUDGET_ENFORCED: 是否**真正执行**上下文降级
+    # (见 ``lumen_services/context_budget.py``)——
+    #   False = 只算账、只上报,上下文**一个字符都不动**(默认);
+    #   True  = 超预算时按降级序列裁上下文。
+    #
+    # **默认关**(H1:默认行为不变)。开启方式是 per-agent 的:
+    # ``agents.context_budget_enforced`` 三态 ——
+    #   NULL = 继承本开关;True = 该 agent 强制开;False = 该 agent 强制关。
+    #
+    # 降级**永不碰** core_memory / guardrail / current_message / tools ——
+    # 那四段是承重墙,砍了等于改变 agent 的人格或能力。
+    AGENT_CONTEXT_BUDGET_ENFORCED: bool = False
+    # AGENT_CONTEXT_BUDGET_LLM_SUMMARY: 历史摘要用不用**模型**。
+    #
+    #   False = 确定性摘要(每条取前 120 字预览拼成一条)—— 默认。
+    #   True  = 调 agent 自己的模型把更早的对话压成一段话。
+    #
+    # 默认 False 的理由:降级发生在**请求关键路径**上,再插一次 LLM
+    # 调用会把延迟、成本、失败率都翻倍。确定性摘要已经能把历史压掉
+    # 90%,而「脉络还在」这个目标它满足得了。
+    AGENT_CONTEXT_BUDGET_LLM_SUMMARY: bool = False
     # AGENT_MEMORY_GUARD_MODE: 记忆**写入侧**护栏的模式
     # (见 ``lumen_services/memory_hygiene.py``)——
     #   off   = 完全不扫描(排查用);

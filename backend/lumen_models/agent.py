@@ -43,6 +43,19 @@ class Agent(BaseModel):
     # is reachable.)
     memory_compression: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
+    # --- S5 上下文预算强制降级(2026-12-18)---
+    #
+    # 三态:NULL = 继承全局开关 ``AGENT_CONTEXT_BUDGET_ENFORCED``;
+    # True = 该 agent 强制开启降级;False = 该 agent 强制关闭。
+    #
+    # 可空是刻意的 —— 存量行全是 NULL,行为与 S5 之前**逐字节相同**
+    # (H1:默认行为不变)。用 ``AgentUpdate.model_fields_set`` 区分
+    # 「没传」和「显式传 null(= 回到继承)」—— 见
+    # ``lumen_services/agent_service.py::update_agent``。
+    context_budget_enforced: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, default=None
+    )
+
     # --- Tool choice (Task 8) ---
     # Which subset of the agent's configured tools is exposed to the LLM
     # on a given turn. Valid values:

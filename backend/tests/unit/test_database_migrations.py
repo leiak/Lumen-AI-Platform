@@ -966,3 +966,40 @@ def test_ensure_llm_call_logs_context_ledger_is_idempotent():
     assert rows, "context_ledger 列没建出来"
     assert rows[0][1] == "YES", f"context_ledger 必须可空: {rows[0]}"
     assert rows[0][2].lower() == "json", f"context_ledger 必须是 JSON 列: {rows[0]}"
+
+
+def test_ensure_agents_context_budget_enforced_is_idempotent():
+    """S5: ``agents.context_budget_enforced`` 迁移必须幂等且列真的建出来。
+
+    per-agent 的上下文预算强制降级开关是**三态** —— 存量行必须全是
+    NULL(继承全局开关),这样 S5 之前的行为逐字节不变(H1)。
+
+    列**可空**:全局开关关着时是 NULL,老行不受影响(H3:只加不改)。
+
+    这个 ``ensure_*`` 每次 uvicorn 启动都会跑 —— 第二次跑还去 ADD COLUMN
+    就会撞 MySQL 1060 "Duplicate column name",把服务起不来。
+    """
+    from lumen_core.database import ensure_agents_context_budget_enforced, engine
+    from sqlalchemy import text as sa_text
+
+    ensure_agents_context_budget_enforced()
+    # 第二遍必须成功 —— 每次 uvicorn boot 都会重跑这个迁移。
+    ensure_agents_context_budget_enforced()
+    ensure_agents_context_budget_enforced()
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            sa_text(
+                "SELECT COLUMN_NAME, IS_NULLABLE, DATA_TYPE FROM "
+                "INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'agents' "
+                "AND COLUMN_NAME = 'context_budget_enforced'"
+            )
+        ).fetchall()
+
+    assert rows, "context_budget_enforced 列没建出来"
+    assert rows[0][1] == "YES", f"context_budget_enforced 必须可空: {rows[0]}"
+    assert rows[0][2].lower() in {"tinyint", "boolean"}, (
+        f"context_budget_enforced 必须是布尔列: {rows[0]}"
+    )

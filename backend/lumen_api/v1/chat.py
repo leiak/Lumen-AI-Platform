@@ -449,6 +449,9 @@ async def chat_stream(
             base_url = None
             api_key = None
             temperature = 0.7
+            # S5:agent 对象 —— per-agent 的上下文预算开关
+            # (``agents.context_budget_enforced`` 三态)要从它身上读。
+            agent = None
 
             if request.agent_id:
                 from lumen_models.agent import Agent
@@ -599,6 +602,9 @@ async def chat_stream(
                     # P2-1b:会话作用域的记忆靠 conversation_id 定位 ——
                     # 少了它,session scope 的记忆永远读不到。
                     conversation_id=conv_id,
+                    # S5:per-agent 的上下文预算开关要从 agent 身上读
+                    # (三态:NULL 继承全局 / True 强制开 / False 强制关)。
+                    agent=agent,
                 )
 
                 # Persist attachment metadata (name/size/mime only — NOT content_text)

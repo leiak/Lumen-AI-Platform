@@ -2065,6 +2065,40 @@ def ensure_agent_kb_retrieval_config() -> None:
         )
 
 
+def ensure_agents_context_budget_enforced() -> None:
+    """S5: add nullable ``context_budget_enforced`` column to ``agents``.
+
+    三态开关:
+
+    - ``NULL``    —— 继承全局 ``AGENT_CONTEXT_BUDGET_ENFORCED``;
+    - ``TRUE``    —— 该 agent 强制开启上下文降级;
+    - ``FALSE``   —— 该 agent 强制关闭(即使全局开着)。
+
+    刻意**可空且不回落**:存量行全是 NULL,行为与 S5 之前逐字节相同
+    (H1 默认行为不变)。要"回到继承"就显式写 NULL。
+
+    幂等:``_column_exists`` 守住 ALTER —— 跑两次第二次不抛
+    (回归测试见 ``tests/unit/test_database_migrations.py``)。
+
+    失败不拦启动:记日志返回,下次启动重试(MySQL MDL 被陈旧 worker 占着
+    是常态 —— 见 MEMORY.md "taskkill /F" 那条)。
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    try:
+        with engine.begin() as conn:
+            if not _column_exists("agents", "context_budget_enforced"):
+                conn.execute(text(
+                    "ALTER TABLE agents "
+                    "ADD COLUMN context_budget_enforced TINYINT(1) NULL"
+                ))
+    except Exception:
+        logger.exception(
+            "ensure_agents_context_budget_enforced failed; "
+            "will retry on next startup"
+        )
+
+
 def ensure_embedding_call_logs_table() -> None:
     """M27: create ``embedding_call_logs`` table + composite indexes if missing.
 

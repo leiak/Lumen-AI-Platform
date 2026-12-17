@@ -1,4 +1,4 @@
-from typing import AsyncGenerator, Optional, List, Dict, Any
+from typing import AsyncGenerator, Optional, List, Dict, Any, Tuple
 import json
 import logging
 import time
@@ -20,6 +20,10 @@ from lumen_core.genai_semconv import (
     content_opt_in,
 )
 from lumen_services.model_loader import create_chat_model
+from lumen_services.context_budget import (
+    filter_memory_citations_by_text,
+    resolve_enforcement,
+)
 from lumen_services.agent_security import (
     SOURCE_RETRIEVED_FILE,
     SOURCE_RETRIEVED_MEMORY,
@@ -107,6 +111,110 @@ def _latest_user_request(messages: Optional[List[Any]]) -> str:
         if isinstance(content, str) and content.strip():
             return content
     return ""
+
+
+#: S5:widget 路径上可降级的段(与 ``chat_features`` 那边同一张表)。
+#:
+#: ``core_memory`` / ``guardrail`` / ``current_message`` / ``tools``
+#: **不在表里** —— 承重段,永不动(spec A.2)。
+_DEGRADABLE_SECTIONS: Tuple[str, ...] = (
+    "skills",
+    "attachments",
+    "web",
+    "thinking",
+    "recalled_memory",
+    "lessons",
+    "kb",
+)
+
+
+def _budget_enforced_for(agent: Any) -> bool:
+    """本次 widget 请求要不要真的降级(全局开关 + per-agent 三态)。"""
+    return resolve_enforcement(
+        agent, global_enabled=settings.AGENT_CONTEXT_BUDGET_ENFORCED
+    )
+
+
+def _enforce_widget_context_budget(
+    *,
+    system_messages: List[Dict[str, Any]],
+    section_keys: List[str],
+    history: List[Dict[str, Any]],
+    section_map: Dict[str, int],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
+    """按预算降级 widget 路径的上下文。
+
+    widget 路径不走 ``ChatFeatureService.prepare()``,自己拼 system
+    message —— 所以降级也自己装一遍。**规则是同一套**
+    (``lumen_services/context_budget.py``),两处不会漂移。
+
+    Args:
+        system_messages: 已装配的 system 消息(``{"role","content"}``)。
+        section_keys: 每条 system message 属于哪一段(与之一一对应)。
+        history: 会话历史。
+        section_map: 各段的字符数(S0 打的标)。
+
+    Returns:
+        ``(新 system 消息, 新历史, 降级详情)``。没降级时原样返回。
+    """
+    from lumen_services.context_budget import (
+        BudgetSection,
+        enforce_context_budget,
+        observe_degradation,
+    )
+
+    indexed = [
+        (idx, BudgetSection(key=key, text=str(msg.get("content") or "")))
+        for idx, (key, msg) in enumerate(zip(section_keys, system_messages))
+        if key in _DEGRADABLE_SECTIONS
+    ]
+    # 不可降级段的字符数 —— 它们照样占预算,账本必须算上。
+    extra = {
+        k: v
+        for k, v in section_map.items()
+        if k not in _DEGRADABLE_SECTIONS and k != "history"
+    }
+    history_items = [
+        {"role": str(h.get("role")), "content": str(h.get("content") or "")}
+        for h in history
+        if str(h.get("role")) in ("user", "assistant")
+    ]
+
+    outcome = enforce_context_budget(
+        sections=[sec for _, sec in indexed],
+        history=history_items,
+        budget_tokens=settings.AGENT_CONTEXT_BUDGET_TOKENS,
+        extra_char_counts=extra,
+    )
+    observe_degradation(outcome)
+    if not outcome.changed:
+        return system_messages, history, {}
+
+    degraded_by_index = {
+        idx: sec for (idx, _), sec in zip(indexed, outcome.sections)
+    }
+    new_system: List[Dict[str, Any]] = []
+    for idx, msg in enumerate(system_messages):
+        sec = degraded_by_index.get(idx)
+        if sec is None:
+            new_system.append(msg)
+            continue
+        if not sec.text:
+            continue  # 整段丢掉
+        if sec.text != msg.get("content"):
+            new_system.append({"role": "system", "content": sec.text})
+        else:
+            new_system.append(msg)
+
+    # 历史摘要(role=system)挪到 system 段末尾 —— 摘要放在保留的轮次
+    # 之前,别夹在对话中间。
+    summary_msgs = [h for h in outcome.history if h.get("role") == "system"]
+    kept_history = [h for h in outcome.history if h.get("role") != "system"]
+    new_system.extend(
+        {"role": "system", "content": h.get("content", "")} for h in summary_msgs
+    )
+
+    return new_system, kept_history, outcome.to_dict()
 
 
 class ChatService:
@@ -1016,6 +1124,9 @@ class ChatService:
                 # branches are covered by regression tests in
                 # tests/unit/test_external_chat_service.py.
                 system_messages: list[dict] = []
+                # S5:每条 system message 属于哪一段(与 ``system_messages``
+                # 等长同序)—— 降级时才知道该动哪一条。
+                system_section_keys: list[str] = []
                 # S0(2026-12-17 上下文账本):分段计量 —— 装配期打标
                 # (不事后拿正则猜)。widget 路径不走
                 # ``ChatFeatureService.prepare()``,所以自己打。
@@ -1028,6 +1139,7 @@ class ChatService:
 
                 if agent and agent.prompt_template and agent.prompt_template.strip():
                     system_messages.append({"role": "system", "content": agent.prompt_template})
+                    system_section_keys.append("core_memory")
                     # agent 的 prompt_template 是 persona —— 跟常驻记忆同级
                     # (承重墙,不可降级)。
                     _wmark("core_memory", agent.prompt_template)
@@ -1040,6 +1152,7 @@ class ChatService:
                         system_messages.append(
                             {"role": "system", "content": memory_ctx.core_text}
                         )
+                        system_section_keys.append("core_memory")
                         _wmark("core_memory", memory_ctx.core_text)
                     if memory_ctx.retrieved_text:
                         # S0:记注入进去的那份(带标签)—— 标签本身也占 token。
@@ -1049,6 +1162,7 @@ class ChatService:
                         system_messages.append(
                             {"role": "system", "content": tagged}
                         )
+                        system_section_keys.append("recalled_memory")
                         _wmark("recalled_memory", tagged)
 
                 # M21 (2026-06-11): widget KB RAG context — mirror the
@@ -1072,6 +1186,7 @@ class ChatService:
                         system_messages.append(
                             {"role": "system", "content": tagged}
                         )
+                        system_section_keys.append("kb")
                         _wmark("kb", tagged)
 
                 # S0:历史与当前消息计入账本 —— 它们通常是上下文的大头,
@@ -1080,6 +1195,44 @@ class ChatService:
                 _wmark("current_message", req.message)
 
                 llm_messages = system_messages + history + [{"role": "user", "content": req.message}]
+
+                # S5(2026-12-18 上下文预算强制降级):**默认关**。
+                #
+                # 开关 = 全局 ``AGENT_CONTEXT_BUDGET_ENFORCED`` + per-agent
+                # 三态 ``agents.context_budget_enforced``(NULL 继承 /
+                # True 强制开 / False 强制关)。**关着的时候下面这段一行
+                # 都不执行**,prompt 逐字节不变(H1)。
+                #
+                # 降级失败不许把 widget 流带崩 —— 失败 = 不降级(H5)。
+                if _budget_enforced_for(agent):
+                    try:
+                        (
+                            _w_system,
+                            _w_history,
+                            _w_degradation,
+                        ) = _enforce_widget_context_budget(
+                            system_messages=system_messages,
+                            section_keys=system_section_keys,
+                            history=history,
+                            section_map=section_map,
+                        )
+                        llm_messages = (
+                            _w_system
+                            + _w_history
+                            + [{"role": "user", "content": req.message}]
+                        )
+                        # 降级砍掉的召回记忆,引用清单也得跟着裁 ——
+                        # 否则模型能引用一个它**从没见过的**片段。
+                        if memory_ctx is not None and memory_ctx.citations:
+                            memory_ctx.citations = filter_memory_citations_by_text(
+                                memory_ctx.citations,
+                                [str(m.get("content") or "") for m in llm_messages],
+                            )
+                    except Exception:  # noqa: BLE001
+                        logger.warning(
+                            "widget 上下文降级失败,本轮不降级(降级是增强,不是聊天的前提)",
+                            exc_info=True,
+                        )
 
                 # P2-1c:本轮用户输入进记忆(conversation memory + recall 层)。
                 # 与 /chat/stream 对齐:先落库,再让模型回话。

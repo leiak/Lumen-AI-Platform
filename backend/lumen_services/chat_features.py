@@ -15,12 +15,13 @@ Each layer is independent and degrades silently on failure.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from lumen_core.config import settings
 from lumen_schemas.chat import AttachmentRef, ChatRequest
 from lumen_schemas.citations import (
     CITATION_SNIPPET_CHARS,
@@ -34,6 +35,10 @@ from lumen_services.agent_security import (
     SOURCE_RETRIEVED_MEMORY,
     SOURCE_RETRIEVED_WEB,
     tag_content,
+)
+from lumen_services.context_budget import (
+    filter_citations_by_text,
+    filter_memory_citations_by_text,
 )
 from lumen_services.memory_blocks import DEFAULT_TOP_K
 from lumen_services.memory_context import MemoryContext, build_memory_context
@@ -111,6 +116,11 @@ class PreparedContext(BaseModel):
     # **只观测**:不改 prompt、不改输出。空 dict = 本轮没有记忆装配
     # (或健康观测被关掉)。
     memory_health: Dict[str, Any] = Field(default_factory=dict)
+    # S5(2026-12-18 上下文预算强制降级):本轮**实际执行**的降级详情
+    # (降了几段、回收了多少 token、每一步的动作)。
+    #
+    # 空 dict = 本轮没有降级(开关关着,或上下文本来就没超预算)。
+    degradation: Dict[str, Any] = Field(default_factory=dict)
 
     class Config:
         arbitrary_types_allowed = True
@@ -137,8 +147,12 @@ class ChatFeatureService:
         *,  # M21: keyword-only
         agent_id: Optional[int] = None,
         conversation_id: Optional[int] = None,
+        agent: Any = None,
     ) -> PreparedContext:
         system_messages: List[BaseMessage] = []
+        # S5:每条 system message 属于哪一段 —— 降级时才知道该动哪一条。
+        # 与 ``system_messages`` **等长同序**。
+        system_section_keys: List[str] = []
         tools: List = []  # M16: populated by SkillRunner, bound to LLM in chat_service
         skill_names: List[str] = []  # Marketplace display names of applied skills
         # S0:上下文分段计量 —— 段名 → 字符数。装配期打标(不事后猜)。
@@ -167,6 +181,7 @@ class ChatFeatureService:
             if prompts:
                 skill_block = self._render_skill_block(prompts)
                 system_messages.append(SystemMessage(content=skill_block))
+                system_section_keys.append("skills")
                 _mark("skills", skill_block)
 
         # 0.5) P2-1b:常驻记忆(core 层)—— 永远可见。
@@ -180,6 +195,7 @@ class ChatFeatureService:
         )
         if memory_ctx.core_text:
             system_messages.append(SystemMessage(content=memory_ctx.core_text))
+            system_section_keys.append("core_memory")
             _mark("core_memory", memory_ctx.core_text)
 
         # 1) Attachments
@@ -192,6 +208,7 @@ class ChatFeatureService:
                 # 标签本身也占 token,账本要跟实际 prompt 对得上。
                 tagged = tag_content(text, SOURCE_RETRIEVED_FILE)
                 system_messages.append(SystemMessage(content=tagged))
+                system_section_keys.append("attachments")
                 _mark("attachments", tagged)
                 tagged_data = True
 
@@ -212,6 +229,7 @@ class ChatFeatureService:
                     if rendered:
                         tagged = tag_content(rendered, SOURCE_RETRIEVED_WEB)
                         system_messages.append(SystemMessage(content=tagged))
+                        system_section_keys.append("web")
                         _mark("web", tagged)
                         tagged_data = True
                     search_status = "ok"
@@ -221,6 +239,7 @@ class ChatFeatureService:
         # 3) Deep thinking
         if request.enable_thinking:
             system_messages.append(SystemMessage(content=THINKING_SYSTEM_PROMPT))
+            system_section_keys.append("thinking")
             _mark("thinking", THINKING_SYSTEM_PROMPT)
 
         # 4) P2-1b:召回记忆(recall / archival 层)—— 按本轮提问检索。
@@ -231,6 +250,7 @@ class ChatFeatureService:
         if memory_ctx.retrieved_text:
             tagged = tag_content(memory_ctx.retrieved_text, SOURCE_RETRIEVED_MEMORY)
             system_messages.append(SystemMessage(content=tagged))
+            system_section_keys.append("recalled_memory")
             _mark("recalled_memory", tagged)
             tagged_data = True
 
@@ -245,6 +265,7 @@ class ChatFeatureService:
         if lesson_text:
             tagged = tag_content(lesson_text, SOURCE_RETRIEVED_MEMORY)
             system_messages.append(SystemMessage(content=tagged))
+            system_section_keys.append("lessons")
             _mark("lessons", tagged)
             tagged_data = True
 
@@ -261,6 +282,7 @@ class ChatFeatureService:
             if kb_context:
                 tagged = tag_content(kb_context, SOURCE_RETRIEVED_FILE)
                 system_messages.append(SystemMessage(content=tagged))
+                system_section_keys.append("kb")
                 _mark("kb", tagged)
                 tagged_data = True
 
@@ -270,18 +292,26 @@ class ChatFeatureService:
             system_messages.insert(
                 0, SystemMessage(content=SOURCE_GUARDRAIL_PROMPT)
             )
+            system_section_keys.insert(0, "guardrail")
             _mark("guardrail", SOURCE_GUARDRAIL_PROMPT)
 
         # Assemble final messages
         messages: List[BaseMessage] = list(system_messages)
-        for h in history:
-            role = h.get("role")
-            content = h.get("content", "")
-            if role == "user":
-                messages.append(HumanMessage(content=content))
-            elif role == "assistant":
-                messages.append(AIMessage(content=content))
-            # "system" history entries are dropped — we only inject our own
+        # 只留**真的会被注入**的历史轮次(system 角色的历史条目一律丢掉
+        # —— 我们只注入自己的 system message)。S5 的降级也在这份列表上做。
+        history_items: List[Dict[str, str]] = [
+            {
+                "role": str(h.get("role")),
+                "content": str(h.get("content", "")),
+            }
+            for h in history
+            if h.get("role") in ("user", "assistant")
+        ]
+        for h in history_items:
+            if h["role"] == "user":
+                messages.append(HumanMessage(content=h["content"]))
+            else:
+                messages.append(AIMessage(content=h["content"]))
         messages.append(HumanMessage(content=request.message))
 
         # S0:历史与当前消息也要计入账本 —— 它们通常是上下文的大头,
@@ -289,14 +319,7 @@ class ChatFeatureService:
         #
         # 只算**真的会被注入**的:上面装配时 system 角色的历史被丢了,
         # 账本不能把它算进去(否则账本比实际 prompt 大)。
-        _mark(
-            "history",
-            "".join(
-                str(h.get("content", ""))
-                for h in history
-                if h.get("role") in ("user", "assistant")
-            ),
-        )
+        _mark("history", "".join(h["content"] for h in history_items))
         _mark("current_message", request.message)
 
         # P2-2:统一引用清单 —— 记忆 + 知识库 + 联网搜索。
@@ -307,17 +330,176 @@ class ChatFeatureService:
         )
         citations.extend(kb_citations)
         citations.extend(self._build_web_citations(sources))
+        memory_citations: List[Dict[str, Any]] = list(memory_ctx.citations)
+
+        # S5(2026-12-18 上下文预算强制降级):**默认关**。
+        #
+        # 开关 = 全局 ``AGENT_CONTEXT_BUDGET_ENFORCED`` + per-agent 三态
+        # ``agents.context_budget_enforced``(NULL 继承 / True 强制开 /
+        # False 强制关)。**关着的时候下面这段一行都不执行**,prompt
+        # 逐字节不变(H1)。
+        #
+        # 降级失败不许把聊天带崩 —— 整个块 try/except,失败 = 不降级(H5)。
+        degradation: Dict[str, Any] = {}
+        if self._budget_enforced(agent):
+            try:
+                messages, history_items, degradation = self._enforce_budget(
+                    system_messages=system_messages,
+                    section_keys=system_section_keys,
+                    history_items=history_items,
+                    request=request,
+                    tools=tools,
+                    agent=agent,
+                    section_map=section_map,
+                )
+                # 降级砍掉了某些召回记忆 / KB 片段 —— 它们的角标也从
+                # 正文里消失了,引用清单必须跟着裁,否则模型能引用一个
+                # 它**从没见过的**片段(引用契约的漏洞)。
+                blob = [str(m.content) for m in messages]
+                citations = filter_citations_by_text(citations, blob)
+                memory_citations = filter_memory_citations_by_text(
+                    memory_citations, blob
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "上下文预算降级失败,本轮不降级(降级是增强,不是聊天的前提)",
+                    exc_info=True,
+                )
 
         return PreparedContext(
             messages=messages, sources=sources, search_status=search_status,
             tools=tools, skill_names=skill_names,
-            memory_citations=list(memory_ctx.citations),
+            memory_citations=memory_citations,
             citations=citations,
             lesson_text=lesson_text,
             section_map=section_map,
             # S3:记忆健康快照(只观测,见 memory_health.py)。
             memory_health=memory_ctx.health.span_attributes(),
+            # S5:本轮实际执行的降级(默认关 → 空 dict)。
+            degradation=degradation,
         )
+
+    # —— S5:上下文预算强制降级 ——
+
+    #: 可降级的段(与 ``SECTION_POLICIES`` 的可降级段一致)。
+    #:
+    #: ``core_memory`` / ``guardrail`` / ``current_message`` / ``tools``
+    #: **不在表里** —— 它们是承重段,永不动(spec A.2)。
+    _DEGRADABLE_SECTIONS: Tuple[str, ...] = (
+        "skills",
+        "attachments",
+        "web",
+        "thinking",
+        "recalled_memory",
+        "lessons",
+        "kb",
+    )
+
+    @staticmethod
+    def _budget_enforced(agent: Any) -> bool:
+        """本次请求要不要真的降级(全局开关 + per-agent 三态)。"""
+        from lumen_services.context_budget import resolve_enforcement
+
+        return resolve_enforcement(
+            agent, global_enabled=settings.AGENT_CONTEXT_BUDGET_ENFORCED
+        )
+
+    def _enforce_budget(
+        self,
+        *,
+        system_messages: List[BaseMessage],
+        section_keys: List[str],
+        history_items: List[Dict[str, str]],
+        request: ChatRequest,
+        tools: List,
+        agent: Any,
+        section_map: Dict[str, int],
+    ) -> Tuple[List[BaseMessage], List[Dict[str, str]], Dict[str, Any]]:
+        """按预算降级上下文,返回 (新消息列表, 新历史, 降级详情)。
+
+        降级**只改可降级的段**和历史 —— 承重段(``core_memory`` /
+        ``guardrail`` / ``current_message`` / ``tools``)原样保留。
+        """
+        from lumen_services.context_budget import (
+            BudgetSection,
+            enforce_context_budget,
+            observe_degradation,
+        )
+
+        # 可降级段 —— 用**索引**记住每段对应哪条 message,降完原样装回。
+        indexed: List[Tuple[int, BudgetSection]] = [
+            (
+                idx,
+                BudgetSection(key=key, text=str(msg.content)),
+            )
+            for idx, (key, msg) in enumerate(zip(section_keys, system_messages))
+            if key in self._DEGRADABLE_SECTIONS
+        ]
+
+        # 不可降级段的字符数 —— 它们照样占预算,账本必须算上。
+        extra = {
+            k: v
+            for k, v in section_map.items()
+            if k not in self._DEGRADABLE_SECTIONS and k != "history"
+        }
+
+        # 历史摘要器:默认用确定性摘要(降级在请求关键路径上,不能再插
+        # 一次 LLM 调用)。开了 ``AGENT_CONTEXT_BUDGET_LLM_SUMMARY``
+        # 才走模型摘要。
+        summarizer: Optional[Callable[[List[Dict[str, str]]], str]] = None
+        if settings.AGENT_CONTEXT_BUDGET_LLM_SUMMARY and agent is not None:
+            def _llm_summary(messages: List[Dict[str, str]]) -> str:
+                from lumen_services.agents.memory import summarize_for_compression
+
+                return summarize_for_compression(self.db, agent, messages)
+
+            summarizer = _llm_summary
+
+        outcome = enforce_context_budget(
+            sections=[sec for _, sec in indexed],
+            history=history_items,
+            budget_tokens=settings.AGENT_CONTEXT_BUDGET_TOKENS,
+            extra_char_counts=extra,
+            tools=tools,
+            summarizer=summarizer,
+        )
+        observe_degradation(outcome)
+        if not outcome.changed:
+            return system_messages, history_items, {}
+
+        degraded_by_index = {
+            idx: sec for (idx, _), sec in zip(indexed, outcome.sections)
+        }
+
+        # 重建 system 段:被整段丢掉的 message 直接不装配。
+        new_system: List[BaseMessage] = []
+        for idx, msg in enumerate(system_messages):
+            sec = degraded_by_index.get(idx)
+            if sec is None:
+                new_system.append(msg)
+                continue
+            if not sec.text:
+                continue
+            if sec.text != msg.content:
+                new_system.append(SystemMessage(content=sec.text))
+            else:
+                new_system.append(msg)
+
+        # 重建完整消息列表:system 段 → 历史(含摘要) → 当前消息。
+        new_messages: List[BaseMessage] = list(new_system)
+        for h in outcome.history:
+            role = h.get("role")
+            content = h.get("content", "")
+            if role == "user":
+                new_messages.append(HumanMessage(content=content))
+            elif role == "assistant":
+                new_messages.append(AIMessage(content=content))
+            elif role == "system":
+                # 历史摘要(system 角色)—— 位置在保留的轮次之前。
+                new_messages.append(SystemMessage(content=content))
+        new_messages.append(HumanMessage(content=request.message))
+
+        return new_messages, outcome.history, outcome.to_dict()
 
     # —— 记忆(P2-1b)——
 

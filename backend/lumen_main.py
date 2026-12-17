@@ -501,6 +501,7 @@ def _run_ensure_migrations() -> None:
         ensure_messages_time_index,
         ensure_marketplace_type_column,
         ensure_agent_kb_retrieval_config,
+        ensure_agents_context_budget_enforced,
         ensure_model_configs_image_flag,
         ensure_model_configs_tts_subtitle_flags,
         ensure_model_configs_video_flag,
@@ -624,6 +625,9 @@ def _run_ensure_migrations() -> None:
     ensure_messages_time_index()  # 2.1 C.9: aggregate_service 真算 messages
     ensure_marketplace_type_column()
     ensure_agent_kb_retrieval_config()  # M21: agents.kb_retrieval_config
+    # S5 (2026-12-18): agents.context_budget_enforced —— per-agent
+    # 上下文预算强制降级开关(NULL = 继承全局)。
+    ensure_agents_context_budget_enforced()
     ensure_model_configs_image_flag()  # M22: model_configs.is_image_generation
     ensure_model_configs_tts_subtitle_flags()  # M35: model_configs.is_tts + is_subtitle_generation
     ensure_model_configs_video_flag()  # M36: model_configs.is_video

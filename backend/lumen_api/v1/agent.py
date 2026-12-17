@@ -60,6 +60,9 @@ def _to_agent_response(agent: Agent) -> dict:
         "tool_choice": agent.tool_choice or "auto",
         "tool_choice_required": bool(agent.tool_choice_required),
         "allowed_tools": agent.allowed_tools or [],
+        # S5:三态(None = 继承全局开关)—— 别把它压成 bool,前端要能
+        # 区分「强制关」和「继承」。
+        "context_budget_enforced": agent.context_budget_enforced,
         "kb_retrieval_config": agent.kb_retrieval_config or {"top_k": 3, "rrf_k": 30},
         "knowledge_bases": kb_refs,
     }

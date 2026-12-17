@@ -61,6 +61,10 @@ class AgentService:
             tool_choice=data.tool_choice or "auto",
             tool_choice_required=bool(data.tool_choice_required),
             allowed_tools=list(data.allowed_tools or []),
+            # S5:per-agent 上下文预算强制降级开关(三态)。
+            # None → 落库 NULL → 继承全局 ``AGENT_CONTEXT_BUDGET_ENFORCED``
+            # → 与 S5 之前行为逐字节相同(H1:默认行为不变)。
+            context_budget_enforced=data.context_budget_enforced,
         )
         db.add(agent)
         db.commit()
@@ -116,6 +120,16 @@ class AgentService:
         # allowed_tools 特殊处理:None 表示不动,[] 表示显式清空
         if data.allowed_tools is not None:
             agent.allowed_tools = data.allowed_tools  # type: ignore[assignment]
+
+        # S5:上下文预算强制降级是**三态** ——
+        #   不传        = 不动;
+        #   true / false = 强制开 / 强制关;
+        #   null        = 回到「继承全局开关」。
+        #
+        # 「值为 None 就不动」那套在这里**不成立** —— 那样就永远回不到
+        # 「继承」了。靠 ``model_fields_set`` 区分「没传」和「显式 null」。
+        if "context_budget_enforced" in data.model_fields_set:
+            agent.context_budget_enforced = data.context_budget_enforced
 
         # M21: 同步 knowledge_base_ids(差量 — 删旧的增新的,中间层保留)
         if data.knowledge_base_ids is not None:
