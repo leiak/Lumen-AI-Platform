@@ -54,6 +54,22 @@
 
 ---
 
+## 最近更新(2026-12-11 ~ 12-17,75 个 commit)
+
+**Agent 团队 `/runs` 主线** — 团队图接 LangGraph checkpointer(落 PG),新增 run 记录 / SSE 执行流 / resume / checkpoints API,前端补 HiTL 审批、run 列表与时间旅行面板;retention 扩展到 `agent_team_runs` + PG checkpoint(按「孤儿」而非「过期」判据)。
+
+**并发与一致性修复** — HiTL 审批门不再被 stream 绕过、补 team 归属校验;SSE 断线后锁与后台线程解耦、等锁超时、并发 resume 串行化;PG 不可用返 503;卡 `running` 的兜底 reaper + 进度心跳;`POST /runs` 支持 `Idempotency-Key` 幂等键;run 进终态清 `interrupt_payload`;失败时清掉没有回答的 user message。
+
+**Agent 工程化** — OTel GenAI 语义约定、`agent_runs` / `agent_steps` 落库、SSE `tool_call` / `tool_result` / `step` 事件 + 执行过程面板、停止条件正规化;评测集 + CI 门禁 + 工具接地验证器(CRITIC)+ 注入防护(PVE);分层记忆、引用溯源、情节记忆与自反思器、技能版本回滚与依赖边。
+
+**类型与门禁** — ORM 全量迁 SQLAlchemy 2.0 注解式声明,mypy 债务 505 → 0,门禁覆盖扩到五层并在 CI 由 warn 切 block;清债过程中挖出 6 个真实运行时 bug(空函数体、调用已删 API、TypeError)。
+
+**可观测性与真实 bug 修复** — `llm_call_logs` 的 `conversation_id` 恒 NULL、同请求内第 2+ 次 LLM 调用被静默丢弃、LLM 记忆摘要器拿不到模型配置、ollama 模型配置被误判导致 agent 无法对话;widget 用户消息 `innerHTML` 转义(XSS)。
+
+**内容模块 M1** — 内容对象后端(聚合根 + 状态机 + 发布调度)、内容生产工作台首页、5 个阻断缺陷修复;DB 侧补齐软删 UNIQUE 迁移与索引,修掉启动期 `metadata lock` 抢占。
+
+---
+
 ## 快速启动
 
 ### 端口分配(硬编码,别改)
