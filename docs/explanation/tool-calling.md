@@ -70,14 +70,14 @@ Lumen 中"工具"有 3 种来源:
 
 ---
 
-## 3. 5 轮 Tool Loop
+## 3. Tool Loop(默认 5 轮,可配)
 
 ### 3.1 流程图
 ```
 messages = [user_msg]
    │
    ▼
-for attempt in 1..5:
+for attempt in 1..AGENT_MAX_TOOL_ROUNDS:   # 默认 5
    │
    ▼
   LLM_call(messages, tools)
@@ -99,45 +99,62 @@ for attempt in 1..5:
      return response.content
    │
    ▼
-# 5 轮跑完还没拿到 content → 取最后一次 content(可能空)
+# 预算用完还没拿到 content → 优雅降级收尾(见 §3.3)
 ```
 
 ### 3.2 关键代码
-```python
-# lumen_services/agent_service.py
-async def chat_with_tools(agent, messages, tools, current_user, max_iterations=5):
-    for i in range(max_iterations):
-        # 调 LLM(LoggingChatModel 包装,自动写日志)
-        model = wrap_chat_model(
-            build_chat_model(agent.model_config),
-            module="agent",
-            user_id=current_user.id,
-            tenant_id=current_user.tenant_id,
-            trace_id=get_trace_id(),
-        )
-        response = await model.bind_tools(tools).ainvoke(messages)
 
+> ⚠️ **别照着旧版文档另写一套循环**。工具循环只有一份,在
+> `backend/lumen_services/chat_service.py` 里(`ChatService` 的工具分支,
+> `if tools:` 那一段)。要改行为改那里,不要在 `agent_service.py` 里
+> 再造一个。
+
+```python
+# lumen_services/chat_service.py(工具分支,示意)
+if tools:
+    chat_model = self.chat_model.bind_tools(tools)
+    # 轮次预算 + 无进展检测 → 每种退出都带 stop_reason
+    policy = stop_policy or StopPolicy.from_settings()
+    controller = StopController(policy=policy)
+    current_messages = list(messages)
+    pve_validator = PveValidator() if settings.AGENT_PVE_ENABLED else None
+    verifier = tool_verifier if tool_verifier is not None else self._build_verifier()
+    ...
+    while not controller.should_stop(...):
+        response = chat_model.invoke(current_messages)
         if not response.tool_calls:
             return response.content
-
-        # 执行 tool calls
         messages.append(response)
         for tool_call in response.tool_calls:
-            tool = find_tool(tools, tool_call.name)
-            try:
-                result = await tool.ainvoke(tool_call.args)
-                messages.append(ToolMessage(content=result, tool_call_id=tool_call.id))
-            except Exception as e:
-                messages.append(ToolMessage(content=f"Error: {e}", tool_call_id=tool_call.id))
-
-    # 5 轮跑完
-    return response.content
+            # 副作用工具先过 PVE(注入形状校验),高风险工具跑完再过
+            # CRITIC(接地校验),不合格就不给模型看工具结果。
+            result = self._execute_tool_call(...)
+            messages.append(ToolMessage(content=tag_content(result, SOURCE_TOOL_OUTPUT),
+                                       tool_call_id=tool_call.id))
 ```
 
-### 3.3 为什么是 5 轮
+两条**管线**别搞混:
+
+| 管线 | 入口 | 有 tool loop? |
+|------|------|---------------|
+| **A** | `lumen_services/agent_service.py::AgentService.chat`<br>(`/agents/{id}/chat`、**团队图的 worker**) | ❌ 没有 —— 只做一次 `llm.invoke(messages)`。`tool_choice` 只解析出子集并打日志,不绑给模型 |
+| **B** | `lumen_services/chat_service.py::ChatService`<br>(`/chat/stream`、widget) | ✅ 有 —— 上面那段循环 |
+
+> 团队 run 的 worker 走管线 A,因此**目前不会真的调工具**。
+
+### 3.3 轮次预算为什么是 5
 - **够用**: 大多数真实场景 1~3 轮就够
 - **不爆**: 5 轮 = 5 × LLM 成本,再高不可控
-- **可配**: Agent.tool_choice_max_iterations 可改(默认 5)
+- **可配**: `settings.AGENT_MAX_TOOL_ROUNDS`(默认 5),
+  另有 `settings.AGENT_NO_PROGRESS_ROUNDS`(默认 3)做"连续几轮工具调用
+  完全一样就判空转"的提前收尾。
+- **优雅降级**: 预算用满时不是硬截断 —— 再给模型一次机会(仍绑着工具)
+  用已有信息收尾;模型只要工具不给文字时,再用未绑工具的模型兜一次。
+  停止原因落在 `stop_reason`(`tool_budget_exhausted` / `no_progress` /
+  `wants_more` / ...)。
+
+> 旧文档写的 `Agent.tool_choice_max_iterations` **不存在** —— 轮次预算
+> 是全局 setting,不是 per-agent 字段。
 
 ### 3.4 工具选择策略
 - `auto`(默认):LLM 决定调不调
@@ -222,33 +239,49 @@ messages = [
 - 每个 tool message 1~5 KB
 - 上下文可能膨胀到 100+ KB → LLM 拒绝
 
-### 6.3 解决
-- **截断**:超过 N 字符截断
-- **摘要**:LLM 摘要旧 tool message
-- **选择**:让 LLM 决定保留哪些
+### 6.3 现状:**没有总量预算**
 
+> ⚠️ 这一节描述的是**待办**,不是现状。别照着"解决"三条去写代码。
+
+当前**没有任何一处**按模型 context window 给整条 prompt 分配预算:
+
+- 各段各有各的局部上限(召回记忆 4000 字符 / 单条 500 字符、
+  core 块 2000 字符、KB top-3),但**没有把它们加起来**的总量约束。
+- 管线 B 的历史消息是**全量**加载的(`lumen_api/v1/chat.py` 里
+  `db.query(MessageModel)...all()`),没有任何截断 —— 长会话必然膨胀。
+- 管线 A 有历史裁剪(`lumen_services/agents/memory.py::apply_memory_policy`),
+  但裁的只是历史,其余各段仍然无预算。
+
+补齐这条路:上下文账本(分段计量 + 降级计划)→ 按预算强制降级。
 详见 [记忆系统](../modules/memory.md)。
 
 ---
 
-## 7. 并发工具调用
+## 7. 同一轮多个 tool
 
-### 7.1 同一轮多个 tool
-- LLM 可能一次返回 N 个 tool_calls
-- 用 `asyncio.gather` 并发执行
-- 全部完成后追加 messages
+### 7.1 现状:**串行执行**
+
+同一轮里 LLM 返回 N 个 tool_calls 时,当前是**逐个执行**的
+(`chat_service.py` 里 `for tool_call in tool_calls:`),不是并发。
+
+- 好处:顺序确定,日志 / SSE 事件 / `tool_step_index` 的编号都好对齐。
+- 代价:N 个慢工具会串行累加延迟。
+
+> 旧文档写的 `asyncio.gather` 并发执行**没有实现**。要改成并发,记得
+> 同一轮的 SSE 事件顺序与 `tool_step_index` 编号规则。
 
 ### 7.2 关键代码
 ```python
-results = await asyncio.gather(
-    *[tool.ainvoke(tc.args) for tc in response.tool_calls],
-    return_exceptions=True
-)
-for tc, result in zip(response.tool_calls, results):
-    if isinstance(result, Exception):
-        messages.append(ToolMessage(content=f"Error: {result}", tool_call_id=tc.id))
-    else:
-        messages.append(ToolMessage(content=result, tool_call_id=tc.id))
+for tool_call in tool_calls:
+    tool_result, step = self._execute_tool_call(
+        tool=tool, tool_name=tool_call.name, tool_args=tool_call.args,
+        tool_call_id=tool_call.id,
+        pve_validator=pve_validator, untrusted=untrusted,
+    )
+    messages.append(
+        ToolMessage(content=tag_content(tool_result, SOURCE_TOOL_OUTPUT),
+                    tool_call_id=tool_call.id)
+    )
 ```
 
 ---
@@ -279,26 +312,33 @@ for tc, result in zip(response.tool_calls, results):
 ## 9. 扩展:新增工具
 
 ### 9.1 步骤
-1. 在 `lumen_tools/<your_tool>.py` 实现 `BaseTool`
+1. 在 `backend/lumen_services/skill_executors/` 下实现一个
+   `BaseSkillExecutor` 子类(现有:`http.py` / `script.py` / `text2sql.py` /
+   `knowledge_retrieval.py` / `prompt.py` / `tool.py`)
 2. 在 `backend/lumen_services/skill_executors/registry.py` 注册到 `EXECUTOR_REGISTRY`
-3. (可选) 加权限检查(谁能用)
+3. (可选) 在 executor 上声明 `metadata["side_effecting"]`(决定要不要过
+   PVE 校验)与 `metadata["verifier_required"]`(决定要不要过 CRITIC 接地校验)
 4. 写测试
+
+> 旧文档写的 `lumen_tools/<your_tool>.py` + `lumen_tools/base.py::BaseTool`
+> **不存在** —— `lumen_tools/` 里只有向量库 / rerank 相关的东西
+> (`vector_store*.py` / `es_vector_store.py` / `rerank.py`)。
+> 工具都在 `lumen_services/skill_executors/`。
 
 ### 9.2 示例
 ```python
-# lumen_tools/my_tool.py
-from lumen_tools.base import BaseTool
+# backend/lumen_services/skill_executors/my_tool.py
 from pydantic import BaseModel, Field
+from lumen_services.skill_executors.base import BaseSkillExecutor
 
 class MyToolInput(BaseModel):
     query: str = Field(..., description="搜索关键词")
 
-class MyTool(BaseTool):
-    name = "my_search"
-    description = "在 XXX 系统中搜索"
-    args_schema = MyToolInput
+class MyToolExecutor(BaseSkillExecutor):
+    # 声明破坏面:副作用工具会在执行前过 PVE 注入校验
+    metadata = {"side_effecting": False}
 
-    async def _arun(self, query: str) -> str:
+    async def execute(self, query: str) -> str:
         # 你的逻辑
         result = await call_my_api(query)
         return json.dumps(result, ensure_ascii=False)
@@ -330,4 +370,4 @@ class MyTool(BaseTool):
 ---
 
 **维护者**:全栈架构师
-**最近更新**:2026-08-06
+**最近更新**:2026-12-17
