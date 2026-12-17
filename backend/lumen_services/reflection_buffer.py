@@ -60,6 +60,15 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+# S2 提案 C.1:密钥 / PII 检测器搬到 ``lumen_services.text_safety``
+# (零依赖基元模块)。这里 import 回来继续 re-export,老 import 路径不破。
+from lumen_services.text_safety import (
+    PII_PATTERNS,
+    SECRET_PATTERNS,
+    contains_secret,
+    redact_secrets,
+)
+
 from lumen_models.reflection import (
     AgentReflection,
     AgentReflectionCounter,
@@ -116,38 +125,11 @@ FAILURE_KIND_LABELS: Dict[str, str] = {
 # 确定性质量门
 # ---------------------------------------------------------------------------
 
-#: 密钥 / 凭据类模式 —— 命中就拒收这条教训。
-_SECRET_PATTERNS: Tuple[re.Pattern, ...] = (
-    # OpenAI / Anthropic 风格的 key
-    re.compile(r"sk-[A-Za-z0-9_\-]{16,}"),
-    re.compile(r"sk-ant-[A-Za-z0-9_\-]{16,}"),
-    # AWS access key id
-    re.compile(r"AKIA[0-9A-Z]{16}"),
-    # GitHub token
-    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
-    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
-    # JWT
-    re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{5,}"),
-    # 私钥块
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    # key = value 形式
-    re.compile(
-        r"(?i)\b(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key)\b"
-        r"\s*[:=]\s*\S{6,}"
-    ),
-    # Authorization 头
-    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9_\-.~+/]{16,}"),
-)
-
-#: PII 模式 —— 课程把 PII 跟密钥一起归到 "contains secret" 那一类。
-_PII_PATTERNS: Tuple[re.Pattern, ...] = (
-    # 中国大陆身份证号
-    re.compile(r"\b\d{17}[\dXx]\b"),
-    # 中国大陆手机号
-    re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"),
-    # 邮箱
-    re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b"),
-)
+#: 密钥 / 凭据 / PII 的检测器已搬到 ``lumen_services.text_safety``
+#: (S2 提案 C.1)。这里保留别名,免得本模块内部和外部的老 import 破掉 ——
+#: 正则和判定逻辑一个字都没改,只是换了个家。
+_SECRET_PATTERNS: Tuple[re.Pattern, ...] = SECRET_PATTERNS
+_PII_PATTERNS: Tuple[re.Pattern, ...] = PII_PATTERNS
 
 #: 外部故障特征 —— 跟 agent 自身行为无关,不可复现,不该反思。
 _EXTERNAL_FAILURE_PATTERNS: Tuple[re.Pattern, ...] = (
@@ -203,47 +185,6 @@ _VAGUE_MARKERS: Tuple[str, ...] = (
     "do better",
     "be careful",
 )
-
-
-def contains_secret(text: str) -> bool:
-    """文本里有没有密钥 / 凭据 / PII。
-
-    课程 hard reject:引用了密钥的教训**不能**进缓冲区 —— 缓冲区会被
-    拼进后续 prompt,等于把凭据抄给了未来的每一轮。
-
-    Args:
-        text: 待检查文本。
-
-    Returns:
-        True = 命中了敏感模式。
-    """
-    if not text:
-        return False
-    lowered = text.lower()
-    for pattern in _SECRET_PATTERNS + _PII_PATTERNS:
-        if pattern.search(lowered) or pattern.search(text):
-            return True
-    return False
-
-
-def redact_secrets(text: str) -> str:
-    """把文本里的密钥 / PII 替换成占位符。
-
-    给**确定性生成器**用:工具报错原文里可能夹带凭据,直接拼进教训
-    就等于把凭据存了下来。先脱敏,再走 ``contains_secret`` 的拒收门。
-
-    Args:
-        text: 原始文本。
-
-    Returns:
-        脱敏后的文本。
-    """
-    if not text:
-        return text
-    out = text
-    for pattern in _SECRET_PATTERNS + _PII_PATTERNS:
-        out = pattern.sub("[已脱敏]", out)
-    return out
 
 
 def has_cause_marker(text: str) -> bool:

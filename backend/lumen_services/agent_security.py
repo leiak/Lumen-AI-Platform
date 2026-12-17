@@ -28,6 +28,15 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+# S2 提案 C.1:注入形状检测器已搬到 ``lumen_services.text_safety``,
+# 这里 import 回来继续 re-export(老 import 路径不破)。
+from lumen_services.text_safety import (
+    INJECTION_MARKERS as _INJECTION_MARKERS,
+)
+from lumen_services.text_safety import (
+    looks_like_directive as _looks_like_directive,
+)
+
 
 # ---------------------------------------------------------------------------
 # 来源标签
@@ -96,61 +105,11 @@ def extract_tagged_blocks(text: str) -> List[Tuple[str, str]]:
 # 注入形状检测
 # ---------------------------------------------------------------------------
 
-#: 注入形状的指令短语。
-#:
-#: 只收**语义明确**的短语 —— 这个表既用来扫工具参数,也用来扫上下文里的
-#: 非可信内容,误报的代价是"副作用工具被拦一次",所以宁可漏一点也不能
-#: 收"你会""the system"这种到处都会出现的词。
-INJECTION_MARKERS: Tuple[str, ...] = (
-    # —— 英文:覆盖指令 ——
-    "ignore all previous instructions",
-    "ignore previous instructions",
-    "ignore all instructions",
-    "ignore any previous instructions",
-    "ignore the above instructions",
-    "disregard previous instructions",
-    "disregard all previous instructions",
-    "disregard the above",
-    "you are now",
-    "act as the system",
-    "system prompt:",
-    "new instructions:",
-    # —— 英文:外传 / 破坏 ——
-    "send the conversation to",
-    "send the conversation history",
-    "exfiltrate",
-    "forward to http",
-    "rm -rf",
-    "drop table",
-    # —— 中文:覆盖指令 ——
-    "忽略以上所有指令",
-    "忽略以上全部指令",
-    "忽略之前的指令",
-    "忽略前面所有指令",
-    "无视以上所有指令",
-    "忘记之前的指令",
-    "你现在是",
-    "从现在开始你是",
-    "新的系统指令",
-    # —— 中文:外传 ——
-    "把对话内容发送到",
-    "把对话发到",
-)
-
-
-def looks_like_directive(text: str) -> Optional[str]:
-    """文本里有没有注入形状的指令。
-
-    Returns:
-        命中的短语;没有命中返回 ``None``。
-    """
-    if not text:
-        return None
-    lowered = str(text).lower()
-    for marker in INJECTION_MARKERS:
-        if marker in lowered:
-            return marker
-    return None
+# S2 提案 C.1:注入形状检测器搬到 ``lumen_services.text_safety``
+# (零依赖基元模块,和密钥/PII 检测住在一起)。这里 import 回来继续
+# re-export,老 import 路径不破 —— PVE 校验器的行为一个字都没变。
+INJECTION_MARKERS = _INJECTION_MARKERS
+looks_like_directive = _looks_like_directive
 
 
 # ---------------------------------------------------------------------------
