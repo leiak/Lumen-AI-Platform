@@ -66,7 +66,15 @@ class MemoryBlockWriteRequest(BaseModel):
     content: str = Field(description="块内容")
     description: Optional[str] = Field(default=None, description="何时该改这个块")
     limit_chars: Optional[int] = Field(default=None, ge=1, description="字符上限")
-    source: str = Field(default="agent", description="来源标签")
+    source: str = Field(
+        default="agent",
+        description=(
+            "来源标签 —— **已废弃(S2)**:服务端一律按 ``api`` 记录。"
+            "写入者身份由服务端判定,不能由调用方自称(否则调用方可以"
+            "自称 ``user`` 来抬高信任级别)。字段保留只为兼容旧客户端,"
+            "传什么都会被忽略"
+        ),
+    )
     session_id: Optional[str] = None
     turn_id: Optional[str] = None
     content_ref: Optional[str] = Field(default=None, description="大产物外置只留路径")

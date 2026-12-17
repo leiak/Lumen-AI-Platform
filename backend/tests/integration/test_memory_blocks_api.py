@@ -93,7 +93,7 @@ def cleanup_blocks():
     try:
         db.query(AgentMemoryBlock).filter(
             AgentMemoryBlock.tenant_id == 1,
-            AgentMemoryBlock.source == "api-test",
+            AgentMemoryBlock.content_ref == "api-test",
         ).delete(synchronize_session=False)
         db.commit()
     except Exception:
@@ -119,7 +119,7 @@ def test_write_core_block_returns_version_1(auth_client, agent_id, cleanup_block
         block_type="core",
         label="persona",
         content="你是门店运营助理",
-        source="api-test",
+        content_ref="api-test",
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -128,6 +128,28 @@ def test_write_core_block_returns_version_1(auth_client, agent_id, cleanup_block
     assert data["version"] == 1
     assert data["block_type"] == "core"
     assert data["content"] == "你是门店运营助理"
+
+
+def test_write_forces_source_api_regardless_of_client_value(
+    auth_client, agent_id, cleanup_blocks
+):
+    """S2:``source`` 由服务端判定 —— 调用方不能自称写入者身份。
+
+    老行为是原样透传 ``payload.source``,调用方可以自称 ``user`` 来
+    抬高信任级别。现在一律记 ``api``。
+    """
+    resp = _write(
+        auth_client,
+        scope="task_class",
+        scope_key=f"api-test-{uuid.uuid4().hex[:8]}",
+        block_type="archival",
+        label="fact",
+        content="销售额 120 万",
+        source="user",
+        content_ref="api-test",
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["source"] == "api"
 
 
 def test_write_core_block_twice_bumps_version(auth_client, agent_id, cleanup_blocks):
@@ -139,7 +161,7 @@ def test_write_core_block_twice_bumps_version(auth_client, agent_id, cleanup_blo
         block_type="core",
         label="persona",
         content="v1",
-        source="api-test",
+        content_ref="api-test",
     )
     second = _write(
         auth_client,
@@ -148,7 +170,7 @@ def test_write_core_block_twice_bumps_version(auth_client, agent_id, cleanup_blo
         block_type="core",
         label="persona",
         content="v2",
-        source="api-test",
+        content_ref="api-test",
     )
     assert first.json()["data"]["version"] == 1
     assert second.json()["data"]["version"] == 2
@@ -166,7 +188,7 @@ def test_write_archival_appends_instead_of_overwriting(
             block_type="archival",
             label="fact",
             content=f"事实 {i}",
-            source="api-test",
+            content_ref="api-test",
         )
         assert resp.status_code == 200, resp.text
     listing = auth_client.get(
@@ -229,7 +251,7 @@ def test_write_user_scope_without_scope_key_uses_current_user(
         block_type="archival",
         label="fact",
         content="用户自己的记忆",
-        source="api-test",
+        content_ref="api-test",
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["data"]["scope"] == "user"
@@ -273,7 +295,7 @@ def test_list_blocks_filters_by_scope(auth_client, agent_id, cleanup_blocks):
         block_type="archival",
         label="fact",
         content="销售额 120 万",
-        source="api-test",
+        content_ref="api-test",
     )
     resp = auth_client.get(
         "/api/v1/memory/blocks",
@@ -294,7 +316,7 @@ def test_search_returns_block_ids_for_citation(auth_client, agent_id, cleanup_bl
         block_type="archival",
         label="fact",
         content="本月销售额 120 万",
-        source="api-test",
+        content_ref="api-test",
     )
     resp = auth_client.get(
         "/api/v1/memory/blocks/search",
@@ -322,7 +344,7 @@ def test_search_does_not_leak_across_scope_keys(auth_client, agent_id, cleanup_b
         block_type="archival",
         label="fact",
         content="销售额 120 万",
-        source="api-test",
+        content_ref="api-test",
     )
     resp = auth_client.get(
         "/api/v1/memory/blocks/search",
@@ -352,7 +374,7 @@ def test_invalidate_keeps_row_and_second_call_conflicts(
         block_type="archival",
         label="fact",
         content="销售额 120 万",
-        source="api-test",
+        content_ref="api-test",
     ).json()["data"]
 
     first = auth_client.post(

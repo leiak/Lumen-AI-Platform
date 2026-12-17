@@ -9,6 +9,7 @@ from lumen_models.agent import Agent
 from lumen_models.memory_block import MemoryBlockType, MemoryScope
 from lumen_services.memory_service import MemoryService
 from lumen_services.memory_blocks import MemoryBlockStore, MemoryBlockView
+from lumen_services.memory_hygiene import SOURCE_API
 from lumen_schemas.common import SingleResponse
 from lumen_schemas.memory import MemoryMessage, MemoryWriteResponse
 from lumen_schemas.memory_blocks import (
@@ -331,6 +332,11 @@ async def write_memory_block(
             detail=f"Invalid block_type '{payload.block_type}'",
         )
     store = MemoryBlockStore()
+    # S2:``source`` 由服务端判定 —— 调用方**不能**自称写入者身份。
+    #
+    # 旧行为是原样透传 ``payload.source``,那等于让调用方自己挑信任
+    # 级别(自称 "user" 就能混进用户级信任)。这里一律记 ``api``:
+    # "这条记忆是有人通过 API 写进来的" —— 事实,不可伪造。
     try:
         if payload.block_type == MemoryBlockType.CORE:
             block = store.write_core(
@@ -342,7 +348,7 @@ async def write_memory_block(
                 content=payload.content,
                 description=payload.description,
                 limit_chars=payload.limit_chars,
-                source=payload.source,
+                source=SOURCE_API,
                 session_id=payload.session_id,
                 turn_id=payload.turn_id,
                 content_ref=payload.content_ref,
@@ -358,7 +364,7 @@ async def write_memory_block(
                 label=payload.label,
                 content=payload.content,
                 description=payload.description,
-                source=payload.source,
+                source=SOURCE_API,
                 session_id=payload.session_id,
                 turn_id=payload.turn_id,
                 content_ref=payload.content_ref,

@@ -313,6 +313,16 @@ class Settings(BaseSettings):
     # 这条**目前只是观测口径**:超预算会被计数上报,但上下文**不会被裁剪**。
     # 真正的强制降级是 S5(默认关,按 agent 逐个开启),不在本条生效。
     AGENT_CONTEXT_BUDGET_TOKENS: int = 0
+    # AGENT_MEMORY_GUARD_MODE: 记忆**写入侧**护栏的模式
+    # (见 ``lumen_services/memory_hygiene.py``)——
+    #   off   = 完全不扫描(排查用);
+    #   warn  = 扫描 + 记日志 + 上报指标,写入照常放行(默认);
+    #   block = 扫描 + 命中 block 级结论(密钥 / core 层的指令形状)就拒绝写入。
+    #
+    # 默认 warn —— **不改变任何现有行为**(写进去的内容一字不改),只把
+    # "写了脏东西"这件事变得可见。block 档建议先在 warn 档观察一段时间
+    # 再切(误报会直接让写入失败)。
+    AGENT_MEMORY_GUARD_MODE: str = "warn"
     # AGENT_VERIFIER_ENABLED: 是否在**高风险工具**执行后跑接地校验器
     # (CRITIC,见 lumen_services/agent_verifier.py)。当前覆盖 http 写操作
     # + text2sql —— 有副作用、且结果直接影响答案正确性。

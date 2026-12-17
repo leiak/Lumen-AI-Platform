@@ -40,6 +40,7 @@ from lumen_services.memory_blocks import (
     MemoryHit,
 )
 from lumen_models.memory_block import MemoryBlockType, MemoryScope
+from lumen_services.memory_hygiene import SOURCE_AGENT, SOURCE_USER
 
 logger = logging.getLogger(__name__)
 
@@ -308,6 +309,10 @@ def record_turn(
 
     memory_store = store or MemoryBlockStore()
     label = "assistant_turn" if role == "assistant" else "user_turn"
+    # S2:``source`` 规范化成「写入者身份」—— 用户说的话记 ``user``,
+    # 模型自己说的记 ``agent``。旧值是笼统的 "chat"(分不清是谁说的),
+    # 已经不能回答"这条记忆是谁写的"这个问题了。
+    source = SOURCE_USER if role == "user" else SOURCE_AGENT
     try:
         block = memory_store.append(
             db,
@@ -317,7 +322,7 @@ def record_turn(
             block_type=MemoryBlockType.RECALL,
             label=label,
             content=text,
-            source="chat",
+            source=source,
             session_id=str(conversation_id),
             turn_id=str(turn_id) if turn_id is not None else None,
         )

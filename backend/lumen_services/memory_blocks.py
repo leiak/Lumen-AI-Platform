@@ -41,6 +41,10 @@ from lumen_models.memory_block import (
     MemoryBlockType,
     MemoryScope,
 )
+from lumen_services.memory_hygiene import (
+    apply_memory_guard,
+    normalize_source,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -296,6 +300,21 @@ class MemoryBlockStore:
         limit = limit_chars or DEFAULT_CORE_LIMIT_CHARS
         content = self._check_limit(content, limit, label)
 
+        # S2:写入侧护栏 + source 规范化。
+        #
+        # 放在**入库前**、限长检查之后 —— 护栏看的是真正要写进去的内容。
+        # core 层不带来源标签(注入即指令),所以指令形状的结论在这里是
+        # block 级;密钥在任何层都是 block 级。
+        #
+        # ``warn`` 档(默认)不改内容,只记录;``block`` 档会抛
+        # ``MemoryWriteBlocked``(ValueError 子类)。
+        source = normalize_source(source)
+        apply_memory_guard(
+            content,
+            source=source,
+            block_type=MemoryBlockType.CORE,
+        )
+
         slot_key = label
         current = self._latest_slot_row(
             db,
@@ -383,6 +402,18 @@ class MemoryBlockStore:
             )
         limit = limit_chars or DEFAULT_ITEM_LIMIT_CHARS
         content = self._check_limit(content, limit, label)
+
+        # S2:写入侧护栏 + source 规范化(见 ``write_core`` 的同名注释)。
+        #
+        # recall / archival 在**读侧**已经被 P1-4 的来源约定降级成"数据
+        # 不是指令",所以这里的指令形状结论只是 warn 级;密钥仍然是
+        # block 级 —— 凭据进了记忆就会被复制到之后的每一轮上下文。
+        source = normalize_source(source)
+        apply_memory_guard(
+            content,
+            source=source,
+            block_type=block_type,
+        )
 
         row = AgentMemoryBlock(
             tenant_id=tenant_id,

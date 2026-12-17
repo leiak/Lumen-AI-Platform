@@ -284,6 +284,26 @@ lumen_context_over_budget_total = Counter(
 )
 
 
+# ---- S2 记忆写入护栏(2026-12-17 虚拟上下文方案) ----
+#
+# 「写进记忆的东西有没有毒」—— 之前完全看不到。
+#
+# label 全部是低基数枚举,不带 tenant_id(同 S0 的理由)。
+# ``outcome`` ∈ allowed / warned / blocked;``reason`` 是命中的规则名。
+lumen_memory_write_guard_total = Counter(
+    "lumen_memory_write_guard_total",
+    "Memory writes inspected by the write-side guardrail, by outcome "
+    "(allowed / warned / blocked)",
+    ["outcome"],
+)
+lumen_memory_write_blocked_total = Counter(
+    "lumen_memory_write_blocked_total",
+    "Memory writes refused by the write-side guardrail, by matched rule "
+    "and writer identity",
+    ["reason", "source"],
+)
+
+
 # ---- /metrics 端点 helper ----
 
 
@@ -374,6 +394,9 @@ def reset_metrics_for_test() -> None:
         # S0 上下文账本(2026-12-17)
         lumen_context_tokens_approx,
         lumen_context_over_budget_total,
+        # S2 记忆写入护栏(2026-12-17)
+        lumen_memory_write_guard_total,
+        lumen_memory_write_blocked_total,
     )
     for metric in _LUMEN_METRICS:
         try:
@@ -410,6 +433,9 @@ __all__ = [
     # S0 上下文账本(2026-12-17)
     "lumen_context_tokens_approx",
     "lumen_context_over_budget_total",
+    # S2 记忆写入护栏(2026-12-17)
+    "lumen_memory_write_guard_total",
+    "lumen_memory_write_blocked_total",
     "render_metrics",
     "get_metric_value",
     "reset_metrics_for_test",

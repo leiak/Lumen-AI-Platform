@@ -366,7 +366,8 @@ def test_record_turn_writes_recall_row(db, scope_key, cleanup):
     assert block.content == "我家门店在杭州,销售额 120 万"
     assert block.session_id == scope_key
     assert block.turn_id == "42"
-    assert block.source == "chat"
+    # S2:source 规范化成「写入者身份」—— 用户说的话记 "user"。
+    assert block.source == "user"
 
 
 def test_record_turn_labels_assistant_turn(db, scope_key, cleanup):
@@ -378,6 +379,8 @@ def test_record_turn_labels_assistant_turn(db, scope_key, cleanup):
     )
     block = store_get(db, tenant_id=1, block_id=block_id)
     assert block.label == "assistant_turn"
+    # S2:模型自己说的话记 "agent" —— 跟 "user" 区分开。
+    assert block.source == "agent"
 
 
 def test_record_turn_skips_empty_content(db, scope_key, cleanup):
