@@ -21,6 +21,34 @@ import { KbRetrievalConfigFields } from "@/components/agent/KbRetrievalConfigFie
 
 const { TextArea } = Input;
 
+/**
+ * S5: 上下文预算强制降级的 per-agent 三态。
+ *
+ * 用 Select 而不是 Switch —— Switch 表达不了「继承全局」这一态。
+ * 表单值用字符串枚举,提交前再映射回 boolean | null。
+ */
+const CONTEXT_BUDGET_MODES = [
+  { value: "inherit", label: "继承全局设置" },
+  { value: "on", label: "强制开启" },
+  { value: "off", label: "强制关闭" },
+] as const;
+
+type ContextBudgetMode = (typeof CONTEXT_BUDGET_MODES)[number]["value"];
+
+/** 表单值 → API 值。null = 回到「继承全局」。 */
+function toContextBudgetValue(mode?: ContextBudgetMode): boolean | null {
+  if (mode === "on") return true;
+  if (mode === "off") return false;
+  return null;
+}
+
+/** API 值 → 表单值。null/undefined = inherit。 */
+function fromContextBudgetValue(value?: boolean | null): ContextBudgetMode {
+  if (value === true) return "on";
+  if (value === false) return "off";
+  return "inherit";
+}
+
 const DEFAULT_VALUES: Partial<AgentCreatePayload> = {
   temperature: 0,
   memory_policy: "sliding_window",
@@ -30,9 +58,16 @@ const DEFAULT_VALUES: Partial<AgentCreatePayload> = {
   tool_choice: "auto",
   tool_choice_required: false,
   allowed_tools: [],
+  // S5: 默认「继承全局开关」
+  context_budget_enforced: null,
   // M21: knowledge base binding defaults
   knowledge_base_ids: [],
   kb_retrieval_config: { top_k: 3, rrf_k: 30 },
+};
+
+/** 表单内部值 = API payload + 仅存在于表单的三态枚举。 */
+type AgentFormValues = AgentCreatePayload & {
+  context_budget_mode?: ContextBudgetMode;
 };
 
 export type AgentFormModalProps = {
@@ -79,6 +114,10 @@ export function AgentFormModal({
         tool_choice: initialValues.tool_choice ?? "auto",
         tool_choice_required: initialValues.tool_choice_required ?? false,
         allowed_tools: initialValues.allowed_tools ?? [],
+        // S5: 三态开关 —— null = 继承全局
+        context_budget_mode: fromContextBudgetValue(
+          initialValues.context_budget_enforced
+        ),
         // M21: prefill KB bindings (response uses knowledge_bases: KBRef[],
         // form uses knowledge_base_ids: number[])
         knowledge_base_ids: initialValues.knowledge_bases?.map((kb) => kb.id) ?? [],
@@ -89,9 +128,17 @@ export function AgentFormModal({
     }
   }, [open, mode, initialValues, form]);
 
-  const handleFinish = async (values: AgentCreatePayload) => {
+  const handleFinish = async (rawValues: AgentFormValues) => {
     setSubmitting(true);
     try {
+      // S5: 表单里的三态枚举不是 API 字段 —— 拆出来,映射成 boolean | null。
+      // 后端靠 ``model_fields_set`` 区分「没传」和「显式 null」,所以这里
+      // 一定要把 null 显式发出去(而不是省略),否则「回到继承」会失效。
+      const { context_budget_mode, ...rest } = rawValues;
+      const values: AgentCreatePayload = {
+        ...rest,
+        context_budget_enforced: toContextBudgetValue(context_budget_mode),
+      };
       if (mode === "create") {
         const payload: AgentCreatePayload = { ...DEFAULT_VALUES, ...values };
         const res = await agentApi.create(payload);
@@ -242,6 +289,23 @@ export function AgentFormModal({
             <Select mode="tags" tokenSeparators={[",", " "]} placeholder="输入工具名后回车" />
           </Form.Item>
         )}
+
+        <Divider plain style={{ margin: "8px 0 16px" }}>
+          上下文预算 (Context Budget)
+        </Divider>
+        <Form.Item
+          name="context_budget_mode"
+          label="预算强制降级"
+          tooltip="上下文超出预算时,自动摘要历史 / 裁剪召回记忆 / 丢弃低价值附件,避免长会话直接炸掉。默认继承全局设置(默认关闭)。"
+        >
+          <Select>
+            {CONTEXT_BUDGET_MODES.map((m) => (
+              <Select.Option key={m.value} value={m.value}>
+                {m.label}
+              </Select.Option>
+            ))}
+          </Select>
+        </Form.Item>
 
         <Divider plain style={{ margin: "8px 0 16px" }}>
           知识库 (Knowledge Base)

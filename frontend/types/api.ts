@@ -77,6 +77,11 @@ export interface Agent {
   tool_choice?: string;
   tool_choice_required?: boolean;
   allowed_tools?: string[] | null;
+  // S5: 上下文预算强制降级 per-agent 开关 —— **三态**。
+  //   undefined / null = 继承全局 AGENT_CONTEXT_BUDGET_ENFORCED
+  //   true            = 该 agent 强制开启
+  //   false           = 该 agent 强制关闭
+  context_budget_enforced?: boolean | null;
   // Knowledge base binding (M21)
   knowledge_bases?: KBRef[];
   kb_retrieval_config?: KbRetrievalConfig;
@@ -112,6 +117,8 @@ export interface AgentCreatePayload {
   tool_choice?: string;
   tool_choice_required?: boolean;
   allowed_tools?: string[];
+  // S5: 三态 —— null/undefined = 继承全局开关
+  context_budget_enforced?: boolean | null;
   // Knowledge base binding (M21)
   knowledge_base_ids?: number[];
   kb_retrieval_config?: KbRetrievalConfig;
@@ -135,6 +142,9 @@ export interface AgentUpdatePayload {
   tool_choice?: string;
   tool_choice_required?: boolean;
   allowed_tools?: string[] | null;
+  // S5: 三态 —— true=强制开 / false=强制关 / null=回到「继承全局」
+  // (后端靠 model_fields_set 区分「没传」和「显式 null」)
+  context_budget_enforced?: boolean | null;
   // Knowledge base binding (M21)
   knowledge_base_ids?: number[];
   kb_retrieval_config?: KbRetrievalConfig;

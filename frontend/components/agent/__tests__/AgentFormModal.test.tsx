@@ -312,4 +312,143 @@ describe("AgentFormModal", () => {
     expect(payload.knowledge_base_ids).toEqual([]);
     expect(payload.kb_retrieval_config).toEqual({ top_k: 3, rrf_k: 30 });
   });
+
+  // === S5: 上下文预算强制降级(per-agent 三态开关)===
+
+  it("edit mode: context_budget_enforced=null 提交为显式 null(回到「继承全局」)", async () => {
+    const editing = makeAgent({ context_budget_enforced: null });
+
+    render(
+      <AgentFormModal
+        open
+        mode="edit"
+        initialValues={editing}
+        modelConfigs={baseModelConfigs}
+        onCancel={vi.fn()}
+        onSubmitted={vi.fn()}
+      />,
+      { wrapper: Wrapper }
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(agentApi.update).toHaveBeenCalledTimes(1);
+    });
+    const payload = vi.mocked(agentApi.update).mock.calls[0][1];
+    // 必须**显式**发 null —— 后端靠 model_fields_set 区分「没传」和
+    // 「显式 null」;省略字段的话「回到继承」就永远不会生效。
+    expect(payload.context_budget_enforced).toBeNull();
+  });
+
+  it("edit mode: context_budget_enforced=true 原样透传", async () => {
+    const editing = makeAgent({ context_budget_enforced: true });
+
+    render(
+      <AgentFormModal
+        open
+        mode="edit"
+        initialValues={editing}
+        modelConfigs={baseModelConfigs}
+        onCancel={vi.fn()}
+        onSubmitted={vi.fn()}
+      />,
+      { wrapper: Wrapper }
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(agentApi.update).toHaveBeenCalledTimes(1);
+    });
+    const payload = vi.mocked(agentApi.update).mock.calls[0][1];
+    expect(payload.context_budget_enforced).toBe(true);
+  });
+
+  it("edit mode: 切到「强制关闭」提交 false", async () => {
+    const editing = makeAgent({ context_budget_enforced: true });
+
+    render(
+      <AgentFormModal
+        open
+        mode="edit"
+        initialValues={editing}
+        modelConfigs={baseModelConfigs}
+        onCancel={vi.fn()}
+        onSubmitted={vi.fn()}
+      />,
+      { wrapper: Wrapper }
+    );
+
+    const modeSelect = screen.getByLabelText("预算强制降级");
+    fireEvent.mouseDown(modeSelect);
+    fireEvent.click(screen.getByText("强制关闭"));
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(agentApi.update).toHaveBeenCalledTimes(1);
+    });
+    const payload = vi.mocked(agentApi.update).mock.calls[0][1];
+    expect(payload.context_budget_enforced).toBe(false);
+  });
+
+  it("edit mode: 切到「继承全局设置」提交 null", async () => {
+    const editing = makeAgent({ context_budget_enforced: true });
+
+    render(
+      <AgentFormModal
+        open
+        mode="edit"
+        initialValues={editing}
+        modelConfigs={baseModelConfigs}
+        onCancel={vi.fn()}
+        onSubmitted={vi.fn()}
+      />,
+      { wrapper: Wrapper }
+    );
+
+    const modeSelect = screen.getByLabelText("预算强制降级");
+    fireEvent.mouseDown(modeSelect);
+    fireEvent.click(screen.getByText("继承全局设置"));
+
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => {
+      expect(agentApi.update).toHaveBeenCalledTimes(1);
+    });
+    const payload = vi.mocked(agentApi.update).mock.calls[0][1];
+    expect(payload.context_budget_enforced).toBeNull();
+  });
+
+  it("create mode: 默认「继承全局设置」→ 提交 null", async () => {
+    render(
+      <AgentFormModal
+        open
+        mode="create"
+        modelConfigs={baseModelConfigs}
+        onCancel={vi.fn()}
+        onSubmitted={vi.fn()}
+      />,
+      { wrapper: Wrapper }
+    );
+
+    // 填必填字段
+    fireEvent.change(screen.getByPlaceholderText("请输入Agent名称"), {
+      target: { value: "budget-agent" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/请输入提示词模板/), {
+      target: { value: "Be brief. {'{input}'}" },
+    });
+    fireEvent.mouseDown(screen.getByLabelText("模型"));
+    fireEvent.click(screen.getByText("GPT-4o (openai - gpt-4o)"));
+
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+
+    await waitFor(() => {
+      expect(agentApi.create).toHaveBeenCalledTimes(1);
+    });
+    const payload = vi.mocked(agentApi.create).mock.calls[0][0];
+    expect(payload.context_budget_enforced).toBeNull();
+  });
 });
