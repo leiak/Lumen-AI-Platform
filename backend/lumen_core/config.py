@@ -323,6 +323,20 @@ class Settings(BaseSettings):
     # "写了脏东西"这件事变得可见。block 档建议先在 warn 档观察一段时间
     # 再切(误报会直接让写入失败)。
     AGENT_MEMORY_GUARD_MODE: str = "warn"
+    # AGENT_MEMORY_HEALTH_ENABLED: 是否给每轮记忆装配算一份「记忆健康快照」
+    # (见 ``lumen_services/memory_health.py``)—— 召回命中率、记忆腐化率
+    # (rot)、常驻槽位冲突率。
+    #
+    # **只观测,不改行为**:不裁剪、不重写、不拦截任何记忆,也不动 prompt。
+    # 默认开 —— 关掉只是看不到这三个口径,其它一切照旧。
+    AGENT_MEMORY_HEALTH_ENABLED: bool = True
+    # AGENT_MEMORY_STALENESS_DAYS: 记忆「陈旧」的判定阈值(天)——
+    # 召回结果的创建时间超过这个天数就算陈旧。
+    #
+    # 默认 90,跟 retention 的软删阈值(``DEFAULT_DAYS_SOFT``)对齐:到了
+    # 这个年纪记忆大概率已经过期,但**仍然保留** —— 这条只统计,不清理。
+    # 0 = 不判定陈旧(不猜阈值)。
+    AGENT_MEMORY_STALENESS_DAYS: int = 90
     # AGENT_VERIFIER_ENABLED: 是否在**高风险工具**执行后跑接地校验器
     # (CRITIC,见 lumen_services/agent_verifier.py)。当前覆盖 http 写操作
     # + text2sql —— 有副作用、且结果直接影响答案正确性。

@@ -57,6 +57,8 @@ from lumen_services.context_ledger import (
     build_ledger_from_chars,
     observe_ledger,
 )
+# S3(2026-12-17 记忆健康):只观测 —— 召回命中率 / 腐化率 / 冲突率。
+from lumen_services.memory_health import apply_memory_health_to_span
 from lumen_core.config import settings
 from lumen_models.chat import Conversation, Message as MessageModel
 from lumen_schemas.common import SingleResponse
@@ -629,6 +631,20 @@ async def chat_stream(
                         apply_ledger_to_span(_ledger, _endpoint_span)
                     except Exception:  # noqa: BLE001
                         logger.debug("上下文账本装配失败; ignored", exc_info=True)
+
+                # S3(2026-12-17 记忆健康):本轮记忆有多新、多冲突、召回得
+                # 动不动 —— 挂到 span 上,便于在 trace 里看"模型是不是引用
+                # 了一条过期记忆"。
+                #
+                # **只观测**:不改 prompt、不改输出。Prometheus 那边已经在
+                # ``build_memory_context`` 里上报过了,这里只补 span 属性。
+                if settings.AGENT_MEMORY_HEALTH_ENABLED and ctx.memory_health:
+                    try:
+                        apply_memory_health_to_span(
+                            ctx.memory_health, _endpoint_span
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.debug("记忆健康写入 span 失败; ignored", exc_info=True)
             except Exception as e:
                 _endpoint_status = "error"
                 yield f"data: {json.dumps({'type': 'error', 'content': f'Feature prep error: {str(e)}', 'done': True})}\n\n"

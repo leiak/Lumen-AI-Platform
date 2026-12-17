@@ -323,6 +323,59 @@ def test_memory_context_defaults_are_empty():
     assert ctx.is_empty
     assert ctx.has_core is False
     assert ctx.has_retrieved is False
+    # S3:默认带一份空健康快照(不报错、不是 None)。
+    assert ctx.health.core_slots == 0
+    assert ctx.health.recall_attempts == 0
+
+
+def test_build_memory_context_reports_memory_health(db, store, scope_key):
+    """S3:装配完要带一份健康快照,并上报到 Prometheus。
+
+    快照的口径:
+    - ``core_slots`` = 读到的生效常驻槽位数;
+    - ``recall_attempts`` = 1(这一轮确实发起了召回);
+    - ``recall_hits`` = 召回条数。
+    """
+    from lumen_core.metrics import get_metric_value
+
+    store.write_core(
+        db, tenant_id=1, scope=MemoryScope.AGENT, scope_key=scope_key,
+        label="persona", content="你是门店运营助理",
+    )
+    store.append(
+        db, tenant_id=1, scope=MemoryScope.AGENT, scope_key=scope_key,
+        block_type="archival", label="fact", content="本月销售额 120 万",
+    )
+
+    before_requests = get_metric_value("lumen_memory_recall_requests_total") or 0
+    before_hits = get_metric_value("lumen_memory_recall_hits_total") or 0
+
+    ctx = build_memory_context(
+        db,
+        tenant_id=1,
+        scopes=[(MemoryScope.AGENT, scope_key)],
+        query="销售额",
+    )
+
+    assert ctx.health.core_slots == 1
+    assert ctx.health.recall_attempts == 1
+    assert ctx.health.recall_hits == 1
+    assert ctx.health.stale_hits == 0
+    # Prometheus 那边也涨了。
+    assert get_metric_value("lumen_memory_recall_requests_total") == before_requests + 1
+    assert get_metric_value("lumen_memory_recall_hits_total") == before_hits + 1
+
+
+def test_build_memory_context_without_scopes_does_not_count_recall(db):
+    """没搜索过作用域 = 没发起召回 —— 不能进分母。"""
+    from lumen_core.metrics import get_metric_value
+
+    before = get_metric_value("lumen_memory_recall_requests_total") or 0
+
+    ctx = build_memory_context(db, tenant_id=1, scopes=[])
+
+    assert ctx.health.recall_attempts == 0
+    assert get_metric_value("lumen_memory_recall_requests_total") == before
 
 
 def test_hit_block_id_is_used_as_citation_id(db, store, scope_key):

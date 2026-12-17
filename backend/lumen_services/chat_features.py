@@ -105,6 +105,12 @@ class PreparedContext(BaseModel):
     # (见 ``lumen_services/context_ledger.py``)。v1 **只记录不改变
     # 行为** —— 真正的预算强制降级是 S5 的事,而且默认关。
     section_map: Dict[str, int] = Field(default_factory=dict)
+    # S3(2026-12-17 记忆健康):本轮记忆的健康快照 —— 召回命中率 /
+    # 腐化率(rot)/ 常驻槽位冲突率,扁平键值对(可直接写进 OTel span)。
+    #
+    # **只观测**:不改 prompt、不改输出。空 dict = 本轮没有记忆装配
+    # (或健康观测被关掉)。
+    memory_health: Dict[str, Any] = Field(default_factory=dict)
 
     class Config:
         arbitrary_types_allowed = True
@@ -309,6 +315,8 @@ class ChatFeatureService:
             citations=citations,
             lesson_text=lesson_text,
             section_map=section_map,
+            # S3:记忆健康快照(只观测,见 memory_health.py)。
+            memory_health=memory_ctx.health.span_attributes(),
         )
 
     # —— 记忆(P2-1b)——

@@ -304,6 +304,54 @@ lumen_memory_write_blocked_total = Counter(
 )
 
 
+# ---- S3 记忆健康(2026-12-17 虚拟上下文方案) ----
+#
+# 「记忆还新鲜吗?还自相矛盾吗?召回得动吗?」—— 之前完全看不到。
+#
+# **全是计数器,不含比例** —— 比例用 PromQL 从计数器现算:
+#   recall_hit_rate = rate(lumen_memory_recall_hits_total[5m])
+#                    / rate(lumen_memory_recall_requests_total[5m])
+#   rot_ratio       = rate(lumen_memory_stale_hits_total[5m])
+#                    / rate(lumen_memory_recall_hits_total[5m])
+#   conflict_rate   = rate(lumen_memory_conflict_slots_total[5m])
+#                    / rate(lumen_memory_core_slots_total[5m])
+#
+# 为什么不直接暴露 ratio 指标:比率是**时间窗口**的量,而 Python 侧只能
+# 看到"最近一次"的快照 —— 用 Gauge 存比率等于把一段时间的比率伪装成
+# 一个瞬时值。计数器 + PromQL 是唯一诚实的口径。
+#
+# label 只有 ``block_type`` 一个低基数枚举,不带 tenant_id(同 S0/S2)。
+lumen_memory_recall_requests_total = Counter(
+    "lumen_memory_recall_requests_total",
+    "Memory recall attempts (one per context assembly that searched at "
+    "least one scope)",
+)
+lumen_memory_recall_hits_total = Counter(
+    "lumen_memory_recall_hits_total",
+    "Memory blocks recalled and injected into the prompt",
+)
+lumen_memory_recall_hit_count = Histogram(
+    "lumen_memory_recall_hit_count",
+    "Recalled memory blocks per recall attempt",
+    buckets=(0, 1, 2, 3, 5, 8, 13, 21),
+)
+lumen_memory_core_slots_total = Counter(
+    "lumen_memory_core_slots_total",
+    "Active core memory slots observed (one increment per slot per "
+    "assembly)",
+)
+lumen_memory_conflict_slots_total = Counter(
+    "lumen_memory_conflict_slots_total",
+    "Active core memory slots whose value was rewritten at least once "
+    "(version > 1)",
+)
+lumen_memory_stale_hits_total = Counter(
+    "lumen_memory_stale_hits_total",
+    "Recalled memory blocks older than the staleness threshold, by block type",
+    ["block_type"],
+)
+
+
 # ---- /metrics 端点 helper ----
 
 
@@ -397,6 +445,13 @@ def reset_metrics_for_test() -> None:
         # S2 记忆写入护栏(2026-12-17)
         lumen_memory_write_guard_total,
         lumen_memory_write_blocked_total,
+        # S3 记忆健康(2026-12-17)
+        lumen_memory_recall_requests_total,
+        lumen_memory_recall_hits_total,
+        lumen_memory_recall_hit_count,
+        lumen_memory_core_slots_total,
+        lumen_memory_conflict_slots_total,
+        lumen_memory_stale_hits_total,
     )
     for metric in _LUMEN_METRICS:
         try:
@@ -436,6 +491,13 @@ __all__ = [
     # S2 记忆写入护栏(2026-12-17)
     "lumen_memory_write_guard_total",
     "lumen_memory_write_blocked_total",
+    # S3 记忆健康(2026-12-17)
+    "lumen_memory_recall_requests_total",
+    "lumen_memory_recall_hits_total",
+    "lumen_memory_recall_hit_count",
+    "lumen_memory_core_slots_total",
+    "lumen_memory_conflict_slots_total",
+    "lumen_memory_stale_hits_total",
     "render_metrics",
     "get_metric_value",
     "reset_metrics_for_test",

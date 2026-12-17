@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from sqlalchemy.orm import Session
 
 from lumen_schemas import citations as citations_schema
+from lumen_core.config import settings
 from lumen_services.memory_blocks import (
     DEFAULT_RECALL_KEEP,
     DEFAULT_TOP_K,
@@ -40,6 +41,11 @@ from lumen_services.memory_blocks import (
     MemoryHit,
 )
 from lumen_models.memory_block import MemoryBlockType, MemoryScope
+from lumen_services.memory_health import (
+    MemoryHealthSnapshot,
+    observe_memory_health,
+    summarize_memory_health,
+)
 from lumen_services.memory_hygiene import SOURCE_AGENT, SOURCE_USER
 
 logger = logging.getLogger(__name__)
@@ -84,12 +90,15 @@ class MemoryContext:
         citation_ids: 召回结果的 block id 列表(引用契约)。
         citations: 召回结果的明细(block id / 标签 / 分数 / 作用域),
             供前端溯源与审计。
+        health: 本轮记忆的健康快照(S3)—— 召回命中率 / 腐化率 / 冲突率,
+            见 ``lumen_services/memory_health.py``。**只观测**。
     """
 
     core_text: str = ""
     retrieved_text: str = ""
     citation_ids: List[int] = field(default_factory=list)
     citations: List[Dict[str, Any]] = field(default_factory=list)
+    health: MemoryHealthSnapshot = field(default_factory=MemoryHealthSnapshot)
 
     @property
     def has_core(self) -> bool:
@@ -207,11 +216,14 @@ def build_memory_context(
 
     core_blocks: List[Any] = []
     scored: List[Tuple[float, int, str, MemoryHit]] = []
+    # S3:实际发起过召回的作用域数 —— 用来判断"本轮算不算一次召回请求"。
+    searched_scopes = 0
 
     for scope, scope_key in scopes:
         if not scope_key:
             continue
         key = str(scope_key)
+        searched_scopes += 1
         # 读常驻层 —— 每个作用域各读一次,失败不阻塞其它作用域。
         try:
             core_blocks.extend(
@@ -259,11 +271,35 @@ def build_memory_context(
             }
         )
 
+    # S3(2026-12-17 记忆健康):算一份快照并上报。
+    #
+    # **只观测**:不裁剪、不重写、不拦截任何记忆,也不动 prompt。
+    # 口径(spec §5.3 C-3):
+    #   recall_hit_rate = 召回条数 / 召回请求数
+    #   rot_ratio       = 召回结果里陈旧的比例
+    #   conflict_rate   = 常驻槽位里被改写过的比例
+    #
+    # 快照在这里就算好了 —— 上面已经把常驻块和召回结果都拿到手了,
+    # **不需要额外的 DB 查询**。
+    health = MemoryHealthSnapshot()
+    if settings.AGENT_MEMORY_HEALTH_ENABLED:
+        try:
+            health = summarize_memory_health(
+                core_blocks=core_blocks,
+                hits=[item[3] for item in selected],
+                recall_attempted=searched_scopes > 0,
+            )
+            observe_memory_health(health)
+        except Exception:  # noqa: BLE001
+            # H5:观测失败不该把这一轮的记忆带崩。
+            logger.warning("记忆健康快照计算失败; ignored", exc_info=True)
+
     return MemoryContext(
         core_text=render_core_blocks(core_blocks),
         retrieved_text=render_retrieved_blocks([item[3] for item in selected]),
         citation_ids=[item[1] for item in selected],
         citations=citations,
+        health=health,
     )
 
 
