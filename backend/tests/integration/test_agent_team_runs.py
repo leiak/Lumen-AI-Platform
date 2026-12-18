@@ -530,16 +530,16 @@ def test_有assistant消息时孤儿清理不动user_message(
     from lumen_core.database import SessionLocal
     from lumen_models.agent_team_run import AgentRun
     from lumen_models.chat import Message
-    from lumen_services.agents.runner import TeamRunner
+    from lumen_services.agents.run_cleanup import drop_orphan_user_message
 
     db = SessionLocal()
     try:
         before = db.query(Message).filter(Message.run_id == run_id).all()
         assert {m.role for m in before} == {"user", "assistant"}
 
-        run_row = db.query(AgentRun).filter(AgentRun.id == run_id).first()
-        runner = TeamRunner(db, run_row.tenant_id, run_row.user_id)
-        runner._drop_orphan_user_message(db, run_id)
+        # 2026-12-18:清理逻辑搬到 ``lumen_services.agents.run_cleanup``
+        # (runner 和兜底 reaper 共用),从实例方法变成模块级函数。
+        drop_orphan_user_message(db, run_id)
 
         after = db.query(Message).filter(Message.run_id == run_id).all()
         assert {m.role for m in after} == {"user", "assistant"}, (

@@ -26,6 +26,13 @@
 不是"卡死"。等审批的 run 有 ``awaiting_since_at`` 记录,前端自己会
 显示"已等待 X 秒"。
 
+**回收之后还要做终态清理**(2026-12-18 补):光把 ``status`` 改成
+``failed`` 不够 —— run 可能是"刚 resume 完就死了",``interrupt_payload``
+里还带着 decision(前端会对着一个 failed 的 run 渲染审批面板),
+会话里还留着一条没人回答的 user message。清理逻辑跟
+``TeamRunner`` 的失败路径共用 ``lumen_services.agents.run_cleanup``
+里的两个函数。
+
 **跨进程安全**:判定完全基于 MySQL 里的 ``updated_at``,不依赖进程内的
 内存状态 —— uvicorn 起多个 worker 时,每个 worker 的 reaper 扫到的是
 同一批行,但只有真正 stale 的行会被改,而 stale 的判定对所有 worker
@@ -42,6 +49,10 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from lumen_models.agent_team_run import AgentRun, AgentRunStatus
+from lumen_services.agents.run_cleanup import (
+    clear_interrupt_payload,
+    drop_orphan_user_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -196,8 +207,47 @@ def reap_stale_runs(
         len(run_ids), older_than_minutes, run_ids,
         never_started, stuck,
     )
+    # 终态清理 —— 光把 status 改成 failed 不够(新发现②)。
+    _cleanup_reaped_runs(db, run_ids)
     _inc_reaped_metric(len(run_ids))
     return run_ids
+
+
+def _cleanup_reaped_runs(db: Session, run_ids: List[int]) -> None:
+    """给刚被回收的 run 做终态清理。
+
+    reaper 把 run 标成 ``failed`` 之后还要补两件事,否则数据是脏的:
+
+    - **清 ``interrupt_payload``**(decision 挪进 ``msg_metadata`` 存档)
+      —— run 已经是终态,前端不该再渲染审批面板(中-5)。这个场景真实
+      存在:run 刚 resume 完(``status`` 变 running,``interrupt_payload``
+      里还带着 decision 等图消费),进程就死了 → 被 reaper 回收 → run 变
+      failed,但 decision 还在,前端照样让人"再批一次"。
+    - **删掉"没有回答"的 user message**(中-8)—— 失败在数据上要干净,
+      不能在会话里留半个轮次。
+
+    这两件事跟 ``TeamRunner`` 的失败路径是同一套逻辑,放在
+    ``lumen_services.agents.run_cleanup`` 里共用(那个模块独立出来正是
+    为了避开 ``runner`` ↔ ``run_reaper`` 的循环 import)。
+
+    清理失败不影响回收本身 —— run 已经是 failed 了,清理只是锦上添花。
+    """
+    for run_id in run_ids:
+        try:
+            run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+            if run is None:
+                continue
+            clear_interrupt_payload(run)
+            drop_orphan_user_message(db, run_id)
+            db.commit()
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "cleanup of reaped run %s failed", run_id, exc_info=True
+            )
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _inc_reaped_metric(count: int) -> None:

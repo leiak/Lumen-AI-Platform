@@ -78,6 +78,7 @@ def run_env(tmp_user):
             status: str = AgentRunStatus.RUNNING,
             updated_at: Any = None,
             created_at: Any = None,
+            interrupt_payload: Any = None,
         ) -> int:
             """造一条 run 行。``updated_at=None`` → 保持"刚建好"的样子。"""
             run = AgentRun(
@@ -88,6 +89,7 @@ def run_env(tmp_user):
                 thread_id=f"reaper-thread-{suffix}-{uuid.uuid4().hex[:6]}",
                 checkpoint_ns="",
                 status=status,
+                interrupt_payload=interrupt_payload,
             )
             db.add(run)
             db.commit()
@@ -137,11 +139,11 @@ def _cleanup(db, team_id, conv_id, agent_id, run_ids: List[int]) -> None:
         if conv_id:
             db.query(Conversation).filter(
                 Conversation.id == conv_id
-            ).delete(synchronesize_session=False)
+            ).delete(synchronize_session=False)
         if team_id:
             db.query(AgentTeamMember).filter(
                 AgentTeamMember.team_id == team_id
-            ).delete(synchronesize_session=False)
+            ).delete(synchronize_session=False)
             db.query(AgentTeam).filter(AgentTeam.id == team_id).delete(
                 synchronize_session=False
             )
@@ -152,6 +154,10 @@ def _cleanup(db, team_id, conv_id, agent_id, run_ids: List[int]) -> None:
         db.commit()
     except Exception:
         db.rollback()
+        # 清理失败必须炸出来 —— 静默吞掉的话,dev DB 会被测试残留污染,
+        # 而且没人知道(2026-12-18:``synchronesize_session`` 拼写错误被这里
+        # 吞掉了整整两天,残留了 178 行 reaper-* 数据)。
+        raise
 
 
 def _db_now():
@@ -188,7 +194,41 @@ def _read(run_id: int) -> Dict[str, Any]:
             "error_message": run.error_message,
             "updated_at": run.updated_at,
             "created_at": run.created_at,
+            "interrupt_payload": run.interrupt_payload,
+            "msg_metadata": run.msg_metadata,
         }
+    finally:
+        db.close()
+
+
+def _add_message(run_env, run_id: int, role: str, content: str) -> int:
+    """给某条 run 挂一条 message(模拟图跑到一半留下的消息)。"""
+    from lumen_core.database import SessionLocal
+    from lumen_models.chat import Message
+
+    db = SessionLocal()
+    try:
+        msg = Message(
+            conversation_id=run_env["conversation_id"],
+            role=role,
+            content=content,
+            run_id=run_id,
+        )
+        db.add(msg)
+        db.commit()
+        db.refresh(msg)
+        return msg.id
+    finally:
+        db.close()
+
+
+def _count_messages(run_id: int) -> int:
+    from lumen_core.database import SessionLocal
+    from lumen_models.chat import Message
+
+    db = SessionLocal()
+    try:
+        return db.query(Message.id).filter(Message.run_id == run_id).count()
     finally:
         db.close()
 
@@ -332,4 +372,99 @@ def test_reaper_loop跑一轮就收敛(run_env):
 
     asyncio.run(_run())
 
+    assert _read(run_id)["status"] == "failed"
+
+
+# ---------------------------------------------------------------------------
+# 新发现② — reaper 的终态清理
+# ---------------------------------------------------------------------------
+
+def test_reaper清掉残留的interrupt_payload(run_env):
+    """被回收的 run 不该再带 decision —— 前端会对着它渲染审批面板。
+
+    场景真实存在:run 刚 resume 完(``status`` 变 running,
+    ``interrupt_payload`` 里还带着 decision 等图消费),进程就死了 →
+    被 reaper 回收 → run 变 failed,但 decision 还在 → 前端照样显示
+    "等你审批"(中-5 的语义:终态就不该有审批面板)。
+
+    decision 挪进 ``msg_metadata`` 存档(审计要留痕),但
+    ``interrupt_payload`` 必须清空。
+    """
+    old = _db_now() - timedelta(minutes=45)
+    run_id = run_env["make_run"](
+        updated_at=old,
+        created_at=old,
+        interrupt_payload={
+            "plan": {"workers": [1, 2]},
+            "decision": {"action": "approve"},
+        },
+    )
+
+    _reap(30)
+
+    row = _read(run_id)
+    assert row["status"] == "failed"
+    assert row["interrupt_payload"] is None
+    # 决策本身要留档
+    assert (row["msg_metadata"] or {}).get("decision") == {"action": "approve"}
+
+
+def test_reaper删掉孤儿user_message(run_env):
+    """失败在数据上要干净 —— 半个轮次不能留在会话里(中-8)。
+
+    ``load_context`` 在图的**开头**就 commit 了 user message,
+    ``persist`` 在**末尾**才写 assistant message。进程死在中间 →
+    留下一条没人回答的 user message。reaper 收敛这条 run 时要把它
+    一起清掉。
+    """
+    old = _db_now() - timedelta(minutes=45)
+    run_id = run_env["make_run"](updated_at=old, created_at=old)
+    _add_message(run_env, run_id, "user", "在吗")
+
+    _reap(30)
+
+    assert _read(run_id)["status"] == "failed"
+    assert _count_messages(run_id) == 0
+
+
+def test_reaper保留已经写完的那一轮(run_env):
+    """assistant 在了 → 那一轮其实写完了,不是孤儿,不能删。
+
+    失败发生在更后面的收尾步骤(比如落终态时 DB 抖了一下)时,
+    user + assistant 都在 —— 删掉 user 就把一个完整的轮次弄残了。
+    """
+    old = _db_now() - timedelta(minutes=45)
+    run_id = run_env["make_run"](updated_at=old, created_at=old)
+    _add_message(run_env, run_id, "user", "在吗")
+    _add_message(run_env, run_id, "assistant", "在的")
+
+    _reap(30)
+
+    assert _read(run_id)["status"] == "failed"
+    assert _count_messages(run_id) == 2
+
+
+def test_reaper清理失败不影响回收本身(run_env):
+    """清理是锦上添花 —— 它挂了,run 也必须已经是 failed。
+
+    回归动机:清理逻辑一旦抛异常把整个 reaper 循环带崩,所有 run 就
+    再也没人兜底了(高-1 的兜底本身失效)。
+    """
+    old = _db_now() - timedelta(minutes=45)
+    run_id = run_env["make_run"](updated_at=old, created_at=old)
+
+    from lumen_services.agents import run_reaper
+
+    original = run_reaper.clear_interrupt_payload
+
+    def _boom(run):
+        raise RuntimeError("cleanup exploded")
+
+    run_reaper.clear_interrupt_payload = _boom
+    try:
+        reaped = _reap(30)
+    finally:
+        run_reaper.clear_interrupt_payload = original
+
+    assert run_id in reaped
     assert _read(run_id)["status"] == "failed"
