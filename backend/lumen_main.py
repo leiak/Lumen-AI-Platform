@@ -496,6 +496,7 @@ def _run_ensure_migrations() -> None:
         ensure_conversations_external_fks,
         ensure_external_apps_tables,
         ensure_model_configs_purpose_flags,
+        ensure_ollama_base_urls_env_driven,
         ensure_embedding_model_config_migrated,
         ensure_global_memories_conversation_id,
         ensure_messages_time_index,
@@ -620,6 +621,10 @@ def _run_ensure_migrations() -> None:
     # 这里只补齐 M1 之前初始化过的库。
     ensure_content_items_tables()
     ensure_model_configs_purpose_flags()
+    # 2026-12-18: 把 ollama 模型配置里遗留的 seed base_url 归零 ——
+    # 地址改由 OLLAMA_API_BASE 决定(host 直连 / 容器内走 docker DNS)。
+    # 幂等,见 lumen_core/database.py 的 docstring。
+    ensure_ollama_base_urls_env_driven()
     ensure_embedding_model_config_migrated()
     ensure_global_memories_conversation_id()
     ensure_messages_time_index()  # 2.1 C.9: aggregate_service 真算 messages

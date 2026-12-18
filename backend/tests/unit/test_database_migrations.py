@@ -1003,3 +1003,99 @@ def test_ensure_agents_context_budget_enforced_is_idempotent():
     assert rows[0][2].lower() in {"tinyint", "boolean"}, (
         f"context_budget_enforced 必须是布尔列: {rows[0]}"
     )
+
+
+def test_ensure_ollama_base_urls_env_driven_resets_legacy_and_is_idempotent():
+    """2026-12-18:ollama 模型配置的遗留 seed base_url 必须被归零,且幂等。
+
+    **背景**:2026-09-14 的 incident(commit ``5c96528``)—— seed 脚本把
+    ``nomic-embed-text`` 的 base_url 写死成 ``http://localhost:11434``。
+    host 直连是对的,但 docker compose 起的 celery worker 容器里
+    ``localhost`` 不是 ollama → KB 上传后 embed 阶段全量
+    ``ConnectionError``,19 个 chunk 全 failed。
+
+    正确契约:**base_url 留空(NULL)→ 由 ``OLLAMA_API_BASE`` 决定**
+    (host=localhost:11434,容器=ollama:11434)。
+
+    老库的遗留值不会被 seed 的幂等路径 reset 掉 —— 修法一度退化成
+    「手动 UPDATE 一条 SQL」。本迁移把那一步固化下来,所以这里必须验:
+
+    1. 遗留字面量的行 → 归零成 NULL;
+    2. **别的值不动**(admin 手动配的远端地址、非 11434 端口的本地实例);
+    3. 跑第二遍不抛、也不再有行被改(幂等)。
+
+    **注意**:这个测试跑的是真迁移,会顺带把 dev DB 里**存量**的遗留行
+    (比如 ``qwen2.5:0.5b``)也归零 —— 那正是迁移的职责,收敛方向是
+    单向且幂等的(host 上算出来的地址逐字节不变)。测试自己造的两行
+    在 finally 里删干净。
+    """
+    from sqlalchemy import text as sa_text
+
+    from lumen_core.database import engine, ensure_ollama_base_urls_env_driven
+    from lumen_core.ollama_endpoint import LEGACY_SEED_BASE_URLS
+
+    legacy_url = LEGACY_SEED_BASE_URLS[0]
+    # 故意用不会跟别的配置撞的 model_name,跑完删掉(dev DB 零污染)。
+    legacy_name = "__test_ollama_legacy_base_url__"
+    custom_name = "__test_ollama_custom_base_url__"
+    custom_url = "http://192.168.99.99:11434"
+
+    with engine.begin() as conn:
+        conn.execute(
+            sa_text(
+                "DELETE FROM model_configs WHERE name IN (:a, :b)"
+            ),
+            {"a": legacy_name, "b": custom_name},
+        )
+        # is_active=0 → dedup_key 是 NULL → 不撞 (tenant_id, dedup_key) 唯一索引
+        conn.execute(
+            sa_text(
+                "INSERT INTO model_configs "
+                "(name, model_type, model_name, base_url, api_key, "
+                " is_active, is_chat, is_embedding, tenant_id) "
+                "VALUES (:n, 'ollama', 'legacy-test-model', :u, 'ollama', "
+                "        0, 0, 0, 1)"
+            ),
+            {"n": legacy_name, "u": legacy_url},
+        )
+        conn.execute(
+            sa_text(
+                "INSERT INTO model_configs "
+                "(name, model_type, model_name, base_url, api_key, "
+                " is_active, is_chat, is_embedding, tenant_id) "
+                "VALUES (:n, 'ollama', 'custom-test-model', :u, 'ollama', "
+                "        0, 0, 0, 1)"
+            ),
+            {"n": custom_name, "u": custom_url},
+        )
+
+    try:
+        ensure_ollama_base_urls_env_driven()
+        # 第二次必须成功 —— 每次 uvicorn boot 都会重跑这个迁移。
+        ensure_ollama_base_urls_env_driven()
+        ensure_ollama_base_urls_env_driven()
+
+        with engine.connect() as conn:
+            rows = conn.execute(
+                sa_text(
+                    "SELECT name, base_url FROM model_configs "
+                    "WHERE name IN (:a, :b)"
+                ),
+                {"a": legacy_name, "b": custom_name},
+            ).fetchall()
+        got = {r[0]: r[1] for r in rows}
+
+        assert legacy_name in got, "遗留行不见了 —— 测试数据没插进去"
+        assert got[legacy_name] is None, (
+            f"遗留的 {legacy_url} 没被归零: {got[legacy_name]!r}"
+        )
+        assert got.get(custom_name) == custom_url, (
+            f"非遗留值被误改了 —— admin 手动配的地址必须原样保留: "
+            f"{got.get(custom_name)!r}"
+        )
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                sa_text("DELETE FROM model_configs WHERE name IN (:a, :b)"),
+                {"a": legacy_name, "b": custom_name},
+            )

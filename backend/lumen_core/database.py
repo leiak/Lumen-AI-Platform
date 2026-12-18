@@ -3580,3 +3580,79 @@ def ensure_agent_team_runs_client_run_id() -> None:
             "ensure_agent_team_runs_client_run_id failed; "
             "will retry on next startup"
         )
+
+
+def ensure_ollama_base_urls_env_driven() -> None:
+    """把 ollama 模型配置里遗留的 seed base_url 归零 —— 让 env 接管。
+
+    **为什么需要**(2026-09-14 incident,commit ``5c96528``)
+
+    Ollama 的地址是**部署环境耦合**的:host 直连是
+    ``http://localhost:11434``,docker compose 容器内是
+    ``http://ollama:11434``。而 ``model_configs.base_url`` 是每行一份的
+    配置 —— 一份库里既有 host 进程又有 celery 容器在跑,按行存地址存哪边
+    都不对。
+
+    正确契约:**行里留空(NULL)→ 由 env 决定**
+    (``OLLAMA_API_BASE``;host 走 ``.env`` 默认值,容器走
+    ``.env.docker`` + compose ``environment:`` 注入)。
+
+    老 seed 脚本把 ``nomic-embed-text`` 的 base_url 写死成
+    ``http://localhost:11434`` → docker compose 起的 celery worker
+    容器内 localhost 不是 ollama → KB 上传后 embed 阶段全量
+    ``ConnectionError``,19 个 chunk 全 failed。
+
+    seed 脚本改成写 NULL 之后**新库**没问题,但**老库**里那行还是
+    ``http://localhost:11434`` —— seed 的幂等路径只在
+    ``cfg["base_url"] is not None`` 时才覆盖,不会把它 reset 回 NULL。
+    于是修法退化成「手动 UPDATE 一条 SQL」(ad-hoc DB edit),
+    谁忘了谁踩坑。
+
+    本迁移把那一步固化下来:
+
+    - 只碰 ``model_type='ollama'`` **且** base_url **恰好等于遗留 seed
+      字面量**的行(清单见 ``lumen_core.ollama_endpoint.LEGACY_SEED_BASE_URLS``);
+    - 置 NULL 之后由 ``settings.OLLAMA_API_BASE`` 接管 —— host 上算出来
+      还是 ``http://localhost:11434``(行为逐字节不变),容器里变成
+      ``http://ollama:11434``(这才是修好的地方);
+    - **不碰**别的值 —— admin 手动填的远端 ollama 地址、非 11434 端口的
+      本地实例(``docs/how-to/dev-env.md`` 提到的 ragpandora-ollama
+      11435)都不受影响;
+    - 幂等:第二次跑没有匹配行,0 行受影响。
+
+    回归测试见 ``tests/unit/test_database_migrations.py``。
+    """
+    import logging
+
+    from lumen_core.ollama_endpoint import LEGACY_SEED_BASE_URLS
+
+    logger = logging.getLogger(__name__)
+    try:
+        with engine.begin() as conn:
+            if not _table_exists("model_configs"):
+                logger.info(
+                    "ensure_ollama_base_urls_env_driven skipped: table missing"
+                )
+                return
+            total = 0
+            for legacy in LEGACY_SEED_BASE_URLS:
+                result = conn.execute(
+                    text(
+                        "UPDATE model_configs SET base_url = NULL "
+                        "WHERE model_type = 'ollama' AND base_url = :url"
+                    ),
+                    {"url": legacy},
+                )
+                total += int(result.rowcount or 0)
+            if total:
+                logger.info(
+                    "ensure_ollama_base_urls_env_driven: reset %s legacy "
+                    "ollama base_url row(s) to NULL (env now drives the "
+                    "endpoint)",
+                    total,
+                )
+    except Exception:
+        logger.exception(
+            "ensure_ollama_base_urls_env_driven failed; "
+            "will retry on next startup"
+        )
