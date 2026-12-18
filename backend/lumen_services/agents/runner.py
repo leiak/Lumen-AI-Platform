@@ -40,7 +40,6 @@ LangGraph checkpointer 接上,让 run 支持 **跨进程 resume**(HiTL 审批
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import threading
 import time
@@ -110,6 +109,27 @@ _HEARTBEAT_MIN_INTERVAL = 10.0
 # "时间旅行面板要看的全部",又不会让单个请求失控。
 DEFAULT_CHECKPOINT_LIMIT = 100
 MAX_CHECKPOINT_LIMIT = 500
+
+# checkpoint state 里需要脱敏的字段 —— 命中就替换成 ``<redacted>``。
+#
+# **为什么要脱敏**:LangGraph 的 state 快照里带着
+# ``workers_by_id[*].agent_dict.prompt_template``(agent 的系统提示词)和
+# ``manager_kb_history_entry``(KB 检索片段)。这些内容同租户内本来也能
+# 从 agent / KB 的 API 拿到,**不是跨租户泄露**;问题在于把它们原样摊
+# 到 ``GET /runs/{rid}/checkpoints/{cid}`` 的响应上,等于把内部 prompt
+# 变成公开 API 契约的一部分 —— 前端一旦依赖上(现在是 ``JSON.stringify``
+# 直接 dump),以后想改就得走 breaking change。
+#
+# 脱敏后前端仍能看时间旅行的**结构**(哪些 key、什么 step、哪些分支),
+# 只是看不到 prompt 原文。
+_REDACTED = "<redacted>"
+_REDACT_KEYS = frozenset(
+    {
+        "prompt_template",
+        "system_prompt",
+        "manager_kb_history_entry",
+    }
+)
 
 
 def _is_node_progress(chunk: Any) -> bool:
@@ -515,6 +535,9 @@ class TeamRunner:
             raise
 
         self.db.refresh(run)
+        # 启动计数(评审 低-1):建出 run 记录就打一次。
+        # 只在**真正新建**时打 —— 幂等重放不能再打一次,否则启动数会虚高。
+        self._inc_started_metric()
         logger.info(
             "AgentRun started id=%s thread_id=%s team=%s conv=%s",
             run.id, run.thread_id, team_id, conv.id,
@@ -828,9 +851,13 @@ class TeamRunner:
             )
         return out
 
-    def get_checkpoint(self, run_id: int, checkpoint_id: str) -> Dict[str, Any]:
-        """取单个 checkpoint 的完整内容(含 state 快照)。"""
-        run = self.get_run(run_id)
+    def get_checkpoint(self, run: AgentRun, checkpoint_id: str) -> Dict[str, Any]:
+        """取单个 checkpoint 的内容(state 快照**已脱敏**)。
+
+        ``run`` 由调用方查好(**带 team_id 校验**)—— 以前这里自己又查了
+        一次 run,而且那次查询**不带 team_id**,等于"授权校验只做了一半"
+        (API 层兜底,谁直接调 runner 就没兜底了)。
+        """
         saver = self._checkpointer()
         config = self._checkpoint_config(self._run_spec(run))
         config["configurable"]["checkpoint_id"] = checkpoint_id
@@ -846,7 +873,7 @@ class TeamRunner:
         return {
             "checkpoint_id": checkpoint_id,
             "config": item.config,
-            "checkpoint": item.checkpoint,
+            "checkpoint": _redact_checkpoint_state(item.checkpoint),
             "metadata": item.metadata,
             "parent_config": item.parent_config,
             "pending_writes": item.pending_writes,
@@ -1505,6 +1532,17 @@ class TeamRunner:
             run.status = AgentRunStatus.FAILED
             run.error_message = f"{type(exc).__name__}: {exc}"
             run.awaiting_since_at = None
+            # 失败路径也要记耗时(评审 低-1):不记的话
+            # ``team_run_duration_seconds{status="errored"}`` 观察到的全是
+            # 0,平均值失真、p95 更失真。
+            #
+            # ``created_at`` 是 MySQL ``NOW()`` 写的(server 时区 UTC),
+            # 所以配对的是 ``utcnow()`` 而不是 ``now()`` —— 后者是本地
+            # 时区(UTC+8),差 8 小时。
+            started_at = run.created_at or datetime.utcnow()
+            run.latency_ms = int(
+                (datetime.utcnow() - started_at).total_seconds() * 1000
+            )
             # 终态:审批面板不该再出现(中-5)。
             clear_interrupt_payload(run)
             # 中-8:把"没有回答"的 user message 一起清掉 —— 跟状态
@@ -1519,15 +1557,35 @@ class TeamRunner:
             return
         self._inc_run_metric("errored", snapshot["latency_ms"])
 
+    def _inc_started_metric(self) -> None:
+        """M39 T1.17 指标:run **启动**计数(建出记录时打一次)。
+
+        2026-12-18 修语义(评审 低-1):原来没有"启动"这个打点,只有
+        终态打点 —— ``team_run_started_total`` 名字叫 started,实际数
+        的是终态数,还在跑的 run 一个都不计。启动计数挪到
+        ``team_run_finished_total``(终态),这里补上真正的启动打点。
+        """
+        try:
+            from lumen_core.metrics import team_run_started_total
+
+            team_run_started_total.labels(status="running").inc()
+        except Exception:  # noqa: BLE001
+            # 指标失败不能影响主流程
+            logger.debug("team run started metric failed", exc_info=True)
+
     def _inc_run_metric(self, status: str, latency_ms: int) -> None:
-        """M39 T1.17 指标:run 终态计数 + 耗时分布。"""
+        """M39 T1.17 指标:run **终态**计数 + 耗时分布。
+
+        2026-12-18:终态计数从 ``team_run_started_total`` 挪到
+        ``team_run_finished_total``(见 ``_inc_started_metric`` 的说明)。
+        """
         try:
             from lumen_core.metrics import (
                 team_run_duration_seconds,
-                team_run_started_total,
+                team_run_finished_total,
             )
 
-            team_run_started_total.labels(status=status).inc()
+            team_run_finished_total.labels(status=status).inc()
             team_run_duration_seconds.labels(status=status).observe(
                 max(latency_ms, 0) / 1000.0
             )
@@ -1558,6 +1616,20 @@ def _parse_ts(raw: Any) -> Optional[datetime]:
         return None
 
 
-def dumps(payload: Any) -> str:
-    """SSE data 字段的 JSON 序列化(统一 ensure_ascii=False)。"""
-    return json.dumps(payload, ensure_ascii=False, default=str)
+def _redact_checkpoint_state(value: Any) -> Any:
+    """递归替换 checkpoint state 里的敏感字段(见 ``_REDACT_KEYS``)。
+
+    命中的 key 整个替换成 ``<redacted>``;其余结构原样保留(时间旅行
+    面板要看的就是结构)。非 dict / list 的值直接返回。
+    """
+    if isinstance(value, dict):
+        out: Dict[str, Any] = {}
+        for key, val in value.items():
+            if key in _REDACT_KEYS:
+                out[key] = _REDACTED
+            else:
+                out[key] = _redact_checkpoint_state(val)
+        return out
+    if isinstance(value, list):
+        return [_redact_checkpoint_state(item) for item in value]
+    return value

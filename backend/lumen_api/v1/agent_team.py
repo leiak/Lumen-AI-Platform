@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from lumen_api.deprecation import mark_deprecated
 from lumen_api.v1.auth import get_current_user
+from lumen_api.sse import SSE_HEADERS
 from lumen_core.database import get_db
 from lumen_models.chat import Conversation
 from lumen_models.user import User
@@ -418,7 +419,11 @@ async def team_chat_stream(
                 f"data: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
             )
 
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
 
 
 # ---------------------------------------------------------------------------

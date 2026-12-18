@@ -28,8 +28,9 @@ from sqlalchemy.orm import Session
 
 from lumen_api.v1.agent_team import _verify_team
 from lumen_api.v1.auth import get_current_user
+from lumen_api.sse import SSE_HEADERS
 from lumen_core.database import get_db
-from lumen_models.agent_team_run import AgentRun
+from lumen_models.agent_team_run import AgentRun, AgentRunStatus
 from lumen_models.user import User
 from lumen_schemas.agent_team_run import (
     AgentRunCreate,
@@ -192,7 +193,18 @@ async def list_runs(
 
     P2-6:默认不返回 retention 已归档的 run(``archived_at`` 非空,超过
     30 天保留窗口)。``include_archived=true`` 可以一并捞出来。
+
+    **``status`` 取值校验**:非法值直接 400 —— 静默返回空列表 + total=0
+    会让前端的分页器以为"这页没数据",而不是"参数写错了"。
     """
+    if status is not None and status not in AgentRunStatus.ALL:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"status 取值非法: {status} —— "
+                f"合法取值: {', '.join(AgentRunStatus.ALL)}"
+            ),
+        )
     _verify_team(team_id, current_user, db)
     runner = TeamRunner(db, current_user.tenant_id, current_user.id)
     rows, total = runner.list_runs(
@@ -299,7 +311,11 @@ async def stream_run(
                 f"data: {json.dumps({'error': f'{type(exc).__name__}: {exc}'}, ensure_ascii=False)}\n\n"
             )
 
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
 
 
 @router.post(
@@ -392,11 +408,17 @@ async def get_checkpoint(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """单个 checkpoint 的完整内容(含 state 快照)。"""
+    """单个 checkpoint 的完整内容(含 state 快照,**已脱敏**)。
+
+    脱敏:state 里的 agent 系统提示词(``prompt_template`` /
+    ``system_prompt``)和 KB 检索片段(``manager_kb_history_entry``)会被
+    替换成 ``<redacted>`` —— 时间旅行面板看的是**结构**,不是 prompt
+    原文(原样摊出来会让内部 prompt 变成公开 API 契约的一部分)。
+    """
     runner = TeamRunner(db, current_user.tenant_id, current_user.id)
     try:
-        runner.get_run(run_id, team_id=team_id)
-        payload = runner.get_checkpoint(run_id, checkpoint_id)
+        run = runner.get_run(run_id, team_id=team_id)
+        payload = runner.get_checkpoint(run, checkpoint_id)
     except TeamRunError as exc:
         raise _http_error(exc)
     return SingleResponse(data=payload)

@@ -48,6 +48,7 @@ from lumen_services.chat_service import ChatService
 from lumen_services.agent_service import AgentService
 from lumen_services.memory_service import memory_service
 from lumen_api.v1.memory import verify_conversation
+from lumen_api.sse import SSE_HEADERS
 from lumen_services.document_parser import DocumentParser
 from lumen_services.chat_features import ChatFeatureService
 from lumen_services.skill_recommender import SkillRecommender
@@ -1010,7 +1011,11 @@ async def chat_stream(
                 except Exception:  # noqa: BLE001
                     pass
 
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
 
 
 ALLOWED_EXTENSIONS = {".txt", ".md", ".pdf", ".docx", ".pptx", ".xlsx"}

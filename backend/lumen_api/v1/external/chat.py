@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from lumen_api.v1.deps import ExternalAppContext, get_current_external_app
+from lumen_api.sse import SSE_HEADERS
 from lumen_core.database import get_db
 from lumen_models.chat import Conversation
 from lumen_schemas.external import ExternalChatRequest
@@ -73,4 +74,5 @@ async def chat_stream(
     return StreamingResponse(
         service.stream_for_external(ctx, req),
         media_type="text/event-stream",
+        headers=SSE_HEADERS,
     )

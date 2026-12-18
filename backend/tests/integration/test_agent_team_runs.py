@@ -1257,3 +1257,208 @@ def test_checkpoints_limit超上限返回422(client, auth_header, team_setup):
         headers=auth_header,
     )
     assert resp.status_code == 422, resp.text
+
+
+# ---------------------------------------------------------------------------
+# 低-1 —— 指标语义:启动计数 vs 终态计数
+# ---------------------------------------------------------------------------
+
+def test_post_runs_打启动计数(client, auth_header, team_setup):
+    """启动计数在**建 run 记录**时打,不是等到终态才打。
+
+    原来 ``team_run_started_total`` 只在终态打点 —— 名字叫 started,
+    实际数的是"跑到终态的 run":还在跑的、还没被 stream 的一个都不计。
+    """
+    from lumen_core.metrics import get_metric_value, reset_metrics_for_test
+
+    reset_metrics_for_test()
+    resp = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=auth_header,
+    )
+    assert resp.status_code == 201, resp.text
+
+    started = get_metric_value(
+        "lumen_team_run_started_total", {"status": "running"}
+    )
+    assert started == 1, f"启动计数应为 1,实际 {started}"
+
+
+def test_post_runs_幂等重放不重复打启动计数(client, auth_header, team_setup):
+    """幂等重放不能再打一次启动计数 —— 否则启动数虚高。"""
+    from lumen_core.metrics import get_metric_value, reset_metrics_for_test
+
+    reset_metrics_for_test()
+    headers = dict(auth_header)
+    headers["Idempotency-Key"] = "metrics-idem-key"
+    body = {"message": "hello", "enable_hil": False}
+    url = f"/api/v1/agent-teams/{team_setup['team'].id}/runs"
+
+    first = client.post(url, json=body, headers=headers)
+    second = client.post(url, json=body, headers=headers)
+    assert first.status_code == 201, first.text
+    assert second.status_code == 200, second.text
+
+    started = get_metric_value(
+        "lumen_team_run_started_total", {"status": "running"}
+    )
+    assert started == 1, f"幂等重放不该再打启动计数,实际 {started}"
+
+
+def test_run失败后有latency_ms(client, auth_header, team_setup):
+    """失败路径也要记耗时 —— 否则 errored 的耗时样本全是 0,均值失真。"""
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+
+    def _boom(state, config):
+        raise RuntimeError("persist 故意炸")
+
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/resume",
+            json={"action": "approve"},
+            headers=auth_header,
+        )
+        with patch("lumen_services.agents.state_graph.persist", _boom):
+            client.get(
+                f"/api/v1/agent-teams/{team_setup['team'].id}"
+                f"/runs/{run_id}/stream",
+                headers=auth_header,
+            )
+    finally:
+        decider.stop()
+        service.stop()
+
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        assert run.status == "failed", f"预期 failed,实际 {run.status}"
+        assert run.latency_ms is not None and run.latency_ms > 0, (
+            f"失败的 run 也该有耗时,实际 {run.latency_ms}"
+        )
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# 低-3 —— SSE 反缓冲头
+# ---------------------------------------------------------------------------
+
+def test_stream_响应带反缓冲头(client, auth_header, team_setup):
+    """SSE 响应必须带 ``Cache-Control: no-cache`` + ``X-Accel-Buffering: no``。
+
+    少了它们,经过 nginx 时事件帧会被缓冲 —— 前端看不到"节点一完成就出
+    一帧",只在整个 run 结束时一次性收到。
+    """
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        resp = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp.status_code == 200, resp.text
+    assert resp.headers.get("cache-control") == "no-cache", dict(resp.headers)
+    assert resp.headers.get("x-accel-buffering") == "no", dict(resp.headers)
+
+
+# ---------------------------------------------------------------------------
+# 低-4 —— status 取值校验
+# ---------------------------------------------------------------------------
+
+def test_list_runs_status非法返回400(client, auth_header, team_setup):
+    """非法 status → 400,而不是静默返回空列表。
+
+    静默空列表会让前端的分页器以为"这页没数据",而不是"参数写错了"。
+    """
+    resp = client.get(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs?status=bogus",
+        headers=auth_header,
+    )
+    assert resp.status_code == 400, resp.text
+    assert "status" in resp.json()["detail"]
+
+
+def test_list_runs_status合法能过滤(client, auth_header, team_setup):
+    """合法 status 仍然正常过滤(别把校验写太严)。"""
+    resp = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=auth_header,
+    )
+    run_id = resp.json()["data"]["id"]
+    resp = client.get(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs?status=running",
+        headers=auth_header,
+    )
+    assert resp.status_code == 200, resp.text
+    ids = [r["id"] for r in resp.json()["data"]]
+    assert run_id in ids
+
+
+# ---------------------------------------------------------------------------
+# 低-5 —— get_checkpoint 脱敏
+# ---------------------------------------------------------------------------
+
+def test_get_checkpoint_脱敏掉prompt原文(client, auth_header, team_setup):
+    """state 里的 agent 系统提示词不能原样摊到 API 响应上。
+
+    同租户内本来也能从 agent API 拿到,不是跨租户泄露;问题在于原样
+    摊出来等于把内部 prompt 变成公开 API 契约的一部分(前端一旦依赖上,
+    以后想改就得走 breaking change)。
+    """
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        cps = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/checkpoints",
+            headers=auth_header,
+        )
+        items = cps.json()["data"]
+        assert items, "至少要有一个 checkpoint"
+        cp_id = items[0]["checkpoint_id"]
+        resp = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}"
+            f"/checkpoints/{cp_id}",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp.status_code == 200, resp.text
+    text = resp.text
+    # worker A 的系统提示词原文不能出现
+    assert "You are A." not in text, "prompt 原文漏出来了"
+    assert "<redacted>" in text, "应该看到脱敏标记"

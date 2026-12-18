@@ -24,7 +24,8 @@ Lumen 业务指标(各服务主动 .labels(...).inc() / .observe()):
 - ``lumen_celery_tasks_total{queue, status}`` — celery 任务计数
 
 M39 Team run(T1.17 2026-09-29,TeamRunner.stream 上线后主动 inc/observe):
-- ``lumen_team_run_started_total{status}`` — Team run 启动计数(按 terminal status)
+- ``lumen_team_run_started_total{status}`` — Team run 启动计数(建 run 记录时打一次,status="running")
+- ``lumen_team_run_finished_total{status}`` — Team run 终态计数(completed / errored / rejected)
 - ``lumen_team_run_duration_seconds{status}`` — Team run 总耗时直方图
 - ``lumen_team_run_interrupt_total{phase}`` — HiTL 中断计数(plan / result 阶段)
 - ``lumen_team_checkpoint_write_seconds`` — LangGraph checkpoint 写入耗时
@@ -211,13 +212,31 @@ lumen_slo_burn_rate_1h = Gauge(
 # ---- M39 Team run metrics (T1.17 2026-09-29) ----
 
 
-# M39 T1.17 (2026-09-29): Team run 启动计数。status label 覆盖
-# terminal 状态(目前 5 类:completed / partial / errored / interrupted /
-# rejected,未来加 cancelled 也只多一行 label —— counter 不破坏历史
-# 时序,Prometheus sum/rate 查询依然正确)。
+# M39 T1.17 (2026-09-29): Team run 启动计数。
+#
+# 2026-12-18 修语义(Backend Architect 评审 低-1):这个 counter 原来
+# **只在终态打点** —— 名字叫 "started",实际数的是"跑到终态的 run"。
+# 于是:还在跑的 run、还没被 stream 的 run 一个都不计,
+# ``sum(lumen_team_run_started_total)`` 等于"终态数"而不是"启动数",
+# 仪表盘上的 "started" 跟名字完全对不上。
+#
+# 现在拆成两个指标,各说各的:
+#   - ``team_run_started_total{status="running"}`` —— run 记录建出来时打一次
+#   - ``team_run_finished_total{status=<终态>}`` —— 到终态时打一次
+#
+# 终态 label 覆盖:completed / errored / rejected(未来加 cancelled 也只
+# 多一行 label —— counter 不破坏历史时序,Prometheus sum/rate 查询依然
+# 正确)。
 team_run_started_total = Counter(
     "lumen_team_run_started_total",
-    "Team runs started, labeled by terminal status",
+    "Team runs started (incremented once, when the run record is created)",
+    ["status"],
+)
+
+# 终态计数 —— 与上面的 started 配套。2026-12-18 新增(评审 低-1)。
+team_run_finished_total = Counter(
+    "lumen_team_run_finished_total",
+    "Team runs that reached a terminal state, labeled by terminal status",
     ["status"],
 )
 
@@ -456,6 +475,7 @@ def reset_metrics_for_test() -> None:
         # M39 T1.17 (2026-09-29): Team run 监控 5 件套,测试间
         # 隔离也走同一个 reset 路径,避免 sample 串。
         team_run_started_total,
+        team_run_finished_total,
         team_run_duration_seconds,
         team_run_interrupt_total,
         team_checkpoint_write_seconds,
@@ -505,6 +525,7 @@ __all__ = [
     "lumen_slo_burn_rate_1h",
     # M39 T1.17 (2026-09-29)
     "team_run_started_total",
+    "team_run_finished_total",
     "team_run_duration_seconds",
     "team_run_interrupt_total",
     "team_checkpoint_write_seconds",

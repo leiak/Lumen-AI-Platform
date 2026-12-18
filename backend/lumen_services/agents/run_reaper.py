@@ -251,11 +251,15 @@ def _cleanup_reaped_runs(db: Session, run_ids: List[int]) -> None:
 
 
 def _inc_reaped_metric(count: int) -> None:
-    """被回收的 run 计数(指标失败不能影响主流程)。"""
-    try:
-        from lumen_core.metrics import team_run_started_total
+    """被回收的 run 计数(指标失败不能影响主流程)。
 
-        team_run_started_total.labels(status="errored").inc(count)
+    2026-12-18:终态计数挪到 ``team_run_finished_total``(评审 低-1)——
+    启动计数是"建 run 记录"时打的,跟"被回收"不是一回事。
+    """
+    try:
+        from lumen_core.metrics import team_run_finished_total
+
+        team_run_finished_total.labels(status="errored").inc(count)
     except Exception:  # noqa: BLE001
         logger.debug("run reaper metric failed", exc_info=True)
 
