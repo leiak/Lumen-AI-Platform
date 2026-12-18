@@ -15,6 +15,7 @@ from lumen_core.llm_call_context import (
 )
 from lumen_core.genai_semconv import provider_name as _genai_provider
 from lumen_core.model_providers import get_openai_compatible_providers
+from lumen_core.ollama_endpoint import resolve_ollama_base_url
 from lumen_core.database import SessionLocal
 from lumen_core.httpx_bypass import bypass_proxy_client_kwargs
 from lumen_services.llm_call_logging import (
@@ -688,20 +689,15 @@ def create_chat_model(
     model_config_id = kwargs.pop("model_config_id", None)
     inner: Any
     if model_type == "ollama":
-        # Resolve base_url for Ollama: host.docker.internal (from DB model config)
-        # is only reachable from inside Docker. When running on the host (uvicorn),
-        # replace it with localhost so the host's Ollama is used.
-        resolved_base_url = base_url
-        if resolved_base_url and "host.docker.internal" in resolved_base_url:
-            import socket
-            try:
-                sock = socket.create_connection(("host.docker.internal", 11434), timeout=1)
-                sock.close()
-            except (socket.error, OSError):
-                # host.docker.internal not reachable → use localhost instead
-                resolved_base_url = resolved_base_url.replace(
-                    "host.docker.internal", "localhost"
-                )
+        # Ollama 地址由 ``lumen_core.ollama_endpoint`` 统一解析:
+        # 行里留空(NULL)→ 回退 ``settings.OLLAMA_API_BASE``(host 是
+        # localhost:11434,容器是 ollama:11434);行里有值 → 用它,
+        # 并在 host.docker.internal 探测不到时换成 localhost。
+        #
+        # 之前这条路径**直接透传** base_url,NULL 时由 langchain_ollama
+        # 用它自己硬编码的 localhost:11434 —— 完全无视 env,容器里必然
+        # 连不上。embedding 路径早就回退 env 了,两条路不一致。
+        resolved_base_url = resolve_ollama_base_url(base_url)
         inner = ChatOllama(
             model=model_name,
             base_url=resolved_base_url,

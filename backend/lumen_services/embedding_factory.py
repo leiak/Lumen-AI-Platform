@@ -24,8 +24,8 @@ from langchain_core.embeddings import Embeddings
 from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
-from lumen_core.config import settings
 from lumen_core.httpx_bypass import bypass_proxy_client_kwargs
+from lumen_core.ollama_endpoint import resolve_ollama_base_url
 from lumen_models.model_config import ModelConfig
 from lumen_services.embedding_logging import LoggingEmbeddings
 
@@ -86,9 +86,13 @@ def get_embeddings_for_config(
         # 返回 502,httpx 默认 trust_env=True 读 registry 后会走代理。
         # 注入 {"proxy": None, "trust_env": False} 直连。详见
         # lumen_core/httpx_bypass.py 顶部 incident timeline。
+        #
+        # 地址解析走 ``lumen_core.ollama_endpoint.resolve_ollama_base_url``
+        # —— 与 chat 路径**同一个函数**:行里留空 → 回退
+        # ``settings.OLLAMA_API_BASE``(容器里是 http://ollama:11434)。
         emb: Embeddings = OllamaEmbeddings(
             model=str(cfg.model_name),
-            base_url=str(cfg.base_url) if cfg.base_url else settings.OLLAMA_API_BASE,
+            base_url=resolve_ollama_base_url(cfg.base_url),
             client_kwargs=bypass_proxy_client_kwargs(),
         )
     elif cfg.model_type == "openai":

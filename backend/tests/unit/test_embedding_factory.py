@@ -2,6 +2,7 @@
 import pytest
 from unittest.mock import MagicMock, patch
 
+from lumen_core.ollama_endpoint import resolve_ollama_base_url
 from lumen_services import embedding_factory
 
 
@@ -231,7 +232,9 @@ def test_uses_settings_when_ollama_base_url_is_null():
         # settings.OLLAMA_API_BASE 默认 ``http://localhost:11434``(host 直连),
         # 容器内由 .env.docker 覆盖为 ``http://ollama:11434``。
         # factory 必须用 settings,而不是 cfg.base_url(None)。
-        base_url=embedding_factory.settings.OLLAMA_API_BASE,
+        # 2026-12-18:地址解析收敛到 ``lumen_core.ollama_endpoint``
+        # (chat 路径也走同一个函数),断言跟着改成对解析函数的期望值。
+        base_url=resolve_ollama_base_url(None),
         client_kwargs=bypass_proxy_client_kwargs(),
     )
     assert dim == 768
@@ -252,6 +255,6 @@ def test_uses_settings_when_ollama_base_url_is_empty_string():
         embedding_factory.get_embeddings_for_config(23, db)
     MockOll.assert_called_once_with(
         model="nomic-embed-text",
-        base_url=embedding_factory.settings.OLLAMA_API_BASE,
+        base_url=resolve_ollama_base_url(None),
         client_kwargs=bypass_proxy_client_kwargs(),
     )
