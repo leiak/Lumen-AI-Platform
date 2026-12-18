@@ -339,8 +339,18 @@ def plan_review(state: TeamRunState, config: RunnableConfig) -> dict:
     db = _get_db(config)
     from lumen_models.agent_team_run import AgentRun
 
-    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    run = db.query(AgentRun).filter(
+        AgentRun.id == run_id,
+        # 租户过滤:只按主键查等于"全库搜一条 id 相同的 run"——
+        # 别的租户只要撞上同一个 id(比如测试库里 id 复用),就能读到
+        # 它的 interrupt_payload['decision']。state 里带 tenant_id
+        # (load_context 查 team / agent 时就在用),这里一并带上。
+        AgentRun.tenant_id == state["tenant_id"],
+    ).first()
     if run is None:
+        # 查不到 = run 不存在,或者不属于这个租户 —— 两种情况都
+        # 不该带着决策往下走(没有 modify 就没有 state 改动,图按
+        # 原计划继续跑)。跟"读不到就当没有决策"是同一个语义。
         return {}
     payload = run.interrupt_payload or {}
     decision = payload.get("decision") or {}

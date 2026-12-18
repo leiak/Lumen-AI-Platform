@@ -776,3 +776,91 @@ def test_并行worker各自用独立session不复用请求级session(team_setup)
         assert seen_dbs[2] is db
     finally:
         db.close()
+
+
+# ---------------------------------------------------------------------------
+# 低-2 — plan_review 的租户过滤
+# ---------------------------------------------------------------------------
+
+def test_plan_review只读本租户的run(team_setup):
+    """回归:``plan_review`` 查 AgentRun 必须带 tenant_id 过滤(低-2)。
+
+    之前只按主键查(``AgentRun.id == run_id``)—— 全库扫一条 id 相同的
+    run。别的租户只要撞上同一个 id,它的
+    ``interrupt_payload['decision']``(谁批准 / 谁拒绝 / 选了哪些 worker)
+    就会被读进来,直接改掉本租户这次 run 的扇出选择。
+
+    断言:
+      - 同租户 → 读得到 decision,``modify`` 的 worker 选择生效;
+      - 换租户 → 读不到 run → 返回空(不泄露 decision)。
+    """
+    import uuid as _uuid
+
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun, AgentRunStatus
+    from lumen_models.chat import Conversation
+    from lumen_services.agents.state_graph import plan_review
+
+    db = SessionLocal()
+    conv = None
+    run = None
+    try:
+        conv = Conversation(
+            title="plan-review tenant isolation",
+            user_id=1,
+            tenant_id=1,
+            team_id=team_setup["team"].id,
+        )
+        db.add(conv)
+        db.commit()
+        db.refresh(conv)
+
+        member_id = team_setup["member_a"].id
+        run = AgentRun(
+            team_id=team_setup["team"].id,
+            conversation_id=conv.id,
+            user_id=1,
+            tenant_id=1,
+            thread_id=f"plan-review-{_uuid.uuid4().hex[:8]}",
+            checkpoint_ns="",
+            status=AgentRunStatus.AWAITING_PLAN,
+            interrupt_payload={
+                "decision": {"action": "modify", "workers": [member_id]}
+            },
+        )
+        db.add(run)
+        db.commit()
+        db.refresh(run)
+
+        config = {"configurable": {"db": db}}
+        state = {
+            "run_id": run.id,
+            "tenant_id": 1,
+            "workers_by_id": {member_id: {"member_id": member_id}},
+        }
+
+        # 同租户 → decision 生效
+        out = plan_review(dict(state), config)
+        assert out.get("chosen_member_ids") == [member_id], out
+
+        # 换租户 → 读不到 run → 什么都不改(decision 不外泄)
+        other = plan_review(dict(state, tenant_id=999999), config)
+        assert other == {}, other
+    finally:
+        # 清理顺序:run → conversation(AgentRun 对 conversation 有 FK,
+        # 留着会让 fixture 的 teardown 删 conversation 时撞 FK 失败,
+        # 进而把整个 teardown 事务 rollback —— 那会污染 dev DB)。
+        try:
+            if run is not None:
+                db.query(AgentRun).filter(AgentRun.id == run.id).delete(
+                    synchronize_session=False
+                )
+            if conv is not None:
+                db.query(Conversation).filter(Conversation.id == conv.id).delete(
+                    synchronize_session=False
+                )
+            db.commit()
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
