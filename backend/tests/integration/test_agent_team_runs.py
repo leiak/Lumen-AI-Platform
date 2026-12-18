@@ -1462,3 +1462,108 @@ def test_get_checkpoint_脱敏掉prompt原文(client, auth_header, team_setup):
     # worker A 的系统提示词原文不能出现
     assert "You are A." not in text, "prompt 原文漏出来了"
     assert "<redacted>" in text, "应该看到脱敏标记"
+
+
+# ---------------------------------------------------------------------------
+# 新发现① —— 跨进程执行闸门(MySQL CAS 租约)
+# ---------------------------------------------------------------------------
+
+def test_stream_别人持有租约时返回409(client, auth_header, team_setup):
+    """别的进程持有执行租约 → 409,不是"悄悄跑第二张图"。
+
+    进程内的 ``threading.Lock`` 只挡得住同一个 worker 进程内的并发;
+    多 worker / 多副本部署时,两个进程可以同时执行同一个 run ——
+    同一个 thread_id → checkpoint 互相覆盖 + 重复写 message。
+    这里模拟"另一个进程抢到了租约"。
+    """
+    from lumen_core.database import SessionLocal
+    from lumen_services.agents.exec_gate import acquire_exec_lease
+
+    resp = client.post(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+        json={"message": "hello", "enable_hil": False},
+        headers=auth_header,
+    )
+    assert resp.status_code == 201, resp.text
+    run_id = resp.json()["data"]["id"]
+
+    db = SessionLocal()
+    try:
+        assert acquire_exec_lease(db, run_id, "other-process-token") is True
+    finally:
+        db.close()
+
+    resp = client.get(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+        headers=auth_header,
+    )
+    assert resp.status_code == 409, resp.text
+    assert "正在执行中" in resp.json()["detail"]
+
+
+def test_run跑完后租约被清空(client, auth_header, team_setup):
+    """终态的 run 不该再显示"有人在执行"。"""
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        assert run.status == "completed", run.status
+        assert run.exec_owner is None, (
+            f"终态 run 的执行租约应该被清空,实际 {run.exec_owner!r}"
+        )
+    finally:
+        db.close()
+
+
+def test_run中断等审批时租约被清空(client, auth_header, team_setup):
+    """HiTL 中断 = 这一轮执行结束 → 租约必须释放。
+
+    不释放的话,用户 resume 之后重新订阅流时新订阅者拿不到租约 →
+    409 → 这条 run 永远续跑不了。
+    """
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": True},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        assert run.status in ("awaiting_plan", "awaiting_result"), run.status
+        assert run.exec_owner is None, (
+            f"等审批的 run 不该占着执行租约,实际 {run.exec_owner!r}"
+        )
+    finally:
+        db.close()

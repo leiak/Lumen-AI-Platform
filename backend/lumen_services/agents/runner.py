@@ -56,6 +56,11 @@ from lumen_core.config import settings
 from lumen_core.database import SessionLocal
 from lumen_models.agent_team_run import AgentRun, AgentRunStatus
 from lumen_schemas.agent_team_run import CheckpointSummary
+from lumen_services.agents.exec_gate import (
+    acquire_exec_lease,
+    new_exec_owner,
+    release_exec_lease,
+)
 from lumen_services.agents.run_cleanup import (
     clear_interrupt_payload,
     drop_orphan_user_message,
@@ -158,6 +163,26 @@ _RUN_LOCKS_GUARD = threading.Lock()
 
 # 等锁时的轮询间隔(秒)。够小 → 抢锁延迟低;够大 → 不忙等烧 CPU。
 _RUN_LOCK_POLL_INTERVAL = 0.05
+
+# 跨进程执行租约(MySQL CAS)的轮询间隔(秒)。跟进程内锁的轮询分开
+# 调:租约的 CAS 要打 DB,间隔太大延迟明显,太小又把 MySQL 打满。
+# 所以从 ``_EXEC_LEASE_POLL_MIN`` 起步,每次失败翻倍,封顶
+# ``_EXEC_LEASE_POLL_MAX``。
+_EXEC_LEASE_POLL_MIN = 0.05
+_EXEC_LEASE_POLL_MAX = 1.0
+
+# run 的终态集合 —— 到了这些状态就只回放,不再执行图。
+_TERMINAL_STATUSES = (
+    AgentRunStatus.COMPLETED,
+    AgentRunStatus.FAILED,
+    AgentRunStatus.CANCELLED,
+)
+
+# 等人工审批的状态 —— 绝不推进图(HiTL 审批门)。
+_AWAITING_STATUSES = (
+    AgentRunStatus.AWAITING_PLAN,
+    AgentRunStatus.AWAITING_RESULT,
+)
 
 
 def _acquire_run_lock(run_id: int) -> threading.Lock:
@@ -267,6 +292,72 @@ class _RunLockHandle:
 def _acquire_run_lock_handle(run_id: int) -> _RunLockHandle:
     """取(必要时建)run 的执行锁,登记一次引用,返回持有权凭证。"""
     return _RunLockHandle(run_id, _acquire_run_lock(run_id))
+
+
+class _ExecLeaseHandle:
+    """跨进程执行租约(评审 新发现①)的**持有权凭证**。
+
+    跟 ``_RunLockHandle`` 一个思路:租约必须在"主线程 → 后台图线程"之间
+    **移交**,不能在客户端断线时提前释放 —— 客户端断了图还在跑,租约一
+    放,别的进程就能并发执行同一个 run(这正是这个闸门要挡的事)。
+
+    - ``main``    —— 主线程持有;
+    - ``worker``  —— 已移交给后台线程;
+    - ``released``—— 已释放。
+    """
+
+    def __init__(self, run_id: int, owner: str) -> None:
+        self.run_id = run_id
+        self.owner = owner
+        self._state = "main"
+        self._guard = threading.Lock()
+
+    def handoff_to_worker(self) -> None:
+        """把持有权交给后台线程(必须在 ``Thread.start()`` **之前**调)。"""
+        with self._guard:
+            if self._state == "main":
+                self._state = "worker"
+
+    def release(self) -> None:
+        """主线程释放。已移交给后台线程时是 no-op。"""
+        with self._guard:
+            if self._state != "main":
+                return
+            self._state = "released"
+        _release_exec_lease_sync(self.run_id, self.owner)
+
+    def release_by_worker(self) -> None:
+        """后台线程释放(线程没起来时由主线程代劳)。"""
+        with self._guard:
+            if self._state == "released":
+                return
+            self._state = "released"
+        _release_exec_lease_sync(self.run_id, self.owner)
+
+
+def _release_exec_lease_sync(run_id: int, owner: str) -> None:
+    """同步释放租约 —— 用**独立的短命 session**。
+
+    不能复用请求级 session(主线程)或后台线程的 session(可能正处于
+    pending rollback 状态)。独立 session 只做一次 UPDATE + commit,
+    失败也不影响主流程(调用方负责兜底)。
+    """
+    from lumen_core.database import SessionLocal
+
+    db = None
+    try:
+        db = SessionLocal()
+        release_exec_lease(db, run_id, owner)
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "release exec lease for run %s failed", run_id, exc_info=True
+        )
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 async def _acquire_run_lock_handle_async(
@@ -746,6 +837,8 @@ class TeamRunner:
             # 终态:审批面板不该再出现(中-5)。decision 挪进
             # msg_metadata 存档,不会丢审计信息。
             clear_interrupt_payload(run)
+            # 终态:跨进程执行租约清空(评审 新发现①)。
+            run.exec_owner = None
             # 先把 latency 读出来再 commit —— commit 之后属性过期,
             # 再读会触发一次多余的 lazy refresh SELECT。
             latency_ms = run.latency_ms or 0
@@ -755,6 +848,10 @@ class TeamRunner:
             return run
 
         run.status = AgentRunStatus.RUNNING
+        # 跨进程执行租约清空(评审 新发现①):resume 只是把 run 放回
+        # running,真正执行要等前端重新订阅 stream —— 那时才会重新
+        # 拿租约。这里必须清空,否则残留的 owner 会挡住新订阅者。
+        run.exec_owner = None
         self.db.commit()
         logger.info(
             "AgentRun %s resumed action=%s payload_keys=%s",
@@ -962,11 +1059,7 @@ class TeamRunner:
         # 会触发 lazy refresh SELECT → InterfaceError)。
         spec = self._run_spec(run)
 
-        if run.status in (
-            AgentRunStatus.COMPLETED,
-            AgentRunStatus.FAILED,
-            AgentRunStatus.CANCELLED,
-        ):
+        if run.status in _TERMINAL_STATUSES:
             # 终态 run:直接回放,不再执行(图再跑一遍会重复写 message)。
             yield {
                 "event": "run_done",
@@ -974,10 +1067,7 @@ class TeamRunner:
             }
             return
 
-        if run.status in (
-            AgentRunStatus.AWAITING_PLAN,
-            AgentRunStatus.AWAITING_RESULT,
-        ):
+        if run.status in _AWAITING_STATUSES:
             # **等审批 —— 绝不推进图。**
             #
             # 这里之前没有闸门,是整个 HiTL 面最严重的洞:status 是
@@ -995,28 +1085,133 @@ class TeamRunner:
             # 唯一的放行路径是 POST /resume —— 它把 status 改回 RUNNING
             # 并把决策写进 ``interrupt_payload['decision']``。
             # 这里只回放已存的 payload 让前端渲染审批控件,然后关流。
-            payload = dict(run.interrupt_payload or {})
-            phase = payload.get("phase") or (
-                "result"
-                if run.status == AgentRunStatus.AWAITING_RESULT
-                else "plan"
-            )
-            payload.setdefault("phase", phase)
-            logger.info(
-                "AgentRun %s still awaiting %s approval — replay interrupt, "
-                "not advancing the graph",
-                run.id, phase,
-            )
-            yield {
-                "event": "interrupt",
-                "data": {
-                    "run_id": run.id,
-                    "phase": phase,
-                    "payload": payload,
-                },
-            }
+            yield self._awaiting_event(run)
             return
 
+        # ------------------------------------------------------------------
+        # 跨进程执行闸门(评审 新发现①)
+        # ------------------------------------------------------------------
+        #
+        # 进程内的 ``threading.Lock``(在 ``stream()`` 里拿)只挡得住同一
+        # 个 uvicorn worker 进程内的并发。多 worker / 多副本部署时,两个
+        # 进程可以同时执行同一个 run —— 同一个 thread_id → checkpoint
+        # 互相覆盖 + 重复写 message + 重复落终态。
+        #
+        # 这里用 MySQL 层的 CAS 租约补上跨进程那一层(细节见
+        # ``lumen_services/agents/exec_gate.py``)。
+        lease = _ExecLeaseHandle(run_id, new_exec_owner())
+        if not await self._acquire_exec_lease(lease):
+            # 拿不到租约有两种可能:
+            #   1. 别的进程正在执行这条 run → 409(语义跟进程内一致);
+            #   2. 这条 run **刚刚**到了终态 / 中断点(在我们判断状态
+            #      和 CAS 之间的那几毫秒里)→ 应当回放,而不是甩 409。
+            # 第 2 种必须区分开,否则用户会看到"run 正在执行中"这种
+            # 自相矛盾的提示,而且再也拿不到终态。
+            #
+            # **必须 expire**:同一 session 的 identity map 里还是刚读
+            # 到的那个对象(旧 status),不 expire 的话这次"重新读"读到的
+            # 还是几毫秒前的值 —— 竞态照样判不出来。
+            self.db.expire(run)
+            run = self.get_run(run_id, team_id=team_id)
+            if run.status in _TERMINAL_STATUSES:
+                yield {
+                    "event": "run_done",
+                    "data": self._snapshot(run),
+                }
+                return
+            if run.status in _AWAITING_STATUSES:
+                yield self._awaiting_event(run)
+                return
+            raise RunBusyError(
+                f"run {run_id} 正在执行中(其它进程持有执行租约)"
+                " —— 请稍后重试"
+            )
+
+        # 租约的释放跟"持有权移交"走:客户端断线时主线程**不能**提前
+        # 释放(图还在后台线程里跑)—— 跟进程内锁的 handoff 一个道理。
+        try:
+            async for event in self._execute_graph(
+                run, spec, trace_id, handle=handle, lease=lease
+            ):
+                yield event
+        finally:
+            lease.release()
+
+    def _awaiting_event(self, run: AgentRun) -> Dict[str, Any]:
+        """构造"等审批"的回放事件(不推进图)。"""
+        payload = dict(run.interrupt_payload or {})
+        phase = payload.get("phase") or (
+            "result"
+            if run.status == AgentRunStatus.AWAITING_RESULT
+            else "plan"
+        )
+        payload.setdefault("phase", phase)
+        logger.info(
+            "AgentRun %s still awaiting %s approval — replay interrupt, "
+            "not advancing the graph",
+            run.id, phase,
+        )
+        return {
+            "event": "interrupt",
+            "data": {
+                "run_id": run.id,
+                "phase": phase,
+                "payload": payload,
+            },
+        }
+
+    async def _acquire_exec_lease(self, lease: _ExecLeaseHandle) -> bool:
+        """拿跨进程执行租约(带等待)。
+
+        **等待语义跟进程内锁一致**:第二个订阅者等第一个跑完,然后回放
+        终态 —— 而不是立刻 409。区别只在于"第一个"可能在另一个进程里,
+        所以这里只能轮询 MySQL。
+
+        轮询走**独立的短命 session**:请求级 session 不是线程安全的,
+        而 ``asyncio.to_thread`` 里用它会跟事件循环线程抢同一条连接。
+        """
+        timeout = self._lock_timeout()
+        deadline = time.monotonic() + timeout
+        delay = _EXEC_LEASE_POLL_MIN
+        while True:
+            def _try() -> bool:
+                from lumen_core.database import SessionLocal
+
+                db = SessionLocal()
+                try:
+                    return acquire_exec_lease(db, lease.run_id, lease.owner)
+                finally:
+                    db.close()
+
+            try:
+                acquired = await asyncio.to_thread(_try)
+            except Exception as exc:  # noqa: BLE001
+                # DB 层面的问题(连接断了 / 表结构没跟上)—— 闸门失效时
+                # **不能**放行:宁可 409 也不冒"两个进程同时跑"的风险。
+                logger.warning(
+                    "acquire exec lease for run %s failed: %s",
+                    lease.run_id, exc,
+                )
+                return False
+            if acquired:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _EXEC_LEASE_POLL_MAX)
+
+    async def _execute_graph(
+        self,
+        run: AgentRun,
+        spec: Dict[str, Any],
+        trace_id: str,
+        handle: Optional[_RunLockHandle] = None,
+        lease: Optional[_ExecLeaseHandle] = None,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """真正推进图的部分(跨进程租约已经拿到)。"""
+        # 纯值快照 —— 后台线程只认纯值,不碰 ORM 对象(跨线程读 ORM 属性
+        # 会触发 lazy refresh SELECT → InterfaceError)。
+        run_id = int(run.id)
         try:
             saver = self._checkpointer()
         except CheckpointUnavailableError as exc:
@@ -1121,11 +1316,18 @@ class TeamRunner:
                 # 失败/异常)都由这里释放,客户端断线也不会提前放锁。
                 if handle is not None:
                     handle.release_by_worker()
+                # 跨进程执行租约同理(评审 新发现①):客户端断线时图还在
+                # 跑,租约不能提前放 —— 否则别的进程能并发执行同一个 run。
+                if lease is not None:
+                    lease.release_by_worker()
 
         if handle is not None:
             # **必须在 Thread.start() 之前**移交 —— 移交之后主线程的
             # release() 就是 no-op,断线不会把锁提前放掉。
             handle.handoff_to_worker()
+        if lease is not None:
+            # 跨进程租约同样在启动前移交(理由同上)。
+            lease.handoff_to_worker()
         thread = threading.Thread(
             target=_drive_graph, name=f"team-run-{run_id}", daemon=True
         )
@@ -1135,6 +1337,8 @@ class TeamRunner:
             # 线程没起来 → 后台线程不会来释放锁,主线程代劳。
             if handle is not None:
                 handle.release_by_worker()
+            if lease is not None:
+                lease.release_by_worker()
             raise
 
         # ``run_started`` 放在线程启动**之后**发:客户端在收到这条事件
@@ -1403,6 +1607,10 @@ class TeamRunner:
         )
         run.interrupt_payload = payload
         run.awaiting_since_at = datetime.utcnow()
+        # HiTL 中断 = 这一轮执行结束,图停在中断点等人审批。
+        # 跨进程执行租约必须在这里释放(评审 新发现①)—— 否则用户
+        # resume 之后重新订阅流时,新订阅者拿不到租约(409),永远续跑不了。
+        run.exec_owner = None
         if config:
             run.latest_checkpoint_id = (
                 (config.get("configurable") or {}).get("checkpoint_id")
@@ -1436,6 +1644,9 @@ class TeamRunner:
             run.latest_checkpoint_id = (
                 (config.get("configurable") or {}).get("checkpoint_id")
             )
+        # 终态:跨进程执行租约必须释放(评审 新发现①)—— 终态的 run
+        # 不该再显示"有人在执行"。
+        run.exec_owner = None
         started_at = run.created_at or datetime.utcnow()
         run.latency_ms = int(
             (datetime.utcnow() - started_at).total_seconds() * 1000
@@ -1532,6 +1743,8 @@ class TeamRunner:
             run.status = AgentRunStatus.FAILED
             run.error_message = f"{type(exc).__name__}: {exc}"
             run.awaiting_since_at = None
+            # 终态:释放跨进程执行租约(评审 新发现①)。
+            run.exec_owner = None
             # 失败路径也要记耗时(评审 低-1):不记的话
             # ``team_run_duration_seconds{status="errored"}`` 观察到的全是
             # 0,平均值失真、p95 更失真。

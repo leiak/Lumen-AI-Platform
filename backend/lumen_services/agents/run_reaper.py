@@ -171,6 +171,9 @@ def reap_stale_runs(
                         minutes=older_than_minutes
                     ),
                     awaiting_since_at=None,
+                    # 终态:跨进程执行租约清空(评审 新发现①)—— 被回收的
+                    # run 不该再显示"有人在执行"。
+                    exec_owner=None,
                     updated_at=func.now(),
                 )
                 .execution_options(synchronize_session=False)
@@ -188,6 +191,8 @@ def reap_stale_runs(
                         minutes=older_than_minutes
                     ),
                     awaiting_since_at=None,
+                    # 终态:跨进程执行租约清空(评审 新发现①)。
+                    exec_owner=None,
                     updated_at=func.now(),
                 )
                 .execution_options(synchronize_session=False)

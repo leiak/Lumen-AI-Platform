@@ -488,6 +488,7 @@ def _run_ensure_migrations() -> None:
         ensure_agent_team_runs_archived_at,
         ensure_agent_team_runs_list_index,
         ensure_agent_team_runs_client_run_id,
+        ensure_agent_team_runs_exec_owner,
         ensure_conversations_last_run_id,
         ensure_messages_run_id,
         ensure_conversations_deleted_at,
@@ -606,6 +607,9 @@ def _run_ensure_migrations() -> None:
     ensure_agent_team_runs_list_index()
     # 幂等键列 + 唯一索引(同一租户内同一个 Idempotency-Key 只有一条 run)
     ensure_agent_team_runs_client_run_id()
+    # 跨进程执行租约列(评审 新发现①)—— MySQL 层的 CAS 闸门,
+    # 挡"两个进程同时执行同一个 run"。NULL = 没人执行。
+    ensure_agent_team_runs_exec_owner()
     ensure_conversations_deleted_at()
     ensure_conversations_team_id()
     ensure_conversations_user_id_nullable()

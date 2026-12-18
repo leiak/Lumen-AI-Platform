@@ -260,20 +260,25 @@ async def stream_run(
 
     - run 不存在 / 不属于这个团队 → **404**
     - PG(checkpointer)不可用 → **503**(fail closed,不假装能跑)
-    - run 正被别的订阅者执行 → **409**
+    - run 正被别的订阅者执行 → **409**(同进程看锁,跨进程看 MySQL 租约)
     """
     runner = TeamRunner(db, current_user.tenant_id, current_user.id)
 
     try:
         # 404:run 不存在 / 跨团队(IDOR 一律 404,不泄露存在性)
-        runner.get_run(run_id, team_id=team_id)
+        run = runner.get_run(run_id, team_id=team_id)
         # 503:PG 真的连不上(真 SELECT 1 往返,不是纯算术)
         await runner.ensure_checkpointer_healthy()
     except TeamRunError as exc:
         raise _http_error(exc)
 
     # 409:同一个 run 正在被执行 —— 第二个订阅者别进去干等。
-    if runner.is_run_busy(run_id):
+    #
+    # 两层都看:``is_run_busy`` 看**本进程**的锁(同进程重复订阅),
+    # ``run.exec_owner`` 看**别的进程**持有的跨进程执行租约(评审
+    # 新发现①)。少了后者,多 worker 部署时第二个订阅者会拿到 200 +
+    # 一个 ``error`` 事件帧,前端分不清"正在执行"和"服务端故障"。
+    if runner.is_run_busy(run_id) or run.exec_owner is not None:
         raise HTTPException(
             status_code=409,
             detail=(

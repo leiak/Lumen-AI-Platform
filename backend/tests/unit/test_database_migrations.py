@@ -923,6 +923,46 @@ def test_ensure_agent_team_runs_client_run_id_is_idempotent():
     )
 
 
+def test_ensure_agent_team_runs_exec_owner_is_idempotent():
+    """评审 新发现①: 跨进程执行租约列的迁移必须幂等且列真的建出来。
+
+    ``agent_team_runs.exec_owner`` 是 MySQL 层 CAS 闸门的载体(见
+    ``lumen_services/agents/exec_gate.py``)。这个 ``ensure_*`` 每次
+    uvicorn 启动都会跑 —— 第二次跑还去 ADD COLUMN 就会撞 MySQL 1060
+    "Duplicate column name",把服务起不来。
+
+    跑三遍不抛,并且列真的建出来了、类型是 VARCHAR(64)(owner token
+    最长 64 字符,超了会被 MySQL 截断 → 两个不同的 owner 撞成同一个)。
+    """
+    from lumen_core.database import (
+        ensure_agent_team_runs_exec_owner,
+        engine,
+    )
+    from sqlalchemy import text as sa_text
+
+    ensure_agent_team_runs_exec_owner()
+    # 第二、三遍必须成功 —— 每次 uvicorn boot 都会重跑这个迁移。
+    ensure_agent_team_runs_exec_owner()
+    ensure_agent_team_runs_exec_owner()
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            sa_text(
+                "SELECT COLUMN_NAME, DATA_TYPE, CHARACTER_MAXIMUM_LENGTH, "
+                "IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'agent_team_runs' "
+                "AND COLUMN_NAME = 'exec_owner'"
+            )
+        ).fetchall()
+
+    assert rows, "exec_owner 列没建出来"
+    name, data_type, max_len, nullable = rows[0]
+    assert data_type == "varchar", f"exec_owner 类型不对: {data_type}"
+    assert int(max_len) == 64, f"exec_owner 长度不对: {max_len}"
+    assert nullable == "YES", "exec_owner 必须可空(NULL = 没人执行)"
+
+
 def test_ensure_model_configs_verifier_flag_is_idempotent():
     """P1-3: ``model_configs.is_verifier`` 迁移必须幂等。
 

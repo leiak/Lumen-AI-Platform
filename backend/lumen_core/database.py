@@ -3582,6 +3582,48 @@ def ensure_agent_team_runs_client_run_id() -> None:
         )
 
 
+def ensure_agent_team_runs_exec_owner() -> None:
+    """评审 新发现①: 给 ``agent_team_runs`` 加跨进程执行租约列。
+
+    ``exec_owner VARCHAR(64) NULL`` —— 持有执行权的进程 token,NULL =
+    没人执行。
+
+    **为什么需要**:进程内的 ``threading.Lock`` 只挡得住同一个 uvicorn
+    worker 进程内的并发;多 worker / 多副本部署时,两个进程可以同时执行
+    同一个 run(同一个 ``thread_id`` → checkpoint 互相覆盖 + 重复写
+    message + 重复落终态)。这列是 MySQL 层的 CAS 闸门,详见
+    ``lumen_services/agents/exec_gate.py``。
+
+    不加索引:CAS 的 WHERE 带 ``id``(主键),索引由主键兜底。
+
+    Idempotent:_column_exists 守门,每次 uvicorn boot 重跑是 no-op。
+    回归测试见 ``tests/unit/test_database_migrations.py``。
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    try:
+        with engine.begin() as conn:
+            if not _table_exists("agent_team_runs"):
+                # 表都不存在时不能 ALTER —— 留给 ensure_agent_team_runs_table
+                # 建表(它的 create_all 会带上 ORM 声明的 exec_owner 列)。
+                logger.info(
+                    "ensure_agent_team_runs_exec_owner skipped: table missing"
+                )
+                return
+            if not _column_exists("agent_team_runs", "exec_owner"):
+                conn.execute(text(
+                    "ALTER TABLE agent_team_runs "
+                    "ADD COLUMN exec_owner VARCHAR(64) NULL "
+                    "COMMENT 'Cross-process execution lease holder token; "
+                    "NULL = nobody is executing this run'"
+                ))
+    except Exception:
+        logger.exception(
+            "ensure_agent_team_runs_exec_owner failed; "
+            "will retry on next startup"
+        )
+
+
 def ensure_ollama_base_urls_env_driven() -> None:
     """把 ollama 模型配置里遗留的 seed base_url 归零 —— 让 env 接管。
 

@@ -92,6 +92,19 @@ class AgentRun(BaseModel):
     # 唯一索引里多个 NULL 互不冲突。
     client_run_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
+    # 跨进程执行租约的持有者 token(评审 新发现①)。
+    #
+    # 进程内的 ``threading.Lock``(runner._RUN_LOCKS)只挡得住**同一个
+    # uvicorn worker 进程内**的并发;多 worker / 多副本部署时,两个进程
+    # 可以同时执行同一个 run —— 同一个 ``thread_id`` → LangGraph
+    # checkpoint 互相覆盖 + 重复写 message + 重复落终态。
+    #
+    # 这里把"谁在执行这条 run"记在 MySQL 里,用一行 UPDATE 做 CAS
+    # (见 ``lumen_services/agents/exec_gate.py``)。NULL = 没人执行。
+    #
+    # run 到达终态(含 HiTL 中断的 ``awaiting_*``)时清空。
+    exec_owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     __table_args__ = (
         # 按 (tenant_id, thread_id) 高频查同一线程的所有 run(resume 场景)
         Index("idx_run_thread", "tenant_id", "thread_id"),
