@@ -181,6 +181,10 @@ def _cleanup(
         db.commit()
     except Exception:
         db.rollback()
+        # 清理失败必须炸出来 —— 静默吞掉的话,dev DB 会被测试残留污染,
+        # 而且没人知道(同 ``test_run_reaper.py``:2026-12-18 那次
+        # ``synchronesize_session`` 拼写错误被这里吞掉了两天)。
+        raise
 
 
 def _track(env: Dict[str, Any], result) -> None:
