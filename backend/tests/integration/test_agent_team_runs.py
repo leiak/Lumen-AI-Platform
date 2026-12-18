@@ -1115,3 +1115,145 @@ def test_checkpoints_列出run的checkpoint(client, auth_header, team_setup):
     items = body["data"]
     assert len(items) >= 1
     assert items[0]["checkpoint_id"]
+
+
+# ---------------------------------------------------------------------------
+# 高-2 —— resume 的 checkpointer 预检(fail closed)
+# ---------------------------------------------------------------------------
+
+def _pg_down(monkeypatch) -> None:
+    """把 checkpointer 预检改成"PG 挂着"。
+
+    ``ensure_checkpointer_healthy`` 是 async 方法 —— patch 成一个 async
+    函数(签名带 ``self``,因为 patch 在类上)。
+    """
+    from lumen_services.agents.runner import CheckpointUnavailableError
+
+    async def _boom(self):  # type: ignore[no-untyped-def]
+        raise CheckpointUnavailableError(
+            "checkpoint 服务(PG)不可用 —— 请稍后重试"
+        )
+
+    monkeypatch.setattr(
+        "lumen_services.agents.runner.TeamRunner.ensure_checkpointer_healthy",
+        _boom,
+    )
+
+
+def test_resume_PG不可用返回503(client, auth_header, team_setup, monkeypatch):
+    """高-2:PG 挂了还放行 resume → run 永远卡在 running。
+
+    resume 把 run 放回 ``running``,但图的推进靠前端再连一次
+    ``GET /stream``(那里也会预检 → 503)。PG 挂了还放行,前端拿到 503
+    就再也订阅不上了 → run 永远停在 running,只能等 reaper 兜底
+    (默认 30 分钟)。所以入口就该挡住。
+    """
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        _pg_down(monkeypatch)
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/resume",
+            json={"action": "approve"},
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp.status_code == 503, resp.text
+    # run 必须还停在"等审批" —— 不能被放回 running 然后没人管
+    run_resp = client.get(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}",
+        headers=auth_header,
+    )
+    assert run_resp.json()["data"]["status"] == "awaiting_plan"
+
+
+def test_resume_reject_不预检PG(client, auth_header, team_setup, monkeypatch):
+    """reject 是纯 DB 写 —— 不该被 PG 故障挡住。
+
+    拒绝一个 run 只需要把 status 置 ``cancelled``,根本不碰 checkpointer。
+    PG 挂着的时候用户也必须能取消 run,否则就卡在那儿动不了了。
+    """
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello"},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        _pg_down(monkeypatch)
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/resume",
+            json={"action": "reject"},
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["status"] == "cancelled"
+
+
+# ---------------------------------------------------------------------------
+# 中-2 —— checkpoints 的 limit
+# ---------------------------------------------------------------------------
+
+def test_checkpoints_limit生效(client, auth_header, team_setup):
+    """limit 必须真的进 SQL(``saver.list(config, limit=N)``)。"""
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+        full = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/checkpoints",
+            headers=auth_header,
+        )
+        limited = client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}"
+            "/checkpoints?limit=1",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert limited.status_code == 200, limited.text
+    full_items = full.json()["data"]
+    limited_items = limited.json()["data"]
+    assert len(limited_items) == min(1, len(full_items))
+    assert len(limited_items) <= len(full_items)
+
+
+def test_checkpoints_limit超上限返回422(client, auth_header, team_setup):
+    """limit 有硬上限 —— 超了直接 422,别把"几十万条"传下去。"""
+    resp = client.get(
+        f"/api/v1/agent-teams/{team_setup['team'].id}/runs/1"
+        "/checkpoints?limit=999999",
+        headers=auth_header,
+    )
+    assert resp.status_code == 422, resp.text

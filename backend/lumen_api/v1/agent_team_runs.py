@@ -39,6 +39,8 @@ from lumen_schemas.agent_team_run import (
 )
 from lumen_schemas.common import PaginatedResponse, SingleResponse
 from lumen_services.agents.runner import (
+    DEFAULT_CHECKPOINT_LIMIT,
+    MAX_CHECKPOINT_LIMIT,
     CheckpointUnavailableError,
     RunBusyError,
     RunNotFoundError,
@@ -317,8 +319,21 @@ async def resume_run(
     静态中断不会把 resume 值交给节点,只能走 DB。
 
     返回后前端重新订阅 ``GET /runs/{rid}/stream`` 续跑。
+
+    **checkpointer 预检(fail closed)**:resume 会把 run 放回 ``running``,
+    而图的推进靠前端再连一次 ``GET /stream``(那里也会预检)。PG 挂了
+    还放行 → run 永远停在 ``running``,等 reaper 兜底(默认 30 分钟)。
+    所以这里先探一次 PG,不健康直接 503。
+
+    **``reject`` 除外**:拒绝是纯 DB 写(把 run 置 ``cancelled``),根本
+    不需要 PG —— 用户要能取消一个 run,哪怕 PG 正挂着。
     """
     runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    if data.action != "reject":
+        try:
+            await runner.ensure_checkpointer_healthy()
+        except TeamRunError as exc:
+            raise _http_error(exc)
     try:
         run = runner.resume(
             run_id,
@@ -338,14 +353,29 @@ async def resume_run(
 async def list_checkpoints(
     team_id: int,
     run_id: int,
+    limit: int = Query(
+        DEFAULT_CHECKPOINT_LIMIT,
+        ge=1,
+        le=MAX_CHECKPOINT_LIMIT,
+        description="最多返回多少条 checkpoint(新 → 旧)。",
+    ),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """列 run 的 LangGraph checkpoint(新 → 旧)—— 时间旅行面板的数据源。"""
+    """列 run 的 LangGraph checkpoint(新 → 旧)—— 时间旅行面板的数据源。
+
+    **limit 有上限**:checkpointer 的 ``list`` 不带 limit 时会把每个
+    checkpoint 的完整 blob(含整段对话)拉回内存再反序列化 —— 数据量
+    O(n²),长 run 一次能拉回几十 MB。
+
+    **PG 查询丢线程池**:``saver.list`` 是同步往返,直接在 async 端点里
+    调会把事件循环堵死(这段时间所有请求都停摆)。
+    """
     runner = TeamRunner(db, current_user.tenant_id, current_user.id)
     try:
-        runner.get_run(run_id, team_id=team_id)
-        items = runner.list_checkpoints(run_id)
+        # 404 + team 归属校验(顺便把 run 传给下面,免掉重复查询)
+        run = runner.get_run(run_id, team_id=team_id)
+        items = await runner.list_checkpoints_async(run, limit=limit)
     except TeamRunError as exc:
         raise _http_error(exc)
     return SingleResponse(data=items)

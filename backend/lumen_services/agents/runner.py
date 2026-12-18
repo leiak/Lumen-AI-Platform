@@ -99,6 +99,18 @@ _GRAPH_NODE_NAMES = frozenset(
 # 十秒完全够 —— reaper 的 stale 阈值是分钟级)。
 _HEARTBEAT_MIN_INTERVAL = 10.0
 
+# checkpoint 列表的默认条数 / 上限。
+#
+# **必须有上限**:``saver.list`` 不带 limit 时不拼 LIMIT,而它执行的
+# SELECT 会把每个 checkpoint 的完整 blob(含整段对话 history)拉回来
+# 反序列化 —— 数据量 O(n²)。长 run 一次能拉回几十 MB,再叠上"同步 PG
+# 调用堵住事件循环",一个请求就能把整个后端拖停。
+#
+# 上限取 500:正常 run 的 checkpoint 数量在个位数到几十,500 足够覆盖
+# "时间旅行面板要看的全部",又不会让单个请求失控。
+DEFAULT_CHECKPOINT_LIMIT = 100
+MAX_CHECKPOINT_LIMIT = 500
+
 
 def _is_node_progress(chunk: Any) -> bool:
     """这条 debug chunk 是不是"图节点有进展"。
@@ -730,14 +742,57 @@ class TeamRunner:
     # ------------------------------------------------------------------
     # checkpoint(时间旅行)
     # ------------------------------------------------------------------
-    def list_checkpoints(self, run_id: int) -> List[CheckpointSummary]:
-        """列 run 的 LangGraph checkpoint(新 → 旧)。"""
+    def list_checkpoints(
+        self,
+        run_id: int,
+        *,
+        limit: int = DEFAULT_CHECKPOINT_LIMIT,
+    ) -> List[CheckpointSummary]:
+        """列 run 的 LangGraph checkpoint(新 → 旧)—— 同步版。
+
+        **``limit`` 不是可选项**:``saver.list`` 在 ``limit=None`` 时
+        **不拼 LIMIT**,而它执行的 SELECT 会把每个 checkpoint 的**完整
+        blob**(含整段对话 history)和 pending_writes 全部拉回来反序列化
+        —— 数据量是 O(n²)。长 run 一次能拉回几十 MB。
+
+        async 端点请用 :meth:`list_checkpoints_async`(不阻塞事件循环)。
+        """
         run = self.get_run(run_id)
+        return self._checkpoint_summaries(self._run_spec(run), limit=limit)
+
+    async def list_checkpoints_async(
+        self,
+        run: AgentRun,
+        *,
+        limit: int = DEFAULT_CHECKPOINT_LIMIT,
+    ) -> List[CheckpointSummary]:
+        """async 端点用的版本 —— PG 查询丢线程池,不阻塞事件循环。
+
+        ``run`` 由调用方查好(**带 team_id 校验**)—— 免掉一次重复查询,
+        也把"授权校验只做一半"的隐患收敛到一处(以前这里会再查一次
+        run,而且那次查询不带 team_id)。
+
+        **为什么必须 to_thread**:``saver.list`` 是同步的 PG 往返,直接
+        在 ``async def`` 里调会把整个事件循环堵住(这段时间所有请求
+        都停摆)。项目里 ``graph.get_state`` 已经是这个写法。
+        """
+        spec = self._run_spec(run)
+        return await asyncio.to_thread(
+            self._checkpoint_summaries, spec, limit=limit
+        )
+
+    def _checkpoint_summaries(
+        self,
+        spec: Dict[str, Any],
+        *,
+        limit: int = DEFAULT_CHECKPOINT_LIMIT,
+    ) -> List[CheckpointSummary]:
+        """真正查 PG 并把 checkpoint 拍成 summary(不碰 DB session)。"""
         saver = self._checkpointer()
-        config = self._checkpoint_config(self._run_spec(run))
+        config = self._checkpoint_config(spec)
         out: List[CheckpointSummary] = []
         try:
-            items = list(saver.list(config))
+            items = list(saver.list(config, limit=limit))
         except Exception as exc:  # noqa: BLE001
             # PG 挂了 → 503(不是 500)
             if _is_pg_error(exc):
