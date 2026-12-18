@@ -519,11 +519,18 @@ def upsert_default_model_configs() -> None:
     ``settings.OLLAMA_API_BASE``(由 ``.env`` / ``.env.docker`` 注入)。
 
     ``qwen2.5:0.5b`` 也以 ``base_url=None`` 入库(idempotent 升级路径下
-    只在 ``cfg["base_url"] is not None`` 时覆盖,所以旧的
-    ``http://localhost:11434`` 值不会被 reset)。这台机器目前 chat 路径
-    只用 M2.7-highspeed(M3 fallback),qwen2.5:0.5b 没人调用 —— 不动它
-    是有意的,避免覆盖 admin 手动改过的 base_url。如需重置,手动
-    ``UPDATE model_configs SET base_url=NULL WHERE name='qwen2.5:0.5b'``。
+    只在 ``cfg["base_url"] is not None`` 时覆盖,所以本脚本**不会**把
+    老的 ``http://localhost:11434`` 值 reset 回 NULL)。
+
+    **2026-12-18 起这一步由启动迁移接管**:``lumen_core/database.py`` 的
+    ``ensure_ollama_base_urls_env_driven()`` 每次 uvicorn 启动都会把
+    ``model_type='ollama'`` 且 base_url **恰好等于遗留 seed 字面量**
+    (``http://localhost:11434`` / ``http://127.0.0.1:11434``)的行置回
+    NULL,让 ``OLLAMA_API_BASE`` 接管地址。admin 手动配的别的地址
+    (远端 ollama、非 11434 端口的本地实例)不受影响。
+
+    也就是说:**不再需要手动 UPDATE**。老库跑一次 uvicorn(或直接调那个
+    ``ensure_*``)就收敛了。
     """
     db = SessionLocal()
     try:

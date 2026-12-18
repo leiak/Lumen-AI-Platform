@@ -147,6 +147,17 @@ services:
     # worker 容器里的 docker DNS 地址负责,不该夹 backend 专属的 override)。
     environment:
       - POSTGRES_URL=postgresql://lumen:lumenpw@postgres:5432/lumen_checkpoints
+      # Ollama endpoint —— 容器内走 docker DNS alias "ollama"(不是 localhost)。
+      # 显式钉在 compose 里(而不是只靠 gitignored 的 .env.docker):
+      # compose 的 environment: 优先级高于 env_file,这一行进 git,
+      # 所以容器拿到的地址不会因为某台机器的 .env.docker 过期而漂移。
+      #
+      # 配套契约:model_configs 里 ollama 类型的 base_url **留空(NULL)**,
+      # 地址由 OLLAMA_API_BASE 决定 —— host 直连 = http://localhost:11434,
+      # 容器内 = http://ollama:11434。base_url 写死成 localhost 的行在容器里
+      # 必然连不上(2026-09-14 incident,commit 5c96528);启动迁移
+      # ensure_ollama_base_urls_env_driven() 会把这类遗留值归零。
+      - OLLAMA_API_BASE=http://ollama:11434
     ports:
       - "11335:11335"
     volumes:
@@ -265,6 +276,11 @@ services:
     command: celery -A lumen_tasks.celery_app worker -Q doc_parse,default -c 2 -n celery_doc@%h --loglevel=info
     env_file:
       - .env.docker
+    environment:
+      # Ollama endpoint —— 容器内走 docker DNS alias "ollama"。
+      # 跟 backend 服务同一个值,理由见那里的注释(environment: 优先于
+      # env_file,且这一行进 git,不会因某台机器的 .env.docker 过期而漂移)。
+      - OLLAMA_API_BASE=http://ollama:11434
     volumes:
       - ${DATA_ROOT:-D:/docker-data/lumen}/backend-data:/app/data
       - ${DATA_ROOT:-D:/docker-data/lumen}/faiss:/app/data/faiss
@@ -289,6 +305,11 @@ services:
     command: celery -A lumen_tasks.celery_app worker -Q ppt_gen -c 2 -n celery_ppt@%h --loglevel=info
     env_file:
       - .env.docker
+    environment:
+      # Ollama endpoint —— 容器内走 docker DNS alias "ollama"。
+      # 跟 backend 服务同一个值,理由见那里的注释(environment: 优先于
+      # env_file,且这一行进 git,不会因某台机器的 .env.docker 过期而漂移)。
+      - OLLAMA_API_BASE=http://ollama:11434
     volumes:
       - ${DATA_ROOT:-D:/docker-data/lumen}/backend-data:/app/data
       - ${DATA_ROOT:-D:/docker-data/lumen}/faiss:/app/data/faiss
@@ -309,6 +330,11 @@ services:
     command: celery -A lumen_tasks.celery_app worker -Q eval_run -c 1 -n celery_eval@%h --loglevel=info
     env_file:
       - .env.docker
+    environment:
+      # Ollama endpoint —— 容器内走 docker DNS alias "ollama"。
+      # 跟 backend 服务同一个值,理由见那里的注释(environment: 优先于
+      # env_file,且这一行进 git,不会因某台机器的 .env.docker 过期而漂移)。
+      - OLLAMA_API_BASE=http://ollama:11434
     volumes:
       - ${DATA_ROOT:-D:/docker-data/lumen}/backend-data:/app/data
       - ${DATA_ROOT:-D:/docker-data/lumen}/faiss:/app/data/faiss
