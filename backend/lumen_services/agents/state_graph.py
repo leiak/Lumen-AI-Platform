@@ -29,6 +29,7 @@ from typing import Annotated, Any, Dict, List, Optional
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
+from sqlalchemy.orm import Session
 from typing_extensions import TypedDict
 
 from lumen_core.database import SessionLocal
@@ -231,6 +232,16 @@ def load_context(state: TeamRunState, config: RunnableConfig) -> dict:
     )
 
     # --- persist user message ---
+    #
+    # **这里必须立刻 commit**(评审 中-8):整张图可能跑好几分钟,把所有
+    # 写入留在一个事务里会把行锁按住几分钟 —— reaper 的兜底 UPDATE
+    # 会被卡住,run 也就永远收敛不掉。用户消息是"请求",先落库没问题:
+    # 失败时它会被 ``drop_orphan_user_message`` 补偿清掉(用户输入本身
+    # 还在 run 的 ``msg_metadata["request"]`` 里)。
+    #
+    # 真正要求原子的是 **assistant message + run 终态** —— 那一对由
+    # ``persist`` 节点只 flush 不 commit + ``TeamRunner._finalize_run``
+    # 一起提交来保证。
     user_msg = Message(
         conversation_id=conv.id, role="user", content=state["user_message"],
         run_id=state.get("run_id"),
@@ -610,6 +621,68 @@ def aggregate(state: TeamRunState, config: RunnableConfig) -> dict:
     return {"final_answer": final_answer}
 
 
+def write_assistant_message(
+    db: Session,
+    *,
+    conversation_id: int,
+    final_answer: str,
+    worker_outputs: List[Dict[str, Any]],
+    policy: Optional[str] = None,
+    manager_reasoning: Optional[str] = None,
+    run_id: Optional[int] = None,
+    commit: bool = True,
+) -> int:
+    """写 assistant message + 回写 conversation(``updated_at`` / ``last_run_id``)。
+
+    **为什么抽出来**:消息写入有两个调用方 —— 图的 ``persist`` 节点,以及
+    runner 的崩溃恢复路径(补写缺失的 assistant message)。两处必须写
+    出**一模一样**的内容(前端按 ``msg_metadata`` 的形状读),所以只留
+    一份实现。
+
+    **``commit=False`` 是中-8 根因修复的关键**:只 flush 不提交,事务留给
+    调用方 —— 这样「消息写入」能跟「run 状态更新」落在**同一个事务**里
+    (要么都成,要么都回滚)。托管 run 的路径由 ``TeamRunner`` 打开这个
+    开关(``config["configurable"]["defer_commit"]``),它在自己的
+    ``_finalize_run`` 里跟 run 终态一起 commit。
+
+    返回写出的 message id。
+    """
+    routing_decision = [wo.get("agent_id") for wo in worker_outputs]
+    assistant_meta = {
+        "routing_decision": routing_decision,
+        "worker_outputs": list(worker_outputs),
+        "policy_used": policy,
+        "manager_reasoning": manager_reasoning,
+    }
+    assistant_msg = Message(
+        conversation_id=conversation_id,
+        role="assistant",
+        content=final_answer,
+        msg_metadata=json.dumps(assistant_meta, ensure_ascii=False),
+        # P2-5: 挂上 run_id,前端能把"一次 run 产生的 user + assistant
+        # 消息"串起来(``messages.run_id`` FK → ``agent_team_runs.id``)。
+        run_id=run_id,
+    )
+    db.add(assistant_msg)
+    # Force updated_at bump so list ordering reflects the latest turn
+    # even if no other Conversation field changed.
+    # P2-5: 同时回写 ``last_run_id`` —— 对话列表能显示"最近一次 run 的
+    # 状态"(running / awaiting_plan / completed)。
+    db.query(Conversation).filter(
+        Conversation.id == conversation_id
+    ).update({
+        Conversation.updated_at: datetime.utcnow(),
+        Conversation.last_run_id: run_id,
+    })
+    if commit:
+        db.commit()
+    else:
+        # 只 flush:INSERT 已经发给 MySQL,但**不提交** —— 调用方跟 run
+        # 终态一起提交,中间任何一步挂掉都整体回滚。
+        db.flush()
+    return int(assistant_msg.id)
+
+
 def persist(state: TeamRunState, config: RunnableConfig) -> dict:
     """Step 12: Write assistant_message + msg_metadata JSON, bump conv.updated_at.
 
@@ -617,9 +690,20 @@ def persist(state: TeamRunState, config: RunnableConfig) -> dict:
     ``TeamService.run`` L465-470 so the frontend can keep reading the
     same shape (routing_decision / worker_outputs / policy_used /
     manager_reasoning).
+
+    **提交边界(评审 中-8)**:托管 run(``TeamRunner`` 跑的)不在这里
+    commit —— assistant message 跟 run 的终态必须落在**同一个事务**里。
+    以前这里是独立 commit,run 终态在另一个事务里写,两次提交之间进程
+    一挂就留下「对话里有回答、run 却还是 running」的半截状态(兜底
+    reaper 只能把 run 标成 failed,回答还在,状态对不上)。
+
+    legacy ``/chat`` 路径没有 run 记录,也就没有"run 终态"要跟它对齐,
+    照旧自己 commit(``defer_commit`` 不存在 → 默认 False)。
     """
     db = _get_db(config)
-    routing_decision = [wo["agent_id"] for wo in state["worker_outputs"]]
+    configurable = config.get("configurable") or {}
+    defer_commit = bool(configurable.get("defer_commit"))
+    routing_decision = [wo.get("agent_id") for wo in state["worker_outputs"]]
     # `final_answer` is only set by the `aggregate` node. When the graph
     # takes the `should_aggregate == "skip"` path (single worker) we
     # synthesise it from the lone worker output here. This keeps the
@@ -628,33 +712,16 @@ def persist(state: TeamRunState, config: RunnableConfig) -> dict:
     final_answer = state.get("final_answer")
     if final_answer is None:
         final_answer = state["worker_outputs"][0]["response"]
-    assistant_meta = {
-        "routing_decision": routing_decision,
-        "worker_outputs": list(state["worker_outputs"]),
-        "policy_used": state["policy"],
-        "manager_reasoning": state["manager_reasoning"],
-    }
-    assistant_msg = Message(
+    write_assistant_message(
+        db,
         conversation_id=state["conversation"]["id"],
-        role="assistant",
-        content=final_answer,
-        msg_metadata=json.dumps(assistant_meta, ensure_ascii=False),
-        # P2-5: 挂上 run_id,前端能把"一次 run 产生的 user + assistant
-        # 消息"串起来(``messages.run_id`` FK → ``agent_team_runs.id``)。
+        final_answer=final_answer,
+        worker_outputs=list(state["worker_outputs"]),
+        policy=state["policy"],
+        manager_reasoning=state["manager_reasoning"],
         run_id=state.get("run_id"),
+        commit=not defer_commit,
     )
-    db.add(assistant_msg)
-    # Force updated_at bump so list ordering reflects the latest turn
-    # even if no other Conversation field changed.
-    # P2-5: 同时回写 ``last_run_id`` —— 对话列表能显示"最近一次 run 的
-    # 状态"(running / awaiting_plan / completed)。
-    db.query(Conversation).filter(
-        Conversation.id == state["conversation"]["id"]
-    ).update({
-        Conversation.updated_at: datetime.utcnow(),
-        Conversation.last_run_id: state.get("run_id"),
-    })
-    db.commit()
 
     return {
         "routing_decision": routing_decision,

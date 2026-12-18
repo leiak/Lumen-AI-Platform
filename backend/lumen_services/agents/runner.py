@@ -1296,8 +1296,13 @@ class TeamRunner:
                             last_heartbeat = now
                             touch_run(run_id)
                 final_state = graph.get_state(worker_config)
+                # 中-8:``finalized`` 必须在 ``_finalize_run`` **返回之后**
+                # 才置位 —— 收尾那步(跟 assistant message 同一个事务)
+                # 抛异常时,run 还没落终态,必须走失败路径。放在前面的话
+                # 收尾一炸 run 就永远停在 running,只能等兜底 reaper。
+                final = self._finalize_run(db, run_id, final_state)
                 finalized = True
-                _emit("final", self._finalize_run(db, run_id, final_state))
+                _emit("final", final)
             except BaseException as exc:  # noqa: BLE001
                 logger.exception("AgentRun %s execution failed", run_id)
                 # PG 掉了 → 换成 503 语义的错误,别让前端看到裸的
@@ -1545,6 +1550,12 @@ class TeamRunner:
                 "db": db,
                 "trace_id": trace_id,
                 "root_call_id": trace_id,
+                # 中-8 根因:托管 run 的图**不在 persist 节点里 commit**
+                # assistant message —— 那个事务留给 ``_finalize_run``,
+                # 跟 run 的终态(状态 / final_answer / latency_ms)一起
+                # 提交。两次独立提交之间进程一挂,就会留下「对话里有
+                # 回答、run 却还是 running」的半截状态。
+                "defer_commit": True,
             }
         )
         return config
@@ -1666,9 +1677,55 @@ class TeamRunner:
         后台线程的 ``_finalize_run`` 落(客户端断线也要落)。
         """
         snapshot = self._apply_completion(run, values, config)
+        # 中-8:补写缺失的 assistant message(跟终态同一个事务)。
+        self._ensure_assistant_message(run, values)
         self.db.commit()
         self._inc_run_metric("completed", snapshot["latency_ms"])
         return snapshot
+
+    def _ensure_assistant_message(
+        self, run: AgentRun, values: Dict[str, Any]
+    ) -> None:
+        """补写缺失的 assistant message(崩溃恢复路径专用,**不 commit**)。
+
+        中-8 根因修完之后的残留窗口:``persist`` 节点只 flush 不 commit,
+        真正的 commit 在 ``_finalize_run``(跟 run 终态同一个事务)。进程
+        在这两步之间被 kill → assistant message 没落库,但 LangGraph
+        checkpoint 里已经有完整结果 → 恢复路径会把这条 run 标成
+        completed。**不补写就是「run 说完成、对话里没回答」** —— 跟修
+        之前的不一致是同一类,只是方向反了。
+
+        幂等:已经有 assistant message 就什么都不做(恢复路径可能被触发
+        多次 —— 两个订阅者同时重连)。
+        """
+        from lumen_models.chat import Message
+        from lumen_services.agents.state_graph import write_assistant_message
+
+        values = values or {}
+        final_answer = values.get("final_answer")
+        if not final_answer:
+            return
+        existing = (
+            self.db.query(Message.id)
+            .filter(Message.run_id == run.id, Message.role == "assistant")
+            .first()
+        )
+        if existing is not None:
+            return
+        conversation_id = values.get("conversation_id") or run.conversation_id
+        if not conversation_id:
+            return
+        write_assistant_message(
+            self.db,
+            conversation_id=int(conversation_id),
+            final_answer=final_answer,
+            worker_outputs=list(values.get("worker_outputs") or []),
+            policy=values.get("policy"),
+            manager_reasoning=values.get("manager_reasoning"),
+            run_id=run.id,
+            # 跟 run 终态同一个事务 —— 由 ``_mark_completed`` 提交。
+            commit=False,
+        )
 
     def _finalize_run(
         self, db: Session, run_id: int, final_state: Any
@@ -1710,6 +1767,10 @@ class TeamRunner:
         snapshot = self._apply_completion(
             run, final_state.values, final_state.config
         )
+        # **这个 commit 同时带上 assistant message**(中-8):图的
+        # ``persist`` 节点只 flush 不提交,assistant message 一直挂在
+        # 这个 session 的事务里 —— 跟 run 终态一起落库,中间挂掉就整体
+        # 回滚(不会留下"对话里有回答、run 还是 running"的半截状态)。
         db.commit()
         self._inc_run_metric("completed", snapshot["latency_ms"])
         return {

@@ -1567,3 +1567,102 @@ def test_run中断等审批时租约被清空(client, auth_header, team_setup):
         )
     finally:
         db.close()
+
+
+# ---------------------------------------------------------------------------
+# 中-8 根因:消息写入与 run 状态更新原子化
+# ---------------------------------------------------------------------------
+
+def test_托管run的图不自己提交assistant消息(
+    client, auth_header, team_setup, monkeypatch
+):
+    """托管 run:assistant message 由 ``_finalize_run`` 跟终态一起提交。
+
+    图的 ``persist`` 节点只 flush 不 commit —— 消息跟 run 终态落在**同
+    一个事务**里。以前这里是独立 commit,两次提交之间进程一挂就留下
+    「对话里有回答、run 却还是 running」的半截状态。
+
+    这里 spy 住 ``write_assistant_message``,看它拿到的 ``commit`` 标志。
+    """
+    from lumen_services.agents import state_graph
+
+    calls = []
+    real_write = state_graph.write_assistant_message
+
+    def _spy(db, **kwargs):
+        calls.append(kwargs.get("commit"))
+        return real_write(db, **kwargs)
+
+    monkeypatch.setattr(state_graph, "write_assistant_message", _spy)
+
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        client.get(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs/{run_id}/stream",
+            headers=auth_header,
+        )
+    finally:
+        decider.stop()
+        service.stop()
+
+    assert calls == [False], (
+        f"托管 run 的图不该自己 commit assistant message,实际 {calls}"
+    )
+
+
+def test_run收尾失败时assistant消息不落库(client, auth_header, team_setup):
+    """收尾那步炸了 → 消息跟 run 终态**一起回滚**,不留半截状态。
+
+    ``_finalize_run`` 是落终态的那一步(跟 assistant message 同一个
+    事务)。它抛异常 → 整个事务回滚 → run 落 failed、对话里没有回答。
+
+    修复前:assistant message 已经被 ``persist`` 独立提交了,run 却落成
+    failed —— 对话里有回答、状态说失败,前端两个面板互相打架。
+    """
+    decider, service = _mock_llm([team_setup["worker_a"].id])
+
+    def _boom(self, db, run_id, final_state):
+        raise RuntimeError("finalize 故意炸")
+
+    try:
+        resp = client.post(
+            f"/api/v1/agent-teams/{team_setup['team'].id}/runs",
+            json={"message": "hello", "enable_hil": False},
+            headers=auth_header,
+        )
+        run_id = resp.json()["data"]["id"]
+        with patch(
+            "lumen_services.agents.runner.TeamRunner._finalize_run", _boom
+        ):
+            client.get(
+                f"/api/v1/agent-teams/{team_setup['team'].id}"
+                f"/runs/{run_id}/stream",
+                headers=auth_header,
+            )
+    finally:
+        decider.stop()
+        service.stop()
+
+    from lumen_core.database import SessionLocal
+    from lumen_models.agent_team_run import AgentRun
+    from lumen_models.chat import Message
+
+    db = SessionLocal()
+    try:
+        run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+        assert run.status == "failed", f"预期 failed,实际 {run.status}"
+        assert run.error_message and "finalize" in run.error_message
+
+        msgs = db.query(Message).filter(Message.run_id == run_id).all()
+        assert msgs == [], (
+            "run 说失败就不该留下回答 —— "
+            f"{[(m.role, m.content) for m in msgs]}"
+        )
+    finally:
+        db.close()
