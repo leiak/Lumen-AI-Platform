@@ -421,13 +421,7 @@ class TeamRunner:
         if client_run_id:
             existing = self.find_by_client_run_id(client_run_id)
             if existing is not None:
-                if existing.team_id != team_id:
-                    # 同一个 key 被用到别的团队上了 —— fail closed,
-                    # 别把别的团队的 run 返回给调用方。
-                    raise RunStateError(
-                        f"Idempotency-Key 已用于团队 {existing.team_id},"
-                        f"不能用于团队 {team_id}"
-                    )
+                self._assert_idempotency_replayable(existing, team_id)
                 logger.info(
                     "AgentRun idempotent replay id=%s client_run_id=%s",
                     existing.id, client_run_id,
@@ -488,9 +482,14 @@ class TeamRunner:
             if client_run_id:
                 existing = self.find_by_client_run_id(client_run_id)
                 if existing is not None:
-                    # 顺手把自己刚建的那条空对话删掉(没 run / 消息引用它)。
+                    # 先把自己刚建的那条空对话删掉(没 run / 消息引用它)。
+                    # 顺序很重要:下面的归属校验可能抛错,抛错时这条
+                    # conversation 已经在**另一个**事务里 commit 过了
+                    #(resolve_team_conversation 建的),rollback 撤不掉 ——
+                    # 不先删就留下一条没人用的空对话。
                     if created_conversation:
                         self._drop_empty_conversation(conv.id)
+                    self._assert_idempotency_replayable(existing, team_id)
                     logger.info(
                         "AgentRun idempotent race resolved id=%s "
                         "client_run_id=%s",
@@ -505,6 +504,38 @@ class TeamRunner:
             run.id, run.thread_id, team_id, conv.id,
         )
         return RunStartResult(run=run, replayed=False)
+
+    def _assert_idempotency_replayable(
+        self, existing: AgentRun, team_id: int
+    ) -> None:
+        """幂等重放前的归属校验 —— 不通过就 fail closed(409)。
+
+        同一个 ``Idempotency-Key`` 只允许被**同一个用户**在**同一个团队**上
+        复用。两种越界都要拒:
+
+        - **换团队**:key 被用到别的团队上了 → 会把别的团队的 run 返给
+          调用方(虽然同租户,但那是另一个团队的上下文)。
+        - **换用户**:key 被同租户的另一个用户用过了 → 直接把**别人**的
+          run 记录返给调用方 —— 里面有 messages / final_answer /
+          审批历史(谁批准了什么)。这是跨用户的信息泄露面:幂等键虽然
+          是调用方自己生成的,但"复用 / 猜到别人的 key"不该换来别人的
+          数据。
+
+        两条都用 ``RunStateError``(409)—— 语义是"这个 key 你用不了,
+        换个 key",不是权限错误。用 403 会把"这个 key 存在过"这件事
+        也泄露出去,跟"别人的 run 不存在"混在一起反而更难排查。
+        """
+        if existing.team_id != team_id:
+            raise RunStateError(
+                f"Idempotency-Key 已用于团队 {existing.team_id},"
+                f"不能用于团队 {team_id}"
+            )
+        if existing.user_id != self.user_id:
+            # 不带出 user_id 的具体值 —— 够调用方知道"换个 key"就行。
+            raise RunStateError(
+                "Idempotency-Key 已用于另一个用户创建的 run,"
+                "不能用于当前用户"
+            )
 
     def find_by_client_run_id(self, client_run_id: str) -> Optional[AgentRun]:
         """按幂等键查本租户下已有的 run(没有则 None)。"""
