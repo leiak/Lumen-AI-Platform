@@ -357,7 +357,7 @@ export default function CustomerDetailPage() {
         onOk={editingFollowUp ? handleUpdateFollowUp : handleCreateFollowUp}
         okText="保存"
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
         width={640}
       >
         <Form form={followUpForm} layout="vertical">

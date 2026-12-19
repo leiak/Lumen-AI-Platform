@@ -96,7 +96,7 @@ export function AgentFormModal({
   // initialValues; create mode uses the project defaults. Done in an
   // effect on `open` so the form is clean on every open. resetFields
   // clears any leftover values from a previous open (defensive even
-  // with destroyOnClose, in case the form instance is reused).
+  // with destroyOnHidden, in case the form instance is reused).
   useEffect(() => {
     if (!open) return;
     form.resetFields();

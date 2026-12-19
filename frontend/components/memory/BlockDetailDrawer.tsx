@@ -87,7 +87,7 @@ export default function BlockDetailDrawer({
       width={640}
       open={open}
       onClose={onClose}
-      destroyOnClose
+      destroyOnHidden
       extra={
         block && isActive ? (
           <Tooltip title="标记失效(不删除行,留档可审计)">

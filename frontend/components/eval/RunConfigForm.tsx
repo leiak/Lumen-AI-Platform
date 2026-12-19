@@ -138,7 +138,7 @@ export default function RunConfigForm({
       okText="启动"
       cancelText="取消"
       confirmLoading={submitting}
-      destroyOnClose
+      destroyOnHidden
       width={560}
       onOk={async () => {
         try {

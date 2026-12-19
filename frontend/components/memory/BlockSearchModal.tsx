@@ -149,7 +149,7 @@ export default function BlockSearchModal({
       onCancel={onCancel}
       footer={null}
       width={900}
-      destroyOnClose
+      destroyOnHidden
     >
       <Alert
         type="info"

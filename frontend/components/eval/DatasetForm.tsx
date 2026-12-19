@@ -81,7 +81,7 @@ export default function DatasetForm({
       okText="保存"
       cancelText="取消"
       confirmLoading={submitting}
-      destroyOnClose
+      destroyOnHidden
       onOk={async () => {
         try {
           const values = await form.validateFields();

@@ -89,7 +89,7 @@ export function TransferOwnershipModal({
       okText="确认转让"
       cancelText="取消"
       onCancel={onClose}
-      destroyOnClose
+      destroyOnHidden
       okButtonProps={{
         danger: true,
         disabled: !canSubmit,

@@ -47,7 +47,7 @@ export default function BlockInvalidateModal({
       cancelText="取消"
       confirmLoading={submitting}
       okButtonProps={{ danger: true }}
-      destroyOnClose
+      destroyOnHidden
       onOk={async () => {
         try {
           const values = await form.validateFields();

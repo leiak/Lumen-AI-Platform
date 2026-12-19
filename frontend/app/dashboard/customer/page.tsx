@@ -393,7 +393,7 @@ export default function CustomerListPage() {
         okText="创建"
         cancelText="取消"
         width={720}
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={form} layout="vertical" initialValues={{ level: "potential" }}>
           <h4>基础信息</h4>
@@ -502,7 +502,7 @@ export default function CustomerListPage() {
         onOk={handleUpdate}
         okText="保存"
         cancelText="取消"
-        destroyOnClose
+        destroyOnHidden
       >
         <Form form={editForm} layout="vertical">
           <Form.Item label="姓名" name="name" rules={[{ required: true }]}>

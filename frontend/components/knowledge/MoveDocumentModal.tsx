@@ -78,7 +78,7 @@ export default function MoveDocumentModal(props: MoveDocumentModalProps) {
       }}
       okText="移动"
       cancelText="取消"
-      destroyOnClose
+      destroyOnHidden
     >
       {documentName && (
         <Text type="secondary" style={{ display: "block", marginBottom: 12 }}>

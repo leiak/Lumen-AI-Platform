@@ -280,7 +280,7 @@ export function WorkspaceMembersModal({
         onCancel={onClose}
         footer={null}
         width={920}
-        destroyOnClose
+        destroyOnHidden
       >
         {!isCurrentUserOwner && (
           <Alert
@@ -399,7 +399,7 @@ function InviteMemberInner({
       cancelText="取消"
       okButtonProps={{ disabled: submitDisabled, loading: mutation.isPending }}
       onOk={() => mutation.mutate()}
-      destroyOnClose
+      destroyOnHidden
     >
       <Form layout="vertical">
         <Form.Item label="选择用户" required>

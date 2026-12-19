@@ -309,7 +309,7 @@ export function SkillVersionDrawer({
       width={760}
       open={open}
       onClose={onClose}
-      destroyOnClose
+      destroyOnHidden
     >
       {error && (
         <Alert

@@ -60,7 +60,7 @@ export function CreateFormModal({ open, onClose }: CreateFormModalProps) {
   });
 
   // Reset the form whenever the modal closes so reopening starts fresh.
-  // `destroyOnClose` on the Modal already unmounts the form, but
+  // `destroyOnHidden` on the Modal already unmounts the form, but
   // resetFields() is a defensive belt-and-braces — if the form instance
   // is ever reused (e.g. parent lifts it), this guarantees no stale
   // values sneak in.

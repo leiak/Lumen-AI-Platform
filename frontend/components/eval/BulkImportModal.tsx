@@ -190,7 +190,7 @@ export default function BulkImportModal({
           导入 {preview?.ok ? `(${preview.rows.length} 条)` : ""}
         </Button>,
       ]}
-      destroyOnClose
+      destroyOnHidden
     >
       <Space direction="vertical" style={{ width: "100%" }} size="middle">
         <Dragger {...uploadProps}>

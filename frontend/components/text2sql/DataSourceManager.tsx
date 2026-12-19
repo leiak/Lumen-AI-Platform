@@ -194,7 +194,7 @@ export function DataSourceFormModal({
       confirmLoading={createMut.isPending || updateMut.isPending}
       okText="保存"
       cancelText="取消"
-      destroyOnClose
+      destroyOnHidden
       afterOpenChange={(visible) => {
         if (visible) {
           if (initial) {

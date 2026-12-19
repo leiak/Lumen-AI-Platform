@@ -63,7 +63,7 @@ export default function BlockFormModal({
       okText="保存"
       cancelText="取消"
       confirmLoading={submitting}
-      destroyOnClose
+      destroyOnHidden
       width={640}
       onOk={async () => {
         try {

@@ -421,7 +421,7 @@ export default function EvalDashboardPage() {
         open={startOpen}
         onCancel={() => setStartOpen(false)}
         footer={null}
-        destroyOnClose
+        destroyOnHidden
         width={680}
       >
         <DatasetAndConfigPicker
