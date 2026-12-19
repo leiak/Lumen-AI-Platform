@@ -10,11 +10,13 @@ const api = axios.create({
 api.interceptors.request.use((config) => {
   if (typeof window !== "undefined") {
     const token = localStorage.getItem("access_token");
-    console.log("[Auth] Request to:", config.url, "Token:", token ? "present" : "MISSING");
+    // 刻意不打 console.log:React 19 dev 模式会给每条 console 附加 owner stack,
+    // Next dev overlay 再逐帧去拉 `__nextjs_original-stack-frame`(源文件在
+    // Windows bind mount 上,每个 ~240ms)。一个页面十几个 API 请求 → 十几个
+    // 日志 → 几十个堆栈请求,菜单切换直接多花好几秒。生产构建没有 owner stack,
+    // 但这里也纯属噪音(每次请求打一行 token 存在性),一并去掉。
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
-    } else {
-      console.log("[Auth] No token found in localStorage for:", config.url);
     }
   }
   return config;
