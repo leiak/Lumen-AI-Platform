@@ -1,0 +1,22 @@
+# 构建上下文裁剪 —— 别把依赖和产物塞进 image
+node_modules
+.next
+.next-prod
+npm-debug.log*
+yarn-error.log*
+*.tsbuildinfo
+
+# dev 模式残留的日志
+dev.log
+frontend.log
+next_11334.log
+next_dev.log
+logs
+
+# .env.local 由 build ARG 传(NEXT_PUBLIC_API_URL),不入镜像,保证构建可复现
+.env
+.env.*
+!.env.example
+
+# 截图等本地产物
+.screenshots

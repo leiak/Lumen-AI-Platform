@@ -110,10 +110,12 @@ powershell -NoProfile -Command "Stop-Process -Id <worker_pid> -Force"
 worker 杀不掉(持有 socket 句柄不放)时,直接在新端口起:
 
 ```bash
-cd backend && uvicorn lumen_main:app --host 0.0.0.0 --port 11336
+cd backend && uvicorn lumen_main:app --host 0.0.0.0 --port 11337
 ```
 
-然后把前端 `NEXT_PUBLIC_API_URL` / API 测试脚本指向 11336。
+然后把前端 `NEXT_PUBLIC_API_URL` / API 测试脚本指向 11337。
+
+> 11336 已经被生产前端占用(见 CLAUDE.md 端口表),别拿它当 fallback。
 
 ### 方案 C(最干净):dev 模式别用 `--reload`
 

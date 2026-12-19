@@ -11,6 +11,10 @@ const nextConfig = {
   // 同一份源码/同一份 bind mount 而互不覆盖(dev 用 .next,prod build 用
   // .next-prod)。prod 构建很慢,单独目录才能两个模式同时跑着。
   distDir: process.env.NEXT_DIST_DIR || '.next',
+  // standalone 输出 —— 只打进运行期真正用到的依赖,镜像比全量 node_modules
+  // 小很多。构建镜像时用 NEXT_OUTPUT=standalone 打开,dev server 保持关闭
+  // (undefined = Next 默认行为)。
+  output: process.env.NEXT_OUTPUT === 'standalone' ? 'standalone' : undefined,
   // SWC-level tree-shake for these heavy libs �?much faster than
   // `transpilePackages: ['antd', ...]` which forces Babel re-compile on
   // every request and OOMs the dev process. (See CLAUDE.md dev workflow.)

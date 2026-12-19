@@ -102,7 +102,7 @@ After any code change, the relevant test command should still pass.
 `uvicorn --reload` on Windows can leave zombie workers holding port 11335. Symptoms: imports work, but endpoints return `[]` or fail silently. Do **not** poke the same instance. Either:
 
 1. Kill the worker child process (parent is the reloader; child is the `multiprocessing.spawn`-derived one).
-2. If that fails, start a fresh uvicorn on port 11336 and point the frontend / API tests there.
+2. If that fails, start a fresh uvicorn on port 11337 and point the frontend / API tests there. (11336 is taken by the production frontend — see CLAUDE.md port table.)
 
 Full protocol: `docs/troubleshooting/uvicorn-zombie.md`.
 

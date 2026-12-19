@@ -1,0 +1,59 @@
+# 生产模式前端:多阶段构建 —— deps → build → runtime(next start standalone)
+#
+# 与 Dockerfile.dev 的分工:
+#   - dev   (11334):代码靠 bind mount 进来,`next dev` 热编译,改完 restart 生效
+#   - prod  (11336):代码烘进镜像,`next build` 产物已压缩,菜单切换是秒级
+#
+# 两者共用同一份源码;构建产物目录用 NEXT_DIST_DIR 隔离(dev `.next` /
+# prod `.next-prod`),互不覆盖,可以同时跑着。
+#
+# 代码改动要生效:`docker compose --profile prod build frontend_prod &&
+# docker compose --profile prod up -d frontend_prod`(prod 走镜像发布,
+# 不像 dev 那样挂源码)。
+
+FROM node:20-alpine AS deps
+RUN npm config set registry https://registry.npmmirror.com
+WORKDIR /app
+# 先 COPY package 文件,利用 layer cache(只有依赖变更才重装)
+COPY package.json package-lock.json* ./
+RUN npm ci --no-audit --no-fund
+
+FROM node:20-alpine AS builder
+RUN npm config set registry https://registry.npmmirror.com
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+
+# NEXT_PUBLIC_* 是**构建期**内联进客户端 bundle 的 —— 必须在 build 阶段传,
+# 运行时再设环境变量不生效(浏览器拿到的是已经烤好的字符串)。
+ARG NEXT_PUBLIC_API_URL=http://localhost:11335/api/v1
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+
+# rewrites() 的代理目标同理在 build 期写进 routes-manifest。
+ARG API_PROXY_TARGET=http://host.docker.internal:11335
+ENV API_PROXY_TARGET=$API_PROXY_TARGET
+
+ENV NEXT_TELEMETRY_DISABLED=1
+# standalone 输出:只打进运行期真正用到的依赖,镜像比全量 node_modules 小很多
+ENV NEXT_OUTPUT=standalone
+# 独立产物目录,避免和 dev server 的 .next 打架
+ENV NEXT_DIST_DIR=.next-prod
+RUN npm run build
+
+FROM node:20-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
+# standalone 产物结构:<distDir>/standalone/{server.js,<distDir>/}
+# 静态资源和 public 要手工拷进去(Next 不会自动带上)。
+# ⚠️ 目录名跟着 distDir 走 —— distDir=.next-prod 时是 `.next-prod/`,不是
+# `.next/`;写错了 server.js 会去 .next-prod/static 找而 404。
+COPY --from=builder /app/.next-prod/standalone ./
+COPY --from=builder /app/.next-prod/static ./.next-prod/static
+COPY --from=builder /app/public ./public
+
+EXPOSE 11334
+# standalone 的 server.js 读 PORT / HOSTNAME
+ENV PORT=11334
+ENV HOSTNAME=0.0.0.0
+CMD ["node", "server.js"]

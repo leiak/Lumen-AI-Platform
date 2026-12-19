@@ -195,6 +195,11 @@ app.add_middleware(
     static_origins=[
         "http://localhost:11334",
         "http://127.0.0.1:11334",
+        # 生产前端(11336,next build + next start)—— 浏览器从 :11336 发起的
+        # 跨域请求 origin 是 http://localhost:11336,不在白名单里会被
+        # middleware 直接放行给 app(无 ACAO 头)→ 浏览器判 CORS 失败。
+        "http://localhost:11336",
+        "http://127.0.0.1:11336",
     ],
     cache_ttl_seconds=60,
 )

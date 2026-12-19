@@ -203,6 +203,41 @@ services:
       - backend
     restart: unless-stopped
 
+  frontend_prod:
+    # 生产模式前端(11336):镜像内 next build + next start(standalone)。
+    #
+    # 与上面的 frontend(dev,11334)并存,同一份源码:
+    #   - 11334 dev  :next dev,源码 bind mount 进来,改完 restart 即生效
+    #                  (路由懒编译 + 8~12MB 未压缩 chunk,单页 ~7.5s)
+    #   - 11336 prod :产物已压缩,菜单切换 <1s —— 日常使用 / 演示 / 性能验收
+    #
+    # 放在 profile "prod" 里:默认 `docker compose up` 不会启它,免得每次
+    # 都跟着重建镜像。要用显式两条命令:
+    #   docker compose --profile prod build frontend_prod
+    #   docker compose --profile prod up -d frontend_prod
+    #
+    # NEXT_PUBLIC_API_URL / API_PROXY_TARGET 是 build 期参数(客户端 bundle
+    # 内联 + routes-manifest),所以改动要重新 build 镜像才生效。
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile.prod
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:11335/api/v1
+        API_PROXY_TARGET: http://host.docker.internal:11335
+    container_name: lumen-platform-frontend-prod
+    profiles:
+      - prod
+    ports:
+      - "11336:11334"
+    environment:
+      - PORT=11334
+      - HOSTNAME=0.0.0.0
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
   prometheus:
     # Phase 1 Group B 2.4.5 (2026-09-04):Prometheus server 拉 uvicorn /metrics。
     # 端口 19090 避开 default 9090(同机可能冲突);config 走 monitoring/prometheus.yml,
