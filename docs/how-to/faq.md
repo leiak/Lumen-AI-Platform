@@ -281,6 +281,29 @@ curl http://localhost:11434/api/generate \
 3. Embedding 模型 vs 索引模型一致?
 4. 改用 `search_weights` 调参
 
+**症状:`documents` 状态 completed、chunks 的 `embedding_status='ok'`,但检索恒 0 结果。**
+这不是 embedding 质量问题,而是**向量根本没进 ES**(MySQL 状态骗人)。查证:
+
+```bash
+# ES 索引名规则:knowledge_kb_{kb_id}_mc_{embedding_model_config_id}
+curl -s "http://localhost:9200/knowledge_kb_505_mc_11/_count"
+# 与 MySQL 对比:
+SELECT COUNT(*) FROM document_chunks dc JOIN documents d ON d.id=dc.document_id
+WHERE d.knowledge_base_id=505 AND dc.embedding_status='ok';
+```
+
+ES 里条数远少于 MySQL → 向量丢了。两种历史成因(2026-12-19 已修):
+- **ES `_id` 冲突**:老实现用 `es_{index}`,index 是**批次内**下标 → 第二个
+  文档的第 0 个 chunk 也拿 `es_0`,直接覆盖第一个文档的 `es_0`;之后删
+  第一个文档时按 vector_id 删,连带把第二个文档的向量也删了。现在优先用
+  metadata 里的 `chunk_id`(MySQL DocumentChunk.id,全局唯一)。
+- **bulk 失败被吞**:`helpers.bulk(..., raise_on_error=False)` 的 errors
+  被丢弃,调用方照样把 chunk 标 `ok`。现在 bulk 部分失败 / embedding 失败
+  / ES 未连接,一律抛异常 → 文档状态变 `failed`,用户看得见。
+
+**修法**:对受影响文档逐个调 `POST /api/v1/knowledge/documents/{id}/rechunk`
+重建向量(重新分块要走源文件,源文件丢了先看上面那条「原始文件已丢失」)。
+
 ### Q: 点「重新分块」报 `400 原始文件已丢失`
 
 **A**: 重新分块要**重新解析原始文件** —— 源文件真的读不到就返 400
@@ -502,4 +525,4 @@ python scripts/seed_mcp_demo.py
 - [架构总览](../architecture/00-overview.md)
 
 **维护者**:全栈架构师
-**最近更新**:2026-08-06
+**最近更新**:2026-12-19

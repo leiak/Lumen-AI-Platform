@@ -1,5 +1,6 @@
 import logging
 import re
+import uuid
 from typing import List, Dict, Any, Optional
 
 from lumen_core.config import settings
@@ -192,6 +193,29 @@ class ElasticsearchVectorStore(VectorStoreBase):
             return {"bool": {"must": must_clauses}}
         return {}
 
+    @staticmethod
+    def _derive_doc_id(index: int, metadata: Dict[str, Any]) -> str:
+        """Derive a globally unique Elasticsearch ``_id`` for one chunk.
+
+        ⚠️ 历史 bug(2026-12-19 修复):老实现用 ``es_{index}``,而 index
+        是**本批次内**的下标 —— 不是全局唯一。同一个 KB 索引里,第二个
+        文档的第 0 个 chunk 也会拿到 ``es_0``,把第一个文档的 ``es_0``
+        直接**覆盖**掉;之后删第一个文档时 ``delete_by_ids`` 按
+        vector_id 删,连带把第二个文档的向量也删了。
+
+        后果:MySQL 里 chunk 状态还是 ``embedding_status='ok'``、
+        ``vector_id='es_0'``,ES 索引里却查无此向量 —— 知识库检索永远
+        0 结果,而且没有任何报错(2026-12-19 就是这样查出来的:
+        demo 文档 206 删掉后,后传的「我的知识库.txt」检索不到)。
+
+        现在优先用 metadata 里的 ``chunk_id``(MySQL DocumentChunk.id,
+        全局唯一)拼 ``chunk_{chunk_id}``;拿不到时退回 uuid4。
+        """
+        chunk_id = (metadata or {}).get("chunk_id")
+        if chunk_id is not None:
+            return f"chunk_{chunk_id}"
+        return f"es_{uuid.uuid4().hex}"
+
     def add_texts(
         self,
         texts: List[str],
@@ -212,8 +236,13 @@ class ElasticsearchVectorStore(VectorStoreBase):
             question_kws: Optional list of question keywords
         """
         if not self.is_connected:
-            logger.warning("Elasticsearch not connected, returning mock IDs")
-            return [f"mock_{i}" for i in range(len(texts))]
+            # 之前这里返回 mock id 假装成功 —— MySQL 里 chunk 会被标成
+            # embedding_status='ok' / vector_id='mock_0',但 ES 里根本没
+            # 有这条向量,检索永远 0 结果,而且没有任何报错。宁可让调用方
+            # 标 failed(文档状态变 failed,用户看得见),也不要静默丢向量。
+            raise RuntimeError(
+                "Elasticsearch not connected — refusing to fake vector ids"
+            )
 
         self.create_index()
 
@@ -221,7 +250,7 @@ class ElasticsearchVectorStore(VectorStoreBase):
         actions = []
 
         for i, text in enumerate(texts):
-            doc_id = ids[i] if ids else f"es_{i}"
+            doc_id = ids[i] if ids else self._derive_doc_id(i, metadatas[i])
 
             try:
                 vector = self._get_embedding(text)
@@ -257,16 +286,33 @@ class ElasticsearchVectorStore(VectorStoreBase):
                 actions.append(action)
                 result_ids.append(doc_id)
             except Exception as e:
+                # 之前这里是 logger.error + result_ids.append(f"error_{i}") ——
+                # 调用方照样把这条 chunk 标成 embedding_status='ok' 并写进
+                # vector_id,于是"向量其实没入库"这件事被完全吞掉(检索 0 结果
+                # 且无报错)。改成抛异常:调用方会把整批 chunk 标 failed 并把
+                # 文档状态置 failed,用户看得见。
                 logger.error(f"Failed to prepare document {i}: {e}")
-                result_ids.append(f"error_{i}")
+                raise RuntimeError(
+                    f"failed to embed chunk {i} for ES indexing: {e}"
+                ) from e
 
         # Bulk insert
         if actions:
             try:
                 success, failed = helpers.bulk(self._client, actions, raise_on_error=False)
                 logger.info(f"Bulk indexed {success} documents, {len(failed) if failed else 0} failed")
+                if failed:
+                    # 同上:bulk 部分失败不能当成功返回 —— 返回的 id 在 ES 里
+                    # 根本不存在,调用方却会认为已向量化。
+                    first = failed[0] if isinstance(failed, (list, tuple)) and failed else failed
+                    raise RuntimeError(
+                        f"ES bulk index failed for {len(failed)}/{len(actions)} chunks: {first}"
+                    )
+            except RuntimeError:
+                raise
             except Exception as e:
                 logger.error(f"Bulk indexing failed: {e}")
+                raise RuntimeError(f"ES bulk indexing failed: {e}") from e
 
         return result_ids
 
