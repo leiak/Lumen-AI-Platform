@@ -16,6 +16,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { TestWrapper } from "./test-utils";
 import { KBImportModal } from "@/components/wx-publisher/KBImportModal";
+import type { KnowledgeBase } from "@/types/api";
 
 // AntD Button 把文字拆 2 span ("检" + "索"), textContent 中间有空格.
 // 用这 helper 移除所有空白后比对, 比 includes("检索") 更稳.
@@ -43,7 +44,18 @@ vi.mock("@/services/knowledge", () => ({
   },
 }));
 
-const kbList = [{ id: 7, name: "KB-Test", tenant_id: 1 }];
+// KBImportModal 的 kbList prop 是 KnowledgeBase[] —— 必填字段要补齐
+// (embedding_model / status / created_at),否则 mock 过不了类型检查。
+const kbList: KnowledgeBase[] = [
+  {
+    id: 7,
+    name: "KB-Test",
+    tenant_id: 1,
+    embedding_model: "bge-m3",
+    status: "active",
+    created_at: "2026-01-01T00:00:00Z",
+  },
+];
 
 // 模拟 M28 /api/v1/knowledge/{kb_id}/search 的响应 — 直接返 data 数组
 // (search 端点不走分页, 返 `data: [...]`).

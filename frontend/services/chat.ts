@@ -1,4 +1,5 @@
-import api, { ApiResponse } from "./auth";
+import api from "./auth";
+import type { ApiResponse } from "@/types/api";
 import type { Message, Conversation, AttachmentRef } from "@/types/chat";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:11335/api/v1";

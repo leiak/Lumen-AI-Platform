@@ -72,7 +72,7 @@ export default function MCPPage() {
     try {
       const response = await mcpApi.listMarketplaceTools();
       if (response.data.code === 200) {
-        setMarketplaceTools(response.data.data);
+        setMarketplaceTools(response.data.data || []);
       }
     } catch (error) {
       message.error("获取工具市场失败");

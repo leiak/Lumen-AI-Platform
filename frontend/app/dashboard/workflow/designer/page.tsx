@@ -742,7 +742,7 @@ function WorkflowDesignerPageContent() {
               size="small"
               style={{ width: "100%" }}
               value={selectedWorkflowId}
-              onChange={handleWorkflowSelect}
+              onChange={(value) => handleWorkflowSelect(value)}
               options={workflows.map((w) => ({ label: w.name, value: w.id }))}
             />
             <Input

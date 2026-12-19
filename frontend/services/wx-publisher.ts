@@ -55,7 +55,6 @@ import type {
   WxAITitleResponse,
   WxRenderRequest,
   WxRenderResponse,
-  WxTemplateDetail,
   WxDraftPasteHtmlRequest,
   WxPublishRequest,
   WxPublishRecordListItem,

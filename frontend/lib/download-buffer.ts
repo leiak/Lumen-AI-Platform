@@ -100,7 +100,12 @@ export async function downloadBuffer(opts: DownloadBufferOptions): Promise<{
   // as UTF-8 and ends up in the .md file as literal digits, while
   // the .pdf case produces a non-PDF file that editors refuse to
   // open. The fix is to hand the Blob the original Uint8Array.
-  const blob = new Blob([u8], { type: opts.mimeType });
+  //
+  // TS 5.7+ 把 TypedArray 泛型化了:``Uint8Array<ArrayBufferLike>`` 不再直接
+  // 满足 ``BlobPart``(要求 ``ArrayBufferView<ArrayBuffer>``)—— 因为
+  // ArrayBufferLike 可能是 SharedArrayBuffer。``new Uint8Array(u8)`` 走
+  // ArrayLike 重载,拷贝出一个确定是 ``ArrayBuffer`` 背书的新数组。
+  const blob = new Blob([new Uint8Array(u8)], { type: opts.mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

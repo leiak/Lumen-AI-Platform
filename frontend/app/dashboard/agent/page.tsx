@@ -204,7 +204,11 @@ export default function AgentPage() {
           setConversationId(response.data.data.conversation_id);
         }
       } else {
-        message.error(response.data.detail || "发送失败");
+        // 失败分支:后端返 200 但 code != 200 时,错误文案在信封的 message 里;
+        // FastAPI HTTPException(4xx/5xx)走下面的 catch 分支读 detail。
+        // detail 不在 ApiResponse 类型上,这里窄化读一次,避免 @ts-ignore。
+        const detail = (response.data as { detail?: string }).detail;
+        message.error(detail || response.data.message || "发送失败");
       }
     } catch (error: any) {
       message.error(error?.response?.data?.detail || error?.message || "发送失败");

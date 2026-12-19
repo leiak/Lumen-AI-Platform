@@ -35,6 +35,7 @@ import {
   updateMember,
   userHasPermission,
 } from "@/services/workspacePermissions";
+import type { WorkspacePermission } from "@/types/workspaceMember";
 
 describe("workspacePermissions service — endpoint envelope 解析", () => {
   beforeEach(() => {
@@ -204,7 +205,9 @@ describe("effectivePerms —— implication 链镜像后端 _PERM_IMPLIES", () =
   });
 
   it("effective_perms 是 fixed point —— effective(perms) === perms", () => {
-    const granted = ["kb.delete", "kb.create"];
+    // 显式标注成 WorkspacePermission[]:裸数组字面量会被推成 string[],
+    // 传给 effectivePerms(Iterable<WorkspacePermission>) 过不了类型检查。
+    const granted = ["kb.delete", "kb.create"] as WorkspacePermission[];
     const eff = effectivePerms(granted);
     const eff2 = effectivePerms(eff);
     expect([...eff].sort()).toEqual([...eff2].sort());

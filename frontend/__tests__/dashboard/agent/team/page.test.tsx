@@ -62,7 +62,7 @@ vi.mock("@/services/agent", () => ({
 }));
 
 import AgentTeamPage from "@/app/dashboard/agent/team/page";
-import type { AgentTeamSummary, AgentTeam } from "@/types/agent";
+import type { AgentTeamSummary, AgentTeam } from "@/services/agentTeam";
 
 const TestWrapper = ({ children }: { children: React.ReactNode }) => (
   <ConfigProvider>
@@ -71,8 +71,8 @@ const TestWrapper = ({ children }: { children: React.ReactNode }) => (
 );
 
 const FAKE_TEAMS: AgentTeamSummary[] = [
-  { id: 1, name: "客服三人组",    description: "handle user support", manager_agent_id: 11, member_count: 3, is_active: true, route_policy: "manager_decides" },
-  { id: 2, name: "研究小组",      description: null,             manager_agent_id: 12, member_count: 2, is_active: true, route_policy: "round_robin" },
+  { id: 1, name: "客服三人组",    description: "handle user support", manager_agent_id: 11, member_count: 3, is_active: true, route_policy: "manager_decides", tenant_id: 1, created_at: "2026-01-01T00:00:00Z" },
+  { id: 2, name: "研究小组",      description: null,             manager_agent_id: 12, member_count: 2, is_active: true, route_policy: "round_robin", tenant_id: 1, created_at: "2026-01-01T00:00:00Z" },
 ];
 
 const FAKE_AGENTS = [
