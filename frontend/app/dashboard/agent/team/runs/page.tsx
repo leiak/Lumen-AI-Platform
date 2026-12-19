@@ -9,7 +9,7 @@
 
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { Card, Select, Space, Typography } from "antd";
 import { HistoryOutlined } from "@ant-design/icons";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -19,7 +19,7 @@ import TeamRunsPanel from "@/components/agent-team/TeamRunsPanel";
 
 const { Text } = Typography;
 
-export default function AgentTeamRunsPage() {
+function AgentTeamRunsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const teamIdParam = searchParams.get("team_id");
@@ -91,5 +91,16 @@ export default function AgentTeamRunsPage() {
         )}
       </Card>
     </div>
+  );
+}
+
+// `useSearchParams()` 必须在 Suspense 边界内使用 —— 否则 next build 的静态
+// 预渲染阶段直接报 "useSearchParams() should be wrapped in a suspense
+// boundary",整个生产构建失败(同 workflow/designer/page.tsx 的做法)。
+export default function AgentTeamRunsPage() {
+  return (
+    <Suspense fallback={<div style={{ padding: 24 }}>加载中...</div>}>
+      <AgentTeamRunsPageContent />
+    </Suspense>
   );
 }

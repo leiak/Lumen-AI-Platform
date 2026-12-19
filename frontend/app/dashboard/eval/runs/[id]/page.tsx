@@ -14,7 +14,7 @@
 // 轮询:5s 一次(跑中状态时;终态不再轮询)
 // ?compare_to=<run_id>:进入时拿 baseline(从 URL parse),metrics 对比算 delta。
 
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import {
   App,
   Button,
@@ -65,7 +65,7 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: "已取消",
 };
 
-export default function EvalRunDetailPage() {
+function EvalRunDetailPageContent() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -446,5 +446,16 @@ function OverallMetricsPanel({ metrics }: OverallMetricsPanelProps) {
         value={`${metrics.totals.items_success} / ${metrics.totals.items_failed}`}
       />
     </div>
+  );
+}
+
+// `useSearchParams()` 必须在 Suspense 边界内使用 —— 否则 next build 的静态
+// 预渲染阶段直接报 "useSearchParams() should be wrapped in a suspense
+// boundary",整个生产构建失败(同 workflow/designer/page.tsx 的做法)。
+export default function EvalRunDetailPage() {
+  return (
+    <Suspense fallback={<div style={{ padding: 24 }}>加载中...</div>}>
+      <EvalRunDetailPageContent />
+    </Suspense>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { Table, Tag, Button, Select, Space, Card } from "antd";
 import {
   HistoryOutlined,
@@ -43,7 +43,7 @@ const fmtDuration = (
  * Query 参数:
  *   - workflow_id: 预选 workflow(从列表行 "历史" 按钮跳过来)
  */
-export default function WorkflowRunsPage() {
+function WorkflowRunsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialWorkflowId = searchParams.get("workflow_id");
@@ -267,5 +267,16 @@ export default function WorkflowRunsPage() {
         )}
       </Card>
     </div>
+  );
+}
+
+// `useSearchParams()` 必须在 Suspense 边界内使用 —— 否则 next build 的静态
+// 预渲染阶段直接报 "useSearchParams() should be wrapped in a suspense
+// boundary",整个生产构建失败(同 workflow/designer/page.tsx 的做法)。
+export default function WorkflowRunsPage() {
+  return (
+    <Suspense fallback={<div style={{ padding: 24 }}>加载中...</div>}>
+      <WorkflowRunsPageContent />
+    </Suspense>
   );
 }

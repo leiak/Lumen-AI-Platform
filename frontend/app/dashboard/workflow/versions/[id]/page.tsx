@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 import { Card, Tag, Space, Button, Spin, Alert, Descriptions } from "antd";
 import {
@@ -24,7 +24,7 @@ import { useAppMessage, extractErrorDetail } from "../../hooks/useAppMessage";
  * 2.0 阶段没有 "保存即 version +1" 触发,所以 currentDefinition === version
  * 时显示 "这是当前定义"。2.1 接入后这里能展示真正的字段级 diff。
  */
-export default function WorkflowVersionDetailPage() {
+function WorkflowVersionDetailPageContent() {
   const router = useRouter();
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
@@ -199,5 +199,16 @@ export default function WorkflowVersionDetailPage() {
         </Space>
       </Card>
     </div>
+  );
+}
+
+// `useSearchParams()` 必须在 Suspense 边界内使用 —— 否则 next build 的静态
+// 预渲染阶段直接报 "useSearchParams() should be wrapped in a suspense
+// boundary",整个生产构建失败(同 workflow/designer/page.tsx 的做法)。
+export default function WorkflowVersionDetailPage() {
+  return (
+    <Suspense fallback={<div style={{ padding: 24 }}>加载中...</div>}>
+      <WorkflowVersionDetailPageContent />
+    </Suspense>
   );
 }

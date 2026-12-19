@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { Suspense, useState, useEffect, useMemo, useRef } from "react";
 import {
   Layout,
   Table,
@@ -114,7 +114,7 @@ function DeleteDocumentAction({
   );
 }
 
-export default function KnowledgePage() {
+function KnowledgePageContent() {
   // ──────────── M40.1 Phase 2: useKnowledgeList hook ────────────
   // KB list 状态 + CRUD + blocker modal 全部搬进 hook。下面只保留
   // upload 状态(Phase 3 拆)+ modal 状态(后续 fold 进 hook)。
@@ -996,5 +996,16 @@ function WorkspaceMembersButton({
     >
       成员管理
     </Button>
+  );
+}
+
+// `useSearchParams()` 必须在 Suspense 边界内使用 —— 否则 next build 的静态
+// 预渲染阶段直接报 "useSearchParams() should be wrapped in a suspense
+// boundary",整个生产构建失败(同 workflow/designer/page.tsx 的做法)。
+export default function KnowledgePage() {
+  return (
+    <Suspense fallback={<div style={{ padding: 24 }}>加载中...</div>}>
+      <KnowledgePageContent />
+    </Suspense>
   );
 }
