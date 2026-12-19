@@ -24,10 +24,17 @@ from lumen_tools.vector_store_factory import VectorStoreFactory
 import os
 import re
 import json
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
+
+# backend 包目录 —— 本文件在 backend/lumen_api/v1/knowledge.py,往上三层。
+# 用于把 doc.file_path 里的相对路径锚定到"代码根"而不是进程 cwd:
+# 后端容器把 <repo>/backend bind mount 到 /app 且 WORKDIR=/app,两者等价;
+# 但本机直接跑 uvicorn 时 cwd 可能不是 backend/,cwd 相对会解析不到。
+_BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 
 def sanitize_filename(filename: str | None) -> str:
@@ -46,6 +53,36 @@ def sanitize_filename(filename: str | None) -> str:
     return filename or 'unnamed_file'
 
 
+def _resolve_source_path(file_path: str) -> Optional[Path]:
+    """Resolve a document's ``file_path`` to a real file on disk.
+
+    相对路径有两个候选根,谁先命中用谁:
+
+    1. **进程 cwd** —— ``data/uploads/<tenant>/<kb>/<file>`` 这类路径
+       由上传接口写入,后端容器 WORKDIR=/app,指向 bind mount 出来的
+       数据目录,必须按 cwd 解析。
+    2. **backend 包目录** —— ``demo/<kb_id>/<file>`` 这类路径由
+       ``scripts/seed_demo_data.py`` 落盘,锚在代码根而不是 cwd,
+       这样进程从任何目录启动都解析得到。
+
+    绝对路径直接原样检查。
+    """
+    if not file_path:
+        return None
+    candidate = Path(file_path)
+    if candidate.is_absolute():
+        candidates = [candidate]
+    else:
+        candidates = [Path.cwd() / candidate, _BACKEND_ROOT / candidate]
+    for path in candidates:
+        try:
+            if path.is_file():
+                return path
+        except OSError:  # pragma: no cover - 权限/路径异常,跳过该候选
+            continue
+    return None
+
+
 def _document_source_available(doc) -> bool:
     """Check whether a document's source bytes are reachable.
 
@@ -57,7 +94,7 @@ def _document_source_available(doc) -> bool:
     LocalBackend path post-M38.1) then fall back to the storage
     backend's ``object_exists`` on ``asset_storage_key``.
     """
-    if doc.file_path and os.path.exists(doc.file_path):
+    if doc.file_path and _resolve_source_path(doc.file_path) is not None:
         return True
     if doc.asset_storage_key:
         try:
@@ -708,7 +745,8 @@ async def retry_document(
     if not _document_source_available(doc):
         raise HTTPException(
             status_code=400,
-            detail="原始文件已丢失，无法重试。请删除后重新上传。"
+            detail="原始文件已丢失，无法重试。请删除后重新上传。/ "
+            "Source file is missing, cannot retry. Please delete and re-upload."
         )
 
     # Drop any leftover chunks/vectors from a prior attempt. The worker
@@ -868,7 +906,8 @@ async def rechunk_document(
     if not _document_source_available(doc):
         raise HTTPException(
             status_code=400,
-            detail="原始文件已丢失，无法重新分块。请删除后重新上传。"
+            detail="原始文件已丢失，无法重新分块。请删除后重新上传。/ "
+            "Source file is missing, cannot rechunk. Please delete and re-upload."
         )
 
     # Drop existing chunks/vectors so the worker doesn't duplicate.

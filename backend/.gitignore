@@ -34,6 +34,11 @@ data/m38-4-prototype/*
 data/minio/*
 !data/minio/.gitkeep
 
+# seed_demo_data.py 生成的 demo 文档源文件(runtime 生成,不入 git)
+# 文档行在 DB 里,file_path 指向 demo/<kb_id>/<filename>,重新分块时
+# 后端要真的能读到这些文件才有意义。
+/demo/
+
 # Logs
 *.log
 logs/

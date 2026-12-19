@@ -369,6 +369,53 @@ def _admin_user_id(db) -> int:
     return user.id
 
 
+def _demo_source_markdown(filename: str, summary: str, chunks: List[Tuple[str, str]]) -> str:
+    """把 seed 的 (summary, chunks) 合成一份 markdown 源文件内容。
+
+    生成的 markdown 结构跟真实上传的 .md 一致(一级标题 + 摘要引用 +
+    每个 chunk 一个二级标题),这样重新分块走的是跟真实文档完全一样的
+    解析路径(``.md`` 命中 plain-text fastpath,不经过 docling)。
+    """
+    title = os.path.splitext(filename)[0]
+    parts = [f"# {title}", "", f"> {summary}", ""]
+    for chunk_title, chunk_content in chunks:
+        parts.append(f"## {chunk_title}")
+        parts.append("")
+        parts.append(chunk_content)
+        parts.append("")
+    return "\n".join(parts)
+
+
+def _materialize_demo_source(
+    kb_id: int,
+    filename: str,
+    summary: str,
+    chunks: List[Tuple[str, str]],
+) -> Tuple[str, int]:
+    """把 demo 文档的源文件真正写到磁盘,返回 (相对路径, 字节数)。
+
+    背景(2026-12-19):seed 之前只造 DB 行,``file_path`` 指向
+    ``demo/{kb_id}/{filename}`` 却从没写过这个文件 —— 于是
+    ``POST /knowledge/documents/{id}/rechunk`` 一律 400
+    "原始文件已丢失"(demo 文档 id=206 就是这么撞上的)。
+
+    落盘位置锚在 ``_HERE``(backend 包目录)而不是 cwd:后端容器把
+    ``<repo>/backend`` bind mount 到 ``/app`` 且 WORKDIR=/app,所以
+    容器里 ``demo/{kb_id}/{filename}`` 就是 ``/app/demo/{kb_id}/...``;
+    本机直接跑 uvicorn 时 cwd 可能不是 backend/,锚在包目录才两种
+    场景都能解析到。
+    """
+    rel_path = f"demo/{kb_id}/{filename}"
+    abs_path = os.path.join(_HERE, "demo", str(kb_id), filename)
+    os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+    content = _demo_source_markdown(filename, summary, chunks)
+    raw = content.encode("utf-8")
+    with open(abs_path, "wb") as fh:
+        fh.write(raw)
+    logger.info("[doc] source written %s (%d bytes)", rel_path, len(raw))
+    return rel_path, len(raw)
+
+
 def _seed_knowledge_base(db) -> Tuple[KnowledgeBase, int, int, int]:
     """写入知识库 + 文档 + chunk + FAQ。返回 (kb, 文档数, FAQ 数, KB 是否新建)。"""
     kb_created = 0
@@ -424,6 +471,28 @@ def _seed_knowledge_base(db) -> Tuple[KnowledgeBase, int, int, int]:
             db.flush()
             doc_count += 1
             logger.info("[doc] %s created id=%s", filename, doc.id)
+
+        # 源文件落盘 —— 新建和已存在都做(幂等):老库里 seed 出来的文档
+        # 只有 DB 行、没有真实文件,rechunk 会 400。
+        source_path, source_size = _materialize_demo_source(kb.id, filename, summary, chunks)
+        if doc.file_path != source_path:
+            doc.file_path = source_path
+        doc.file_size = source_size
+        # 跟上传接口一样把 chunking 参数写进 doc_metadata —— 否则
+        # retry / rechunk 拿不到历史参数,会退回 KB 默认值。
+        # 用 setdefault:用户已经重新分块过(改了 chunk_size / strategy)
+        # 的文档,重跑 seed 不该把人家的参数冲掉。
+        existing_meta = dict(doc.doc_metadata or {})
+        existing_meta.setdefault("doc_type", doc.doc_type or "document")
+        existing_meta.setdefault("chunking_strategy", "fixed")
+        existing_meta.setdefault(
+            "chunking_params",
+            {
+                "chunk_size": kb.chunk_size or 500,
+                "chunk_overlap": kb.chunk_overlap or 50,
+            },
+        )
+        doc.doc_metadata = existing_meta
 
         first_chunk_id = None
         for idx, (title, content) in enumerate(chunks):

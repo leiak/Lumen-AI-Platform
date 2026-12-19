@@ -281,6 +281,25 @@ curl http://localhost:11434/api/generate \
 3. Embedding 模型 vs 索引模型一致?
 4. 改用 `search_weights` 调参
 
+### Q: 点「重新分块」报 `400 原始文件已丢失`
+
+**A**: 重新分块要**重新解析原始文件** —— 源文件真的读不到就返 400
+(`Original file is missing`)。排查:
+
+```sql
+SELECT id, filename, file_path, asset_storage_key, storage_backend
+FROM documents WHERE id = <doc_id>;
+```
+
+- `asset_storage_key` 有值 → 走 MinIO,查 bucket 里这个 key 还在不在
+- `asset_storage_key` 是 NULL → 走本地文件,`file_path` 是相对路径,
+  要落在后端进程的 cwd 下(容器里 WORKDIR=`/app`)或 backend 包目录下
+  (`demo/<kb_id>/<filename>`)
+
+demo 数据曾经"只有 DB 行、没有源文件"(seed 脚本只造行不落盘),
+2026-12-19 起 `python -m scripts.seed_demo_data` 会把源文件补写到
+`backend/demo/<kb_id>/<filename>`,重新分块即可正常工作。
+
 ### Q: 怎么知道 LLM 实际收到什么?
 
 **A**: `llm_call_logs`:
