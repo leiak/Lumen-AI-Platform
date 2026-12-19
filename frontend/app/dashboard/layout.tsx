@@ -7,6 +7,7 @@ import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   UserOutlined,
+  ContactsOutlined,
   LogoutOutlined,
   BookOutlined,
   RobotOutlined,
@@ -49,14 +50,28 @@ const menuItems = [
     icon: <RobotOutlined />,
   },
   // M33 客户管理(CRM) — placed between AI Agent and 多代理团队(销售运营聚集)。
-  // parent 指向客户列表页,字段管理作为子菜单 —— 之前把"字段管理"平铺成
-  // 独立顶级项,看不出它属于客户管理;收进折叠组后归属一目了然。
-  // children 不含 parent path,避免 ProLayout "Duplicated key" 警告(同 eval 组模式)。
+  //
+  // **每个折叠组的三条铁律**(2026-12-19 修,见下):
+  //  1. parent 带 children 时,ProLayout 渲染成 SubMenu —— **点父标题只展开、
+  //     不跳转**(实测 7 个组全部如此)。所以 parent 自己的页面必须作为
+  //     children[0] 单列一份,否则该页面在整个侧边栏里没有任何入口。
+  //     d50152d(2026-12-11)把平铺的「客户列表」收进折叠组时漏了这一步,
+  //     客户列表页就此失联。
+  //  2. parent 与 children[0] 的 path 相同 → ProLayout 用 `item.key || item.path`
+  //     生成 rc-menu 的 key → 两项 key 撞车,antd 报
+  //     "Duplicated key '/dashboard/customer' used in Menu by path"。
+  //     给 parent 配一个专属 key(如 "customer-group")即可根治 —— ProLayout
+  //     优先用 item.key,选中/展开逻辑仍按 path 匹配,不受影响。
+  //  3. parent 图标不能跟其它顶级项重复 —— 侧边栏在 <992px 断点会自动折叠成
+  //     纯图标态(layout="mix"),两个一模一样的图标并排,用户根本分不出。
+  //     客户管理用 ContactsOutlined,跟首页的 UserOutlined 区分开。
   {
     path: "/dashboard/customer",
+    key: "customer-group",
     name: "客户管理",
-    icon: <UserOutlined />,
+    icon: <ContactsOutlined />,
     children: [
+      { path: "/dashboard/customer", name: "客户列表" },
       { path: "/dashboard/customer/settings", name: "字段管理" },
     ],
   },
@@ -84,13 +99,16 @@ const menuItems = [
   },
   // M1 内容工作台收敛: 图片/视频/音频/字幕都是"内容资产", 收进一个折叠组,
   // 不再各占一级菜单。旧 URL 全部保留(不加 301), 只是入口位置变了。
-  // parent path 指向"图片生成"页(点父菜单直接进图片), children 只列其余三项,
-  // 不重复 parent path —— 同 eval 组模式, 避免 ProLayout "Duplicated key" 警告。
+  // 铁律见上面「客户管理」组的注释: parent 带 children 时点父标题不跳转,
+  // 所以「图片生成」要作为 children[0] 单列一份;parent 配专属 key 避免
+  // ProLayout "Duplicated key" 警告。
   {
     path: "/dashboard/image-generation",
+    key: "content-assets-group",
     name: "内容资产",
     icon: <PictureOutlined />,
     children: [
+      { path: "/dashboard/image-generation", name: "图片生成" },
       { path: "/dashboard/videos", name: "视频" },
       { path: "/dashboard/tts", name: "音频" },
       { path: "/dashboard/subtitles", name: "字幕" },
@@ -103,43 +121,50 @@ const menuItems = [
     name: "智能问数",
     icon: <DatabaseOutlined />,
   },
-  // M37.1 + M37.3 — RAG 评测拆 parent + 2 children。
-  // parent path = /dashboard/eval 即 M37.3 评测看板 (KPI + trend + run 列表) —
-  // 借 layout.tsx:291-299 menuItemRender 强 router.push(item.path),点 parent
-  // 直接去看板。子菜单展开后:
+  // M37.1 + M37.3 — RAG 评测拆 parent + children。
+  // parent path = /dashboard/eval 即 M37.3 评测看板 (KPI + trend + run 列表);
+  // 铁律见上面「客户管理」组的注释 —— parent 带 children 时点父标题不跳转,
+  // 所以评测看板要作为 children[0] 单列一份,parent 配专属 key。
+  //   - 评测看板   → /dashboard/eval        (M37.3)
   //   - 评测数据集 → /dashboard/eval/datasets (M37.1 列表)
   //   - 评测运行   → /dashboard/eval/runs    (M37.3 新增列表)
-  // 参照 wx-publisher (layout.tsx:60-69) parent + children 的现有形态。
   {
     path: "/dashboard/eval",
+    key: "rag-eval-group",
     name: "RAG 评测",
     icon: <DashboardOutlined />,
     children: [
+      { path: "/dashboard/eval", name: "评测看板" },
       { path: "/dashboard/eval/datasets", name: "评测数据集" },
       { path: "/dashboard/eval/runs", name: "评测运行" },
     ],
   },
-  // S4(2026-12-17 虚拟上下文方案 · 提案 D)—— 记忆管理拆 parent + 1 child。
+  // S4(2026-12-17 虚拟上下文方案 · 提案 D)—— 记忆管理拆 parent + children。
   // parent path = /dashboard/memory 是**老的**对话记忆页(M15 全局上下文),
   // **不动**(老用户的书签 + 现有测试都指着它);新增的「记忆块」页挂在
   // 下面 —— 分层记忆(core / recall / archival)的查看 / 纠错入口。
-  // children 不含 parent path,避免 ProLayout "Duplicated key" 警告(同 eval 组模式)。
+  // 铁律见上面「客户管理」组的注释 —— 老的对话记忆页要作为 children[0] 单列
+  // 一份(否则它失联),parent 配专属 key。
   {
     path: "/dashboard/memory",
+    key: "memory-group",
     name: "记忆管理",
     icon: <ClockCircleOutlined />,
     children: [
+      { path: "/dashboard/memory", name: "对话记忆" },
       { path: "/dashboard/memory/blocks", name: "记忆块" },
     ],
   },
   // M30b 2.0 (2026-09-07): 工作流拆 4 子页 + sidebar 4 menu items。
-  // parent path = /dashboard/workflow 即 list 页(ProLayout child[0]
-  // = parent path 是硬限制,见 layout.tsx:54 注释 — eval 子菜单同款模式)。
+  // 铁律见上面「客户管理」组的注释 —— 「工作流列表」要作为 children[0] 单列
+  // 一份(parent 带 children 时点父标题不跳转,不带就失联),parent 配专属 key
+  // 避免 ProLayout "Duplicated key" 警告。
   // 模板中心 / 运行历史 / 版本快照 全部作为 child 整合进 parent,
   // 删除之前 2026-06-18 立的 sibling 模板中心(因为 ProLayout parent +
   // child 模式 + drawer 内容被拆出来后,子路由 4 个比 sibling 1 个体验更好)。
   {
     path: "/dashboard/workflow",
+    key: "workflow-group",
     name: "工作流",
     icon: <ShareAltOutlined />,
     children: [
