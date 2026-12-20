@@ -345,6 +345,23 @@ lumen_memory_recall_requests_total = Counter(
     "Memory recall attempts (one per context assembly that searched at "
     "least one scope)",
 )
+# 知识库检索结果分布(2026-12-19 事故后加)。
+#
+# label ``outcome``:
+#   - ``ok``     —— 检索到至少一个片段(每轮一次);
+#   - ``empty``  —— 检索正常但没命中(每轮一次);
+#   - ``failed`` —— 一个片段都没拿到,且有 KB 失败(每轮一次);
+#   - ``timeout`` —— 单个 KB 超时(每个超时的 KB 一次);
+#   - ``error``   —— 单个 KB 异常(每个出错的 KB 一次)。
+#
+# ``timeout`` / ``error`` 是**按 KB** 计,其余按**每轮**计 —— 一个
+# 口径混用会算错比例,看板要用 ``sum(rate(...{outcome=~"timeout|error"}))
+# / rate(...{outcome=~"ok|empty|failed"})``。
+lumen_kb_retrieval_total = Counter(
+    "lumen_kb_retrieval_total",
+    "Agent KB retrieval outcomes (outcome=ok|empty|failed|timeout|error)",
+    ["outcome"],
+)
 lumen_memory_recall_hits_total = Counter(
     "lumen_memory_recall_hits_total",
     "Memory blocks recalled and injected into the prompt",
@@ -488,6 +505,7 @@ def reset_metrics_for_test() -> None:
         lumen_memory_write_blocked_total,
         # S3 记忆健康(2026-12-17)
         lumen_memory_recall_requests_total,
+        lumen_kb_retrieval_total,
         lumen_memory_recall_hits_total,
         lumen_memory_recall_hit_count,
         lumen_memory_core_slots_total,
@@ -538,6 +556,7 @@ __all__ = [
     "lumen_memory_write_blocked_total",
     # S3 记忆健康(2026-12-17)
     "lumen_memory_recall_requests_total",
+    "lumen_kb_retrieval_total",
     "lumen_memory_recall_hits_total",
     "lumen_memory_recall_hit_count",
     "lumen_memory_core_slots_total",

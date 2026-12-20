@@ -325,6 +325,17 @@ class Settings(BaseSettings):
     # 降级**永不碰** core_memory / guardrail / current_message / tools ——
     # 那四段是承重墙,砍了等于改变 agent 的人格或能力。
     AGENT_CONTEXT_BUDGET_ENFORCED: bool = False
+    # AGENT_KB_RETRIEVAL_TIMEOUT_SECONDS: 单个知识库的向量检索超时(秒)。
+    #
+    # 2026-12-19 事故:这个值原来硬编码 30s,而 Ollama 的 embedding 模型
+    # 空闲 5 分钟就会被卸载(``OLLAMA_KEEP_ALIVE=5m``),下次调用要重新
+    # 加载 —— 本机实测冷加载 **33~43 秒**(热的时候 0.8~2 秒)。于是
+    # 「容器刚重启后的第一个提问」必然踩线超时,KB 上下文被静默丢成空,
+    # 模型拿不到任何资料就用自己的先验知识胡编(见 agent_rag.py)。
+    #
+    # 默认 60s —— 覆盖冷加载上界(43s)并留余量。改成 30 以下必然复现
+    # 那个事故。
+    AGENT_KB_RETRIEVAL_TIMEOUT_SECONDS: int = 60
     # AGENT_CONTEXT_BUDGET_LLM_SUMMARY: 历史摘要用不用**模型**。
     #
     #   False = 确定性摘要(每条取前 120 字预览拼成一条)—— 默认。

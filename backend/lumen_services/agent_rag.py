@@ -29,18 +29,30 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from lumen_schemas.citations import CITATION_SNIPPET_CHARS
+from lumen_core.config import settings
 from lumen_core.embedding_call_context import (
     EmbeddingCallContext,
     get_embedding_context,
     set_embedding_context,
     reset_embedding_context,
 )
+from lumen_core.metrics import lumen_kb_retrieval_total
 from lumen_models.agent import Agent
 from lumen_models.knowledge import KnowledgeBase
 from lumen_models.user import User
 from lumen_tools.vector_store_factory import VectorStoreFactory
 
 logger = logging.getLogger(__name__)
+
+#: 检索状态 —— 区分「知识库里没有相关内容」和「检索本身失败了」。
+#:
+#: 这两个状态**必须**分开:2026-12-19 之前两者都返回空上下文,
+#: 上层无法区分,于是「检索超时」被当成「知识库里没有」,模型在完全
+#: 没有资料的情况下按自己的先验知识作答(用户看到的是一篇毫不相干的
+#: 长文)。上层据此决定要不要明确告诉用户「没检索到 / 检索失败」。
+RETRIEVAL_STATUS_OK = "ok"
+RETRIEVAL_STATUS_EMPTY = "empty"
+RETRIEVAL_STATUS_FAILED = "failed"
 
 
 def _rrf_fuse(
@@ -279,10 +291,41 @@ def build_agent_kb_context_with_citations(
 
     Returns:
         ``(markdown, citations)``;没有可用 KB 时是 ``(None, [])``。
+
+    需要区分「没检索到」和「检索失败」时用
+    :func:`build_agent_kb_context_with_citations_status`。
+    """
+    text, citations, _status = build_agent_kb_context_with_citations_status(
+        agent_id, query, db, user=user
+    )
+    return text, citations
+
+
+def build_agent_kb_context_with_citations_status(
+    agent_id: int,
+    query: str,
+    db: Session,
+    user: Optional[User] = None,
+) -> Tuple[Optional[str], List[Dict[str, Any]], str]:
+    """同 :func:`build_agent_kb_context_with_citations`,并**额外**返回检索状态。
+
+    Returns:
+        ``(markdown, citations, status)`` —— ``status`` 取值:
+
+        - ``"ok"``:至少一个 KB 检索到了片段;
+        - ``"empty"``:KB 都正常返回,但没有命中任何片段(知识库里确实
+          没有相关内容);
+        - ``"failed"``:至少一个 KB 超时 / 异常,且**没有**拿到任何片段
+          —— 检索本身失败,和「知识库里没有」是两回事。
+
+    为什么要分:上层要据此决定是「告诉用户文档中未找到」还是「告诉用户
+    检索失败、暂时答不了」。2026-12-19 之前两者都返回空上下文,于是
+    检索超时被静默降级成「没找到」,模型拿不到资料就用自己的先验知识
+    胡编。
     """
     agent = db.get(Agent, agent_id)
     if agent is None:
-        return None, []
+        return None, [], RETRIEVAL_STATUS_EMPTY
 
     cfg = agent.kb_retrieval_config or {"top_k": 3, "rrf_k": 30}
     if cfg is None:
@@ -297,7 +340,7 @@ def build_agent_kb_context_with_citations(
         if b.knowledge_base and b.knowledge_base.status == "active"
     ]
     if not active_kbs:
-        return None, []
+        return None, [], RETRIEVAL_STATUS_EMPTY
 
     # M38.2.x v2: per-KB RBAC 过滤。``user is None`` 走 graceful open
     # (widget visitor / cron / 老 fixture 不传 user 不破)。
@@ -311,7 +354,7 @@ def build_agent_kb_context_with_citations(
             if svc.check(db, user, "kb.read", kb.workspace_id)
         ]
         if not active_kbs:
-            return None, []
+            return None, [], RETRIEVAL_STATUS_EMPTY
 
     # M27: install an EmbeddingCallContext if the caller hasn't already.
     # The /chat/stream endpoint installs one (with the trace_id from the
@@ -356,6 +399,12 @@ def build_agent_kb_context_with_citations(
 
         # 并发 per-KB similarity_search
         per_kb_chunks: Dict[int, List[Any]] = {}
+        # 失败明细 —— 超时 / 异常的 KB。用来把「检索失败」和「没检索到」
+        # 分开(2026-12-19 事故的核心)。
+        failures: List[Tuple[int, str]] = []
+        timeout_seconds = max(
+            1, int(settings.AGENT_KB_RETRIEVAL_TIMEOUT_SECONDS)
+        )
         with ThreadPoolExecutor(max_workers=min(4, len(active_kbs))) as executor:
             def _run_in_worker(kb):
                 return _retrieve_kb_chunks_with_ctx(
@@ -369,9 +418,33 @@ def build_agent_kb_context_with_citations(
             for future in futures:
                 kb = futures[future]
                 try:
-                    chunks = future.result(timeout=30)
+                    # ⚠️ 这个 timeout **不省时间** —— ``with
+                    # ThreadPoolExecutor(...)`` 退出时 ``shutdown(wait=True)``
+                    # 会 join worker,所以即使这里提前抛 TimeoutError,
+                    # 请求仍然要等 embedding 跑完。超时的唯一效果是**丢弃
+                    # 已经算出来的结果**(2026-12-19 事故:embedding 32.75s
+                    # 跑完了,却因为超过 30s 的帽子被扔掉)。所以超时值必须
+                    # 配得比冷加载上界大。
+                    chunks = future.result(timeout=timeout_seconds)
+                except TimeoutError:
+                    # 超时是**硬信号**,不是 warning —— 上层要靠它告诉
+                    # 用户「知识库没检索成功」,而不是让模型在零资料的
+                    # 情况下自由发挥。
+                    logger.error(
+                        "[agent_rag] KB %s retrieval timed out after %ss "
+                        "(agent_id=%s) — 知识库检索超时,上下文按「未取到」处理",
+                        kb.id, timeout_seconds, agent_id,
+                    )
+                    failures.append((kb.id, "timeout"))
+                    lumen_kb_retrieval_total.labels(outcome="timeout").inc()
+                    chunks = []
                 except Exception as e:  # noqa: BLE001
-                    logger.warning("KB %s future failed: %s", kb.id, e)
+                    logger.error(
+                        "[agent_rag] KB %s retrieval failed: %s (agent_id=%s)",
+                        kb.id, e, agent_id,
+                    )
+                    failures.append((kb.id, "error"))
+                    lumen_kb_retrieval_total.labels(outcome="error").inc()
                     chunks = []
                 if chunks:
                     per_kb_chunks[kb.id] = chunks
@@ -380,15 +453,23 @@ def build_agent_kb_context_with_citations(
             reset_embedding_context(own_token)
 
     if not per_kb_chunks:
-        return None, []
+        # 一条都没拿到:有失败记录 → 「检索失败」;没有 → 「确实没命中」。
+        if failures:
+            lumen_kb_retrieval_total.labels(outcome="failed").inc()
+            return None, [], RETRIEVAL_STATUS_FAILED
+        lumen_kb_retrieval_total.labels(outcome="empty").inc()
+        return None, [], RETRIEVAL_STATUS_EMPTY
 
     # RRF 融合
     fused = _rrf_fuse(per_kb_chunks, rrf_k=rrf_k, top_n=10)
     if not fused:
-        return None, []
+        lumen_kb_retrieval_total.labels(outcome="empty").inc()
+        return None, [], RETRIEVAL_STATUS_EMPTY
 
     # 拼 markdown + 引用清单
     kb_id_to_name = {kb.id: kb.name for kb in active_kbs}
-    return _render_context_markdown_with_citations(
+    lumen_kb_retrieval_total.labels(outcome="ok").inc()
+    text, citations = _render_context_markdown_with_citations(
         fused, active_kbs, kb_id_to_name
     )
+    return text, citations, RETRIEVAL_STATUS_OK

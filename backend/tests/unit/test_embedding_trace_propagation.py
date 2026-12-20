@@ -189,6 +189,7 @@ def test_agent_rag_uses_pass_context_as_arg_for_workers():
     from lumen_services.agent_rag import (
         build_agent_kb_context,
         build_agent_kb_context_with_citations,
+        build_agent_kb_context_with_citations_status,
         _retrieve_kb_chunks_with_ctx,
     )
 
@@ -196,14 +197,24 @@ def test_agent_rag_uses_pass_context_as_arg_for_workers():
     # 真正干活的实现搬到了 ``build_agent_kb_context_with_citations``
     # (同时产出引用清单)。上下文传播的断言跟着搬到实现上 ——
     # 断言的**意图**不变:KB 检索这条路上,embedding 上下文不能丢。
+    #
+    # 2026-12-20:实现又下沉了一层 —— 真正干活的现在是
+    # ``build_agent_kb_context_with_citations_status``(多返回一个检索
+    # 状态,用来区分「没找到」和「检索失败」),带引用的老入口变成
+    # 转发到它的薄封装。断言跟着再挪一层,意图不变。
     wrapper_src = inspect.getsource(build_agent_kb_context)
-    src = inspect.getsource(build_agent_kb_context_with_citations)
+    citations_src = inspect.getsource(build_agent_kb_context_with_citations)
+    src = inspect.getsource(build_agent_kb_context_with_citations_status)
     helper_src = inspect.getsource(_retrieve_kb_chunks_with_ctx)
 
     # 旧入口必须仍然转发到新实现 —— 别留下一个各干各的第二份实现。
     assert "build_agent_kb_context_with_citations" in wrapper_src, (
         "build_agent_kb_context must delegate to "
         "build_agent_kb_context_with_citations"
+    )
+    assert "build_agent_kb_context_with_citations_status" in citations_src, (
+        "build_agent_kb_context_with_citations must delegate to "
+        "build_agent_kb_context_with_citations_status"
     )
     # The helper must install the context with set_embedding_context
     # and reset it on exit (try/finally).
@@ -216,10 +227,11 @@ def test_agent_rag_uses_pass_context_as_arg_for_workers():
     # The dispatcher must capture the parent's context BEFORE the
     # executor so it can pass it to each worker.
     assert "get_embedding_context()" in src, (
-        "build_agent_kb_context_with_citations must call get_embedding_context() "
-        "to snapshot the parent's context before dispatching per-KB work"
+        "build_agent_kb_context_with_citations_status must call "
+        "get_embedding_context() to snapshot the parent's context before "
+        "dispatching per-KB work"
     )
     assert "_retrieve_kb_chunks_with_ctx" in src, (
-        "build_agent_kb_context_with_citations must dispatch via "
+        "build_agent_kb_context_with_citations_status must dispatch via "
         "_retrieve_kb_chunks_with_ctx (the context-passing wrapper)"
     )
