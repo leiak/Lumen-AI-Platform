@@ -139,9 +139,11 @@ class ElasticsearchVectorStore(VectorStoreBase):
                 return self.embeddings.embed_query(text)
             # Legacy fallback for callers that pre-date the factory.
             from langchain_ollama import OllamaEmbeddings
+            from lumen_services.embedding_factory import ollama_embed_extra_kwargs
             embeddings = OllamaEmbeddings(
                 model="nomic-embed-text",
                 base_url=settings.OLLAMA_API_BASE,
+                **ollama_embed_extra_kwargs(),
             )
             return embeddings.embed_query(text)
         except Exception as e:

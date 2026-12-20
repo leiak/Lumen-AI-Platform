@@ -17,13 +17,17 @@ Cache invalidation:
 """
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+import inspect
+import logging
+from functools import lru_cache
+from typing import Any, Dict, Optional, Tuple
 
 import httpx
 from langchain_core.embeddings import Embeddings
 from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
+from lumen_core.config import settings
 from lumen_core.httpx_bypass import bypass_proxy_client_kwargs
 from lumen_core.ollama_endpoint import resolve_ollama_base_url
 from lumen_models.model_config import ModelConfig
@@ -35,6 +39,8 @@ from lumen_services.embedding_logging import LoggingEmbeddings
 # inside ``embed_query``.
 from langchain_ollama import OllamaEmbeddings
 from langchain_openai import OpenAIEmbeddings
+
+logger = logging.getLogger(__name__)
 
 
 # model_config_id -> (Embeddings, embedding_dim)
@@ -51,6 +57,45 @@ _cache: Dict[int, Tuple[Embeddings, int]] = {}
 # failure at the call site rather than a confusing 502 from the
 # remote service.
 SUPPORTED_EMBEDDING_PROVIDERS = {"ollama", "openai"}
+
+
+@lru_cache(maxsize=1)
+def _ollama_supports_keep_alive() -> bool:
+    """当前装的 langchain-ollama 是否支持 ``keep_alive`` 参数。
+
+    ``keep_alive`` 是 langchain-ollama **1.0** 才加的构造参数;老版本
+    (0.2.x)没有 —— 直接传会 TypeError。
+
+    为什么要保活:2026-12-19 事故里,Ollama 默认 ``OLLAMA_KEEP_ALIVE=5m``
+    会把 embedding 模型在空闲 5 分钟后卸载,下次调用要重新加载 ——
+    本机实测冷加载 **33~43 秒**(热的时候 0.8~2 秒)。知识库检索的
+    超时是 30 秒,于是「冷启动后的第一个提问」必然超时 → 上下文被静默
+    丢空 → 模型在零资料的情况下胡编。
+
+    探一次就够(进程内不变),所以用 ``lru_cache``。
+    """
+    try:
+        params = inspect.signature(OllamaEmbeddings).parameters
+    except (TypeError, ValueError):  # pragma: no cover - 签名探不到
+        return False
+    return "keep_alive" in params
+
+
+def ollama_embed_extra_kwargs() -> Dict[str, Any]:
+    """OllamaEmbeddings 的额外 kwargs(按版本能力给)。"""
+    keep_alive = (settings.OLLAMA_EMBED_KEEP_ALIVE or "").strip()
+    if not keep_alive:
+        return {}
+    if not _ollama_supports_keep_alive():
+        # 老版本没有这个参数 —— 静默忽略,不要让 embedding 全挂。
+        logger.warning(
+            "[embedding_factory] 当前 langchain-ollama 不支持 keep_alive,"
+            "embedding 模型会按 Ollama 默认的 5 分钟保活策略被卸载 "
+            "(冷加载 30~40 秒,可能触发 KB 检索超时)。建议升级 "
+            "langchain-ollama 到 1.x。"
+        )
+        return {}
+    return {"keep_alive": keep_alive}
 
 
 def get_embeddings_for_config(
@@ -94,6 +139,10 @@ def get_embeddings_for_config(
             model=str(cfg.model_name),
             base_url=resolve_ollama_base_url(cfg.base_url),
             client_kwargs=bypass_proxy_client_kwargs(),
+            # 让 embedding 模型在 Ollama 里常驻(默认 5 分钟就被卸载,
+            # 冷加载 30~40 秒会撞穿 KB 检索的超时)。详见
+            # ``ollama_embed_extra_kwargs`` 的说明。
+            **ollama_embed_extra_kwargs(),
         )
     elif cfg.model_type == "openai":
         # 跟 model_loader create_chat_model 走同一个 bypass:openai SDK

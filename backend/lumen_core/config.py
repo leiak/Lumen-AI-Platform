@@ -336,6 +336,16 @@ class Settings(BaseSettings):
     # 默认 60s —— 覆盖冷加载上界(43s)并留余量。改成 30 以下必然复现
     # 那个事故。
     AGENT_KB_RETRIEVAL_TIMEOUT_SECONDS: int = 60
+    # OLLAMA_EMBED_KEEP_ALIVE: embedding 模型在 Ollama 里的保活时长。
+    #
+    # Ollama 默认 5 分钟就把模型卸出显存,下次 embed 要重新加载 ——
+    # 在本机(WSL2 + Vulkan)这一下就是 30~40 秒。拉长保活时间让模型
+    # 常驻,消除冷加载。格式跟 Ollama 的 ``keep_alive`` 一致
+    # (``30m`` / ``2h`` / ``-1`` = 永不卸载)。
+    #
+    # 注意:这只影响 **embedding** 模型;chat 模型(ChatOllama)走自己的
+    # keep_alive,不在这里配。
+    OLLAMA_EMBED_KEEP_ALIVE: str = "30m"
     # AGENT_CONTEXT_BUDGET_LLM_SUMMARY: 历史摘要用不用**模型**。
     #
     #   False = 确定性摘要(每条取前 120 字预览拼成一条)—— 默认。
