@@ -517,15 +517,28 @@ def process_document_task(self, task_params: Dict[str, Any]) -> Dict[str, Any]:
                 db=db,
             )
             texts = [c.content for c in chunks]
+            # ``filename`` / ``chunk_index`` 是**引用溯源**要用的字段 ——
+            # ``agent_rag._render_context_markdown_with_citations`` 靠它们
+            # 渲染 ``[Source: <KB> | Document: <文件名> | Chunk #<序号>]``。
+            #
+            # 2026-12-20 之前 metadata 里没有这两个字段,于是每条引用都
+            # 渲染成 ``Document: Unknown Document | Chunk #?`` —— 用户点开
+            # 角标也不知道这段话出自哪个文件的第几块。
             metadatas = [
                 {
                     "chunk_id": c.id,
                     "document_id": document_id,
                     "tenant_id": tenant_id,
                     "kb_id": kb_id,
-                    "doc_type": doc_type
+                    "doc_type": doc_type,
+                    "filename": doc.filename,
+                    "chunk_index": (
+                        getattr(c, "chunk_index", None)
+                        if getattr(c, "chunk_index", None) is not None
+                        else i
+                    ),
                 }
-                for c in chunks
+                for i, c in enumerate(chunks)
             ]
             vector_ids = vector_store.add_texts(texts, metadatas)
 
