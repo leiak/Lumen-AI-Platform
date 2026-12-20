@@ -60,11 +60,64 @@ SUPPORTED_EMBEDDING_PROVIDERS = {"ollama", "openai"}
 
 
 @lru_cache(maxsize=1)
-def _ollama_supports_keep_alive() -> bool:
-    """当前装的 langchain-ollama 是否支持 ``keep_alive`` 参数。
+def _ollama_keep_alive_kind() -> str:
+    """当前装的 langchain-ollama 的 ``keep_alive`` 参数形态。
 
-    ``keep_alive`` 是 langchain-ollama **1.0** 才加的构造参数;老版本
-    (0.2.x)没有 —— 直接传会 TypeError。
+    返回值:
+
+    - ``"none"`` —— 老版本根本没有这个参数(0.2.x);
+    - ``"int"`` —— 参数是**秒数**(langchain-ollama 1.0 的
+      ``keep_alive: int | None``);
+    - ``"str"`` —— 参数是 Ollama 原生写法(``"30m"`` / ``"2h"`` / ``"-1"``)。
+
+    ⚠️ 必须探**类型**,不能只看参数在不在:1.0 的签名里有
+    ``keep_alive``,但类型是 int —— 直接塞 ``"30m"`` 会被 pydantic
+    拒掉(``Input should be a valid integer``),embedding 直接构造失败,
+    知识库检索全线报错(2026-12-20 部署后第一次实测就踩到了)。
+
+    探一次就够(进程内不变),所以用 ``lru_cache``。
+    """
+    try:
+        params = inspect.signature(OllamaEmbeddings).parameters
+        param = params.get("keep_alive")
+    except (TypeError, ValueError, AttributeError):  # pragma: no cover - 签名探不到
+        return "none"
+    if param is None:
+        return "none"
+    annotation = str(param.annotation)
+    if "int" in annotation:
+        return "int"
+    if "str" in annotation:
+        return "str"
+    return "none"
+
+
+def _parse_keep_alive_seconds(value: str) -> Optional[int]:
+    """把 keep_alive 写法解析成秒数。
+
+    支持 ``"30m"`` / ``"2h"`` / ``"90s"`` / ``"600"`` / ``"-1"``。
+    ``"-1"`` 在 Ollama 里表示「永不卸载」,原样保留。
+    """
+    text = value.strip().lower()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    multipliers = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    unit = text[-1]
+    if unit not in multipliers:
+        return None
+    try:
+        amount = float(text[:-1])
+    except ValueError:
+        return None
+    return int(amount * multipliers[unit])
+
+
+def ollama_embed_extra_kwargs() -> Dict[str, Any]:
+    """OllamaEmbeddings 的额外 kwargs(按版本能力 + 参数类型给)。
 
     为什么要保活:2026-12-19 事故里,Ollama 默认 ``OLLAMA_KEEP_ALIVE=5m``
     会把 embedding 模型在空闲 5 分钟后卸载,下次调用要重新加载 ——
@@ -72,21 +125,16 @@ def _ollama_supports_keep_alive() -> bool:
     超时是 30 秒,于是「冷启动后的第一个提问」必然超时 → 上下文被静默
     丢空 → 模型在零资料的情况下胡编。
 
-    探一次就够(进程内不变),所以用 ``lru_cache``。
+    2026-12-20 实测补充:装了 langchain-ollama 1.0.0 的机器上
+    ``keep_alive`` 是 **int(秒)**,不是 Ollama 原生的 ``"30m"`` 字符串。
+    所以这里按探测到的类型转换 —— 传错类型 pydantic 会直接拒掉,
+    embedding 构造失败,知识库检索全线报错。
     """
-    try:
-        params = inspect.signature(OllamaEmbeddings).parameters
-    except (TypeError, ValueError):  # pragma: no cover - 签名探不到
-        return False
-    return "keep_alive" in params
-
-
-def ollama_embed_extra_kwargs() -> Dict[str, Any]:
-    """OllamaEmbeddings 的额外 kwargs(按版本能力给)。"""
     keep_alive = (settings.OLLAMA_EMBED_KEEP_ALIVE or "").strip()
     if not keep_alive:
         return {}
-    if not _ollama_supports_keep_alive():
+    kind = _ollama_keep_alive_kind()
+    if kind == "none":
         # 老版本没有这个参数 —— 静默忽略,不要让 embedding 全挂。
         logger.warning(
             "[embedding_factory] 当前 langchain-ollama 不支持 keep_alive,"
@@ -95,6 +143,15 @@ def ollama_embed_extra_kwargs() -> Dict[str, Any]:
             "langchain-ollama 到 1.x。"
         )
         return {}
+    if kind == "int":
+        seconds = _parse_keep_alive_seconds(keep_alive)
+        if seconds is None:
+            logger.warning(
+                "[embedding_factory] keep_alive=%r 解析不成秒数,本次不传该参数",
+                keep_alive,
+            )
+            return {}
+        return {"keep_alive": seconds}
     return {"keep_alive": keep_alive}
 
 
