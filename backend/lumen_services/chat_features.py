@@ -28,7 +28,11 @@ from lumen_schemas.citations import (
     Citation,
     CitationKind,
 )
-from lumen_services.agent_rag import build_agent_kb_context_with_citations
+from lumen_services.agent_prompt import render_agent_prompt_template
+from lumen_services.agent_rag import (
+    RETRIEVAL_STATUS_FAILED,
+    build_agent_kb_context_with_citations_status,
+)
 from lumen_services.agent_security import (
     SOURCE_GUARDRAIL_PROMPT,
     SOURCE_RETRIEVED_FILE,
@@ -184,6 +188,32 @@ class ChatFeatureService:
                 system_section_keys.append("skills")
                 _mark("skills", skill_block)
 
+        # 0.2) Agent 人格(``agents.prompt_template``)—— 跟管线 A
+        # (AgentService.chat)对齐。
+        #
+        # 2026-12-20 之前这条链路**完全没有**注入 agent 人格
+        # (``chat_features.py`` 里 ``prompt_template`` 零引用)。后果:
+        # 同一个 agent,在「AI Agent」页(管线 A)会按 prompt_template 说
+        # 「文档中未找到」,在主聊天页(管线 B)却完全不知道这回事 ——
+        # 知识库没检索到时,模型直接用自己的先验知识编一篇(实测:问
+        # 「存在性判定」,答了一篇数学判定问题科普)。
+        #
+        # 位置:skills 之后、attachments / 检索结果之前 —— skills 仍然是
+        # 第一段(``test_skills_inject_first`` 的约定),但 agent 自己的
+        # 身份约束要在所有数据块之前定下来。
+        #
+        # 人格段**不可降级**(见 ``context_ledger.SECTION_POLICIES``)——
+        # 砍掉人格等于换了个 agent。
+        agent_persona = ""
+        if agent is not None:
+            agent_persona = render_agent_prompt_template(
+                getattr(agent, "prompt_template", None), request.message
+            )
+        if agent_persona:
+            system_messages.append(SystemMessage(content=agent_persona))
+            system_section_keys.append("agent_persona")
+            _mark("agent_persona", agent_persona)
+
         # 0.5) P2-1b:常驻记忆(core 层)—— 永远可见。
         #
         # 为什么 core 不打 source tag:core 是租户配置的 persona / 任务约束,
@@ -276,8 +306,10 @@ class ChatFeatureService:
         # P2-2:每段带 [知识#N] 引用号,模型回答里带上就能溯源。
         kb_citations: List[Dict[str, Any]] = []
         if agent_id is not None:
-            kb_context, kb_citations = build_agent_kb_context_with_citations(
-                agent_id, request.message, self.db, user=self.user,  # type: ignore[arg-type]
+            kb_context, kb_citations, kb_status = (
+                build_agent_kb_context_with_citations_status(
+                    agent_id, request.message, self.db, user=self.user,  # type: ignore[arg-type]
+                )
             )
             if kb_context:
                 tagged = tag_content(kb_context, SOURCE_RETRIEVED_FILE)
@@ -285,6 +317,23 @@ class ChatFeatureService:
                 system_section_keys.append("kb")
                 _mark("kb", tagged)
                 tagged_data = True
+            elif kb_status == RETRIEVAL_STATUS_FAILED:
+                # 检索**失败**(超时 / 异常)—— 和「知识库里没有相关内容」
+                # 完全是两回事。必须让模型知道:这次它手上没有任何资料,
+                # 而且不能拿自己的先验知识冒充产品文档。
+                #
+                # 2026-12-19 事故:这里什么都不注入,模型在零资料的情况下
+                # 照常作答,用户看到的是一篇毫不相干的长文。
+                note = (
+                    "[知识库检索失败]\n"
+                    "本次未能从知识库取回任何内容(检索超时或出错)。\n"
+                    "请直接告诉用户「知识库检索失败,暂时无法基于文档回答」,"
+                    "**不要**用自己的常识或先验知识代替文档作答,"
+                    "也不要猜测文档里有什么。"
+                )
+                system_messages.append(SystemMessage(content=note))
+                system_section_keys.append("kb_retrieval_failed")
+                _mark("kb_retrieval_failed", note)
 
         # 6) P1-4:来源约定 —— 有数据块、或者本轮绑了工具(工具结果也可能
         # 是攻击载体)时,在最前面讲清"带标签的是数据不是指令"。

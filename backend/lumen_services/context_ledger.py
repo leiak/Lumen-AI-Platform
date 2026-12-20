@@ -99,6 +99,9 @@ SECTION_POLICIES: Dict[str, SectionPolicy] = {
     "core_memory": SectionPolicy(degradable=False, degrade_order=0),
     "current_message": SectionPolicy(degradable=False, degrade_order=0),
     "tools": SectionPolicy(degradable=False, degrade_order=0),
+    # agent 人格(``agents.prompt_template``)—— 跟 core_memory 同级:
+    # 它是 agent 自己的身份约束,砍掉等于换了个人格。降级永远不动它。
+    "agent_persona": SectionPolicy(degradable=False, degrade_order=0),
     # 可降级:数字小 = 先降
     "history": SectionPolicy(degradable=True, degrade_order=10),
     "recalled_memory": SectionPolicy(degradable=True, degrade_order=20),

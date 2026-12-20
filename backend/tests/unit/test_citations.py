@@ -126,7 +126,7 @@ def test_prepare_produces_unified_citations_for_memory_kb_and_web(monkeypatch):
         lambda *a, **k: fake_ctx,
     )
     monkeypatch.setattr(
-        "lumen_services.chat_features.build_agent_kb_context_with_citations",
+        "lumen_services.chat_features.build_agent_kb_context_with_citations_status",
         lambda *a, **k: (
             "## Knowledge Context\n[知识#1] [Source: KB]\n销售额 120 万",
             [
@@ -138,6 +138,7 @@ def test_prepare_produces_unified_citations_for_memory_kb_and_web(monkeypatch):
                     "snippet": "销售额 120 万",
                 }
             ],
+            "ok",
         ),
     )
 

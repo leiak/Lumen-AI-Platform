@@ -188,10 +188,11 @@ class TestPrepare:
         from lumen_services.chat_features import ChatFeatureService
         from lumen_schemas.chat import ChatRequest
 
-        # Mock build_agent_kb_context_with_citations 返固定字符串 + 引用清单。
-        # P2-2:KB 片段现在也走统一引用契约,所以要 patch 带引用的那个入口。
+        # Mock KB 检索入口返固定字符串 + 引用清单 + 状态。
+        # P2-2:KB 片段走统一引用契约;2026-12-20 起入口多返回一个
+        # status(ok / empty / failed),用来区分「没检索到」和「检索挂了」。
         monkeypatch.setattr(
-            "lumen_services.chat_features.build_agent_kb_context_with_citations",
+            "lumen_services.chat_features.build_agent_kb_context_with_citations_status",
             lambda agent_id, query, db, user=None: (
                 "## Knowledge Context\n[知识#1] [Source: Test KB]\ntest content",
                 [
@@ -203,6 +204,7 @@ class TestPrepare:
                         "snippet": "test content",
                     }
                 ],
+                "ok",
             ),
         )
 
@@ -356,7 +358,7 @@ class TestSectionMap:
 
     def test_section_map_records_kb(self, feats, monkeypatch):
         monkeypatch.setattr(
-            "lumen_services.chat_features.build_agent_kb_context_with_citations",
+            "lumen_services.chat_features.build_agent_kb_context_with_citations_status",
             lambda agent_id, query, db, user=None: (
                 "## Knowledge Context\n[知识#1] kb body",
                 [
@@ -368,6 +370,7 @@ class TestSectionMap:
                         "snippet": "kb body",
                     }
                 ],
+                "ok",
             ),
         )
         ctx = feats.prepare(history=[], request=self._request(), agent_id=42)

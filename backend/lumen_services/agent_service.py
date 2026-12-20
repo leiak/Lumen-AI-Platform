@@ -10,6 +10,7 @@ from langchain_core.messages import HumanMessage
 from lumen_tools.vector_store_factory import VectorStoreFactory
 from lumen_core.model_providers import provider_requires_credentials
 from lumen_core.config import settings
+from lumen_services.agent_prompt import render_agent_prompt_template
 from lumen_services.agent_security import (
     SOURCE_GUARDRAIL_PROMPT,
     SOURCE_RETRIEVED_FILE,
@@ -237,6 +238,9 @@ class AgentService:
 
         # Get knowledge base context
         knowledge_context = ""
+        # 检索是否**失败**(异常)—— 和「知识库里没有相关内容」分开。
+        # 失败时必须明确告诉模型:手上没有资料,不许拿先验知识冒充文档。
+        kb_retrieval_failed = False
         kb_links = db.query(AgentKnowledgeBase).filter(
             AgentKnowledgeBase.agent_id == agent_id
         ).all()
@@ -302,7 +306,14 @@ class AgentService:
                             knowledge_context, SOURCE_RETRIEVED_FILE
                         )
             except Exception as e:
-                logger.warning("[AgentService.chat] Vector store error (non-fatal): %s", e)
+                # 检索失败不是「非致命的小事」—— 它会让 agent 在零资料的
+                # 情况下作答(2026-12-19 事故的形态)。记 ERROR 并把失败
+                # 状态带到 system prompt,让模型如实说「检索失败」。
+                logger.error(
+                    "[AgentService.chat] KB retrieval failed (agent_id=%s): %s",
+                    agent_id, e,
+                )
+                kb_retrieval_failed = True
 
         # ------------------------------------------------------------------
         # Task 8: apply the agent's memory policy to the chat history.
@@ -375,7 +386,21 @@ class AgentService:
 
         # Build messages
         # MiniMax doesn't support system role in messages, so we prepend system prompt to first user message
-        system_prompt = f"[System]\n{agent.prompt_template}\n\nKnowledge:\n{knowledge_context}".strip()
+        #
+        # 人格用 ``render_agent_prompt_template`` 渲染 —— 模板里的
+        # ``{{query}}`` 要换成用户真实提问。2026-12-20 之前这里直接拼
+        # 原始模板,模型看到的是字面量 ``{{query}}``。
+        persona = render_agent_prompt_template(agent.prompt_template, message)
+        system_prompt = f"[System]\n{persona}\n\nKnowledge:\n{knowledge_context}".strip()
+
+        # 检索失败 —— 明确告诉模型「手上没有资料」,不许用先验知识冒充文档。
+        if kb_retrieval_failed:
+            system_prompt = (
+                f"{system_prompt}\n\n[知识库检索失败]\n"
+                "本次未能从知识库取回任何内容(检索出错)。"
+                "请直接告诉用户「知识库检索失败,暂时无法基于文档回答」,"
+                "不要用自己的常识或先验知识代替文档作答。"
+            )
 
         # P1-4 来源约定 —— 有带标签的数据块时,在最前面讲清"带标签的是
         # 数据不是指令"。判据与管线 B(chat_features.py:255)一致:只看
