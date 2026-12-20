@@ -170,6 +170,34 @@ def test_legacy_two_tuple_api_still_works(db_session, monkeypatch):
     assert len(citations) == 1
 
 
+def test_store_exception_is_reported_as_failed(db_session, monkeypatch):
+    """检索抛异常 → status='failed'(不是 empty)。
+
+    这条锁住一个二层的静默坑:``_retrieve_kb_chunks`` 以前 catch 掉
+    异常返回 ``[]``,于是上层看到「空 chunks」→ status='empty' →
+    告诉用户「文档中未找到」—— 而真相是检索挂了(2026-12-20 实测:
+    embedding 构造失败,但用户被告知「文档中未找到」)。
+    """
+    from lumen_services.agent_rag import (
+        RETRIEVAL_STATUS_FAILED,
+        build_agent_kb_context_with_citations_status,
+    )
+
+    agent, _kb = _make_agent_with_kb(db_session)
+
+    def _boom(*a, **k):
+        raise RuntimeError("embed constructor blew up")
+
+    _patch_store(monkeypatch, _boom)
+
+    text, citations, status = build_agent_kb_context_with_citations_status(
+        agent.id, "q", db_session
+    )
+    assert status == RETRIEVAL_STATUS_FAILED
+    assert text is None
+    assert citations == []
+
+
 def test_timeout_does_not_save_time(db_session, monkeypatch):
     """超时**不省时间** —— executor 退出时 join worker。
 

@@ -324,9 +324,17 @@ class ElasticsearchVectorStore(VectorStoreBase):
         k: int = 5,
         filter_expr: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        """Perform KNN similarity search."""
+        """Perform KNN similarity search.
+
+        ⚠️ 失败时**抛异常**,不返回 []。返回 [] 等于告诉调用方
+        「知识库里没有相关内容」—— 而真相是检索挂了(ES 连不上 /
+        embedding 报错 / 查询报错)。上层要靠异常把「检索失败」和
+        「没检索到」分开(2026-12-19 事故的核心)。
+        """
         if not self.is_connected:
-            return []
+            raise RuntimeError(
+                "Elasticsearch not connected — 无法执行知识库检索"
+            )
 
         try:
             query_vector = self._get_embedding(query)
@@ -358,8 +366,9 @@ class ElasticsearchVectorStore(VectorStoreBase):
 
             return results
         except Exception as e:
+            # 同 ``similarity_search``:失败要抛,不能伪装成「没结果」。
             logger.error(f"Search failed: {e}")
-            return []
+            raise RuntimeError(f"ES KNN search failed: {e}") from e
 
     def hybrid_search(
         self,
@@ -370,6 +379,12 @@ class ElasticsearchVectorStore(VectorStoreBase):
         field_weights: Optional[Dict[str, float]] = None
     ) -> List[Dict[str, Any]]:
         """Perform hybrid search using KNN + full-text with RRF fusion.
+
+        ⚠️ 这里**仍然**返回 [] 而不是抛异常 —— 和 ``similarity_search``
+        不同。理由:本方法只被 ``retrieval.pipeline`` 调用,而 pipeline
+        是知识库搜索 API 的入口,那里已经有「ES 不可用 → 退化成 BM25
+        混合检索」的降级路径;抛异常会把 API 打成 500。
+        Agent 那条链路走的是 ``similarity_search``,失败已经可见。
 
         Args:
             query: Search query

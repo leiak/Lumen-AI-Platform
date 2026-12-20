@@ -111,13 +111,16 @@ def _retrieve_kb_chunks_with_ctx(
 def _retrieve_kb_chunks(
     kb: KnowledgeBase, query: str, top_k: int, tenant_id: int, db: Session
 ) -> List[Any]:
-    """Retrieve top_k chunks for a single KB. Returns [] on any failure (graceful).
+    """Retrieve top_k chunks for a single KB.
 
     M27: this is the inner loop that issues the actual ``embed_query``
     via the LoggingEmbeddings proxy. We refine the per-call context's
     ``knowledge_base_id`` field so the row points at the specific KB
     being searched (the outer ``build_agent_kb_context`` only knows
     the agent, not which of its bound KBs).
+
+    ⚠️ 失败时**抛异常**,不返回 []。外层要靠异常区分「检索失败」和
+    「知识库里没有相关内容」—— 返回 [] 会让上层以为只是没命中。
     """
     # Best-effort: tag the embedding row with this specific KB id.
     # The outer caller already set the context with agent_id/tenant_id,
@@ -144,8 +147,18 @@ def _retrieve_kb_chunks(
         )
         return chunks or []
     except Exception as e:  # noqa: BLE001
-        logger.warning("KB %s retrieval failed: %s", kb.id, e)
-        return []
+        # ⚠️ 这里**不能**吞异常返回 [] —— 外层要靠异常把「检索失败」和
+        # 「知识库里没有相关内容」分开(2026-12-19 事故的核心)。吞掉
+        # 的话,上层看到的就是空 chunks → status="empty" → 上层告诉
+        # 用户「文档中未找到」,而真相是检索挂了。
+        #
+        # 外层(``build_agent_kb_context_with_citations_status`` 的
+        # executor 循环)接住异常,记 ``outcome="error"`` 并把 status
+        # 置成 ``failed``。
+        logger.error(
+            "[agent_rag] KB %s retrieval raised: %s", kb.id, e, exc_info=True
+        )
+        raise
     finally:
         if own_token is not None:
             reset_embedding_context(own_token)
