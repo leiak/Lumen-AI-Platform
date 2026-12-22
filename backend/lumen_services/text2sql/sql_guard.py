@@ -38,12 +38,17 @@ from sqlparse.sql import (
     IdentifierList,
     Parenthesis,
     Statement,
+    Token,
     TokenList,
     Where,
 )
-from sqlparse.tokens import Keyword, Name
+from sqlparse.tokens import Keyword, Name, Punctuation
 
 from lumen_services.text2sql.schema_inspector import SchemaInspector
+from lumen_services.text2sql.tenant_scope import (
+    TenantScopeResolver,
+    quote_ident,
+)
 
 
 # Blocked top-level statement types. Anything in this set causes
@@ -140,6 +145,8 @@ class SQLGuard:
                 k.lower(): {c.lower() for c in v}
                 for k, v in field_allowlist.items()
             }
+        # 租户行级过滤:把每张被查询的表限制在当前租户内(隔离审查 2026-12-22)。
+        self.tenant_resolver = TenantScopeResolver(inspector)
 
     # ------------------------------------------------------------------ #
     # Parse                                                                #
@@ -505,6 +512,142 @@ class SQLGuard:
         return GuardResult(ok=True)
 
     # ------------------------------------------------------------------ #
+    # Tenant scope (row-level isolation)                                   #
+    # ------------------------------------------------------------------ #
+
+    def inject_tenant_scope(
+        self,
+        stmt: Statement,
+        tenant_id: int,
+    ) -> Tuple[Optional[str], Optional[GuardResult]]:
+        """Rewrite ``stmt`` so every table it touches is limited to one tenant.
+
+        Each table reference in a ``FROM`` / ``JOIN`` clause is wrapped
+        into a derived table that carries the tenant predicate::
+
+            SELECT * FROM users
+            →  SELECT * FROM (SELECT * FROM `users` WHERE `tenant_id` = 5) AS `users`
+
+        Wrapping (instead of splicing a ``WHERE`` clause into the
+        outer query) keeps the rewrite local: joins, sub-selects and
+        UNION branches all go through the same mechanism, and the
+        original alias is preserved so the LLM's own column references
+        (``u.id``) keep resolving.
+
+        Args:
+            stmt: the parsed statement (mutated in place).
+            tenant_id: the tenant whose rows the query may see.
+
+        Returns:
+            ``(rewritten_sql, error)``. When a referenced table cannot
+            be proven tenant-scoped, the query is **rejected** (fail
+            closed) with ``error_type="tenant_scope"``.
+        """
+        error = self._rewrite_scope(stmt.tokens, tenant_id)
+        if error is not None:
+            return None, GuardResult(
+                ok=False,
+                error_type="tenant_scope",
+                error_message=error,
+            )
+        return str(stmt), None
+
+    def _rewrite_scope(
+        self,
+        tokens: List[Any],
+        tenant_id: int,
+    ) -> Optional[str]:
+        """Recursively rewrite the table references of ``tokens``.
+
+        Returns an error message when a referenced table cannot be
+        scoped, ``None`` on success.
+        """
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok.ttype is Keyword and (
+                tok.value.upper() == "FROM" or _JOIN_RE.search(tok.value)
+            ):
+                j = i + 1
+                while j < len(tokens) and tokens[j].is_whitespace:
+                    j += 1
+                if j < len(tokens):
+                    nxt = tokens[j]
+                    if isinstance(nxt, IdentifierList):
+                        # ``FROM a, b`` —— 逗号连接
+                        for k, el in enumerate(list(nxt.tokens)):
+                            if el.is_whitespace or el.match(Punctuation, ","):
+                                continue
+                            if not isinstance(el, Identifier):
+                                return (
+                                    f"无法为 FROM 子句中的 {el.value!r} 构造租户过滤 / "
+                                    f"cannot build a tenant filter for {el.value!r}"
+                                )
+                            err = self._rewrite_table_ref(
+                                el, nxt.tokens, k, tenant_id
+                            )
+                            if err is not None:
+                                return err
+                    elif isinstance(nxt, Identifier):
+                        err = self._rewrite_table_ref(nxt, tokens, j, tenant_id)
+                        if err is not None:
+                            return err
+                    elif not (
+                        nxt.ttype is Keyword and nxt.value.upper() == "DUAL"
+                    ):
+                        # 其它形态(函数表 / 关键字)我们无法确认它是不是一张
+                        # 真正的表 —— 直接拒绝(fail closed)。
+                        return (
+                            f"无法识别的 FROM/JOIN 目标 {nxt.value!r},已拒绝 / "
+                            f"unrecognised FROM/JOIN target {nxt.value!r}, rejected"
+                        )
+            if isinstance(tok, TokenList):
+                # 递归进子查询(括号 / WHERE 里的子 SELECT 等)
+                err = self._rewrite_scope(tok.tokens, tenant_id)
+                if err is not None:
+                    return err
+            i += 1
+        return None
+
+    def _rewrite_table_ref(
+        self,
+        ident: Identifier,
+        container: List[Any],
+        index: int,
+        tenant_id: int,
+    ) -> Optional[str]:
+        """Replace one FROM/JOIN table reference with a scoped derived table.
+
+        ``container[index]`` is the token list the identifier lives in;
+        the identifier is replaced in place by the rewritten fragment.
+        """
+        name = ident.get_real_name()
+        if not name:
+            # 派生表 / 函数 —— 里面的 FROM 会被递归处理,这里不用管。
+            return None
+        predicate = self.tenant_resolver.predicate_for(name, tenant_id)
+        if predicate is None:
+            return (
+                f"表 {name!r} 无法按租户隔离(既没有 tenant_id 列,也没有可用的父表"
+                f"外键),已拒绝该查询 / table {name!r} cannot be tenant-scoped, "
+                f"query rejected"
+            )
+        parent = ident.get_parent_name()
+        qualified = (
+            f"{quote_ident(parent)}.{quote_ident(name)}"
+            if parent
+            else quote_ident(name)
+        )
+        # 保留原来的别名;没有别名时用表名当别名,这样 LLM 写的
+        # ``users.id`` 这种限定列引用依然能解析。
+        alias = ident.get_alias() or name
+        derived = (
+            f"(SELECT * FROM {qualified} WHERE {predicate}) AS {quote_ident(alias)}"
+        )
+        container[index] = Token(Name, derived)
+        return None
+
+    # ------------------------------------------------------------------ #
     # Rewrite                                                              #
     # ------------------------------------------------------------------ #
 
@@ -547,6 +690,7 @@ class SQLGuard:
         max_rows: int = 100,
         timeout_ms: int = 5000,
         enforce_columns: bool = True,
+        tenant_id: Optional[int] = None,
     ) -> Tuple[Optional[str], Optional[GuardResult]]:
         """Run the full pipeline and return ``(rewritten_sql, error)``.
 
@@ -555,6 +699,10 @@ class SQLGuard:
             max_rows: hard cap on returned rows (LIMIT is injected).
             timeout_ms: MySQL ``MAX_EXECUTION_TIME`` hint.
             enforce_columns: whether to run the field-allowlist check.
+            tenant_id: when given, every referenced table is restricted
+                to this tenant (row-level isolation, 隔离审查 2026-12-22).
+                ``None`` disables the scoping — only the platform's own
+                internal callers should do that.
         """
         stmt, err = self.parse(sql)
         if err is not None:
@@ -575,6 +723,12 @@ class SQLGuard:
             kind = self.validate_columns(stmt, columns)
             if not kind.ok:
                 return None, kind
+        if tenant_id is not None:
+            # 租户行级过滤:每张表都被包成带 tenant 谓词的派生表。
+            scoped, scope_err = self.inject_tenant_scope(stmt, tenant_id)
+            if scope_err is not None:
+                return None, scope_err
+            sql = scoped or sql
         rewritten = self.wrap_with_limit(sql, max_rows)
         rewritten = self.inject_timeout(rewritten, timeout_ms)
         return rewritten, None

@@ -186,7 +186,7 @@ class Text2SqlEngine:
             return AskResult(
                 status="rejected" if (
                     gen_error and gen_error.error_type
-                    in {"blocklist", "table", "field", "parse"}
+                    in {"blocklist", "table", "field", "parse", "tenant_scope"}
                 ) else "failed",
                 generated_sql=sql,
                 attempts=self.max_retries,
@@ -297,6 +297,14 @@ class Text2SqlEngine:
                 sql,
                 max_rows=self.data_source.max_rows,  # type: ignore[arg-type]
                 timeout_ms=self.data_source.timeout_ms,  # type: ignore[arg-type]
+                # 租户行级过滤:LLM 生成的 SQL 只能看到本租户的行
+                # (隔离审查 2026-12-22 P0-4)。tenant_id 缺省时回落到
+                # 数据源所属的租户 —— 数据源本身就是按租户取出来的。
+                tenant_id=(
+                    tenant_id
+                    if tenant_id is not None
+                    else self.data_source.tenant_id  # type: ignore[arg-type]
+                ),
             )
             if guard_err is not None:
                 last_error = guard_err.error_message or "SQLGuard rejected"
