@@ -38,9 +38,10 @@ from sqlparse.sql import (
     IdentifierList,
     Parenthesis,
     Statement,
+    TokenList,
     Where,
 )
-from sqlparse.tokens import Keyword
+from sqlparse.tokens import Keyword, Name
 
 from lumen_services.text2sql.schema_inspector import SchemaInspector
 
@@ -86,6 +87,10 @@ _END_TABLE_LIST = {
     "UNION", "INTERSECT", "EXCEPT", "RETURNING",
     "ON", "USING", "SET", "INTO",
 }
+
+# sqlparse 会把 "CROSS JOIN" / "LEFT OUTER JOIN" 合并成单个 Keyword
+# token,所以判断 JOIN 必须用正则而不是等值比较。
+_JOIN_RE = re.compile(r"\bJOIN\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -198,16 +203,21 @@ class SQLGuard:
         tables: List[str] = []
         # Track whether the next non-keyword token we see is a table ref.
         # The state is set to the keyword that opened the table list
-        # (``from`` / ``join`` / ``into``) and cleared by any other
-        # top-level token (LIMIT, WHERE, etc.).
+        # (``from`` / ``join`` / ``into``) and cleared as soon as the
+        # table list is consumed.
         state: Optional[str] = None
         for tok in stmt.tokens:
+            if tok.is_whitespace:
+                # 空白不影响表名列表的状态(表名和 FROM 之间通常有空格)。
+                continue
             ttype = tok.ttype
             upper = tok.value.upper().strip() if ttype is Keyword else None
             if upper in {"FROM", "INTO"}:
                 state = "from" if upper == "FROM" else "into"
                 continue
-            if upper == "JOIN":
+            if upper == "JOIN" or _JOIN_RE.search(upper or ""):
+                # sqlparse 会把 "CROSS JOIN" / "LEFT OUTER JOIN" 合并成
+                # 一个 Keyword token,所以不能只比 "JOIN"。
                 state = "join"
                 continue
             if upper in _END_TABLE_LIST:
@@ -218,14 +228,28 @@ class SQLGuard:
             if isinstance(tok, IdentifierList):
                 for ident in tok.get_identifiers():
                     self._collect_table_name(ident, tables)
+                # 表名列表到此结束 —— 必须清状态,否则后面紧跟的
+                # WHERE / GROUP BY 子句会被当成又一张表(见下)。
+                state = None
             elif isinstance(tok, (Identifier, Function)):
                 self._collect_table_name(tok, tables)
+                state = None
             else:
                 # Whitespace / Punctuation / etc. — skip, but if we see
                 # a bare word after a FROM it might be a table name that
                 # sqlparse didn't wrap in an Identifier (rare but seen
                 # with some unformatted LLM output).
-                if ttype is None and tok.value and tok.value.strip():
+                #
+                # ⚠️ 分组 token(Where / Parenthesis / Comparison 等)
+                # 必须排除:它们不是表名。之前没排除时,
+                # "SELECT * FROM users WHERE id = 1" 会把整个 WHERE
+                # 子句当成表名,导致所有带 WHERE 的查询都被误拒。
+                if (
+                    ttype in (None, Name)
+                    and not isinstance(tok, TokenList)
+                    and tok.value
+                    and tok.value.strip()
+                ):
                     word = tok.value.strip().strip("`\"';,")
                     if word and word.upper() not in {
                         "SELECT", "WHERE", "ON", "USING", "AND", "OR",
@@ -234,6 +258,7 @@ class SQLGuard:
                         # SQLGuard's validate_tables will reject the bad
                         # ones against INFORMATION_SCHEMA.
                         tables.append(word)
+                state = None
         return tables
 
     @staticmethod
@@ -251,6 +276,61 @@ class SQLGuard:
         if name:
             tables.append(name.strip("`\"' "))
 
+    @staticmethod
+    def _from_refs(stmt: Statement) -> List[Identifier]:
+        """Return the ``Identifier`` objects that are FROM / JOIN table refs.
+
+        The list is used for two things: resolving an alias back to its
+        real table (column validation) and telling table references
+        apart from column references (column extraction).
+        """
+
+        def walk(tokens: List[Any]) -> List[Identifier]:
+            found: List[Identifier] = []
+            i = 0
+            while i < len(tokens):
+                tok = tokens[i]
+                if tok.ttype is Keyword and (
+                    tok.value.upper() == "FROM" or _JOIN_RE.search(tok.value)
+                ):
+                    j = i + 1
+                    while j < len(tokens) and tokens[j].is_whitespace:
+                        j += 1
+                    if j < len(tokens):
+                        nxt = tokens[j]
+                        if isinstance(nxt, IdentifierList):
+                            found.extend(
+                                el
+                                for el in nxt.tokens
+                                if isinstance(el, Identifier)
+                            )
+                        elif isinstance(nxt, Identifier):
+                            found.append(nxt)
+                if isinstance(tok, TokenList):
+                    found.extend(walk(tok.tokens))
+                i += 1
+            return found
+
+        return walk(stmt.tokens)
+
+    @staticmethod
+    def _alias_map(stmt: Statement) -> Dict[str, str]:
+        """Map ``alias -> real table name`` for every FROM / JOIN reference.
+
+        The LLM writes SQL like ``SELECT u.id FROM users u JOIN agents a``;
+        the alias (``u``) is not a table name, so column validation must
+        resolve it back to the real table before checking existence and
+        the field allowlist.
+        """
+        out: Dict[str, str] = {}
+        for ident in SQLGuard._from_refs(stmt):
+            real = ident.get_real_name()
+            if not real:
+                continue
+            alias = ident.get_alias() or real
+            out[alias.lower()] = real.lower()
+        return out
+
     def extract_columns(self, stmt: Statement) -> List[Tuple[str, str]]:
         """Return ``[(table, column)]`` for every column reference.
 
@@ -259,9 +339,14 @@ class SQLGuard:
         """
         pairs: List[Tuple[str, str]] = []
         seen: Set[Tuple[str, str]] = set()
+        # FROM / JOIN 里的表名不是列引用,必须排除 —— 否则
+        # "SELECT id FROM users" 会被当成引用了列 "users"。
+        table_ref_ids = {id(x) for x in self._from_refs(stmt)}
 
         def _walk_ident(ident: Any) -> None:
             if not isinstance(ident, Identifier):
+                return
+            if id(ident) in table_ref_ids:
                 return
             name = ident.get_real_name() or ident.get_name() or ""
             parent = ident.get_parent_name() or ""
@@ -277,6 +362,13 @@ class SQLGuard:
         for tok in stmt.tokens:
             if isinstance(tok, Function):
                 for inner in tok.tokens:
+                    if isinstance(inner, Identifier):
+                        _walk_ident(inner)
+            elif isinstance(tok, IdentifierList):
+                # ``SELECT u.id, u.password FROM ...`` —— 逗号连接的
+                # SELECT 列表是一个 IdentifierList,不单独处理的话
+                # 这些列根本不会进入校验。
+                for inner in tok.get_identifiers():
                     if isinstance(inner, Identifier):
                         _walk_ident(inner)
             elif isinstance(tok, Identifier):
@@ -309,6 +401,10 @@ class SQLGuard:
     ) -> GuardResult:
         """Ensure every ``(table, column)`` pair is in scope.
 
+        Qualified columns are resolved through the FROM-clause alias
+        map first (``u`` → ``users``), then checked for table
+        existence and the per-table field allowlist.
+
         Unqualified columns are checked against the field allowlists
         of the FROM-clause tables. We don't do full FROM-binding
         resolution — that's the LLM's responsibility — but the
@@ -322,19 +418,25 @@ class SQLGuard:
             by_table[table.lower()].append(col)
 
         from_tables = [t.lower() for t in self.extract_tables(stmt)]
+        # 别名 → 真实表名:``SELECT u.id FROM users u`` 里的 ``u`` 是别名,
+        # 不是表名,必须先解析回 ``users`` 再做存在性 / 字段白名单校验。
+        alias_map = self._alias_map(stmt)
 
         # Qualified columns: every (table, col) must be in scope.
         for table, cols in by_table.items():
             if not table:
                 continue
-            if not self.inspector.validate_table(table):
+            real_table = alias_map.get(table, table)
+            if not self.inspector.validate_table(real_table):
                 return GuardResult(
                     ok=False,
                     error_type="table",
-                    error_message=f"Table {table!r} does not exist or is not allowed",
+                    error_message=(
+                        f"Table {real_table!r} does not exist or is not allowed"
+                    ),
                 )
             allow = (
-                self.field_allowlist_norm.get(table)
+                self.field_allowlist_norm.get(real_table)
                 if self.field_allowlist_norm
                 else None
             )
@@ -347,7 +449,7 @@ class SQLGuard:
                         error_type="field",
                         error_message=(
                             f"Column {c!r} is not in the field allowlist "
-                            f"for table {table!r}"
+                            f"for table {real_table!r}"
                         ),
                     )
 
@@ -446,7 +548,14 @@ class SQLGuard:
         timeout_ms: int = 5000,
         enforce_columns: bool = True,
     ) -> Tuple[Optional[str], Optional[GuardResult]]:
-        """Run the full pipeline and return ``(rewritten_sql, error)``."""
+        """Run the full pipeline and return ``(rewritten_sql, error)``.
+
+        Args:
+            sql: the LLM-generated SQL.
+            max_rows: hard cap on returned rows (LIMIT is injected).
+            timeout_ms: MySQL ``MAX_EXECUTION_TIME`` hint.
+            enforce_columns: whether to run the field-allowlist check.
+        """
         stmt, err = self.parse(sql)
         if err is not None:
             return None, GuardResult(ok=False, error_type="parse", error_message=err)
