@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
-from typing import Optional, List
+from typing import Any, Optional, List
 from datetime import datetime
 from lumen_core.database import get_db
 from lumen_api.v1.auth import get_current_user
@@ -20,6 +21,29 @@ router = APIRouter(prefix="/logs", tags=["logs"])
 # ---------------------------------------------------------------------------
 
 PREVIEW_LEN = 200
+
+
+def _scope_to_caller(query, model: Any, current_user: User):
+    """把调用日志查询收窄到**调用者本人**(超管除外)。
+
+    **为什么**(2026-12-22 隔离审查发现):``llm_call_logs`` 里存的是
+    **完整的输入消息 + 完整的模型响应** —— 比 audit log 敏感得多。
+    原来只按 ``tenant_id`` 过滤,于是同一个租户里 A 用户的 prompt /
+    响应内容,B 用户在 ``/logs/llm-calls`` 上全都能看到。
+
+    规则:
+
+    - 超管(``is_superuser``)保留**租户级视图** —— 排障 / 审计需要;
+    - 普通用户只看 ``user_id == 自己`` 的行;
+    - ``user_id`` 为空的行是**系统级调用**(没有登录用户上下文,比如
+      后台任务 / widget 匿名访问),所有同租户用户可见 —— 否则普通用户
+      会看到一片空白。
+    """
+    if getattr(current_user, "is_superuser", False):
+        return query
+    return query.filter(
+        or_(model.user_id == current_user.id, model.user_id.is_(None))
+    )
 
 
 def _row_to_item(row: LLMCallLog) -> LLMCallLogItem:
@@ -107,8 +131,9 @@ async def list_llm_call_logs(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """List LLM call logs filtered by tenant + optional filters."""
+    """List LLM call logs filtered by tenant + caller + optional filters."""
     q = db.query(LLMCallLog).filter(LLMCallLog.tenant_id == current_user.tenant_id)
+    q = _scope_to_caller(q, LLMCallLog, current_user)
     if call_type is not None:
         q = q.filter(LLMCallLog.call_type == call_type)
     elif module is not None:
@@ -170,6 +195,7 @@ async def get_llm_call_log_stats(
         LLMCallLog.tenant_id == current_user.tenant_id,
         LLMCallLog.started_at >= yesterday,
     )
+    base = _scope_to_caller(base, LLMCallLog, current_user)
 
     calls_24h = base.count()
     errors_24h = base.filter(LLMCallLog.status == "failure").count()
@@ -224,10 +250,14 @@ async def get_llm_call_log(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Fetch a single LLM call row by call_id, scoped to the caller's tenant."""
-    row = db.query(LLMCallLog).filter(
-        LLMCallLog.call_id == call_id,
-        LLMCallLog.tenant_id == current_user.tenant_id,
+    """Fetch a single LLM call row by call_id, scoped to tenant + caller."""
+    row = _scope_to_caller(
+        db.query(LLMCallLog).filter(
+            LLMCallLog.call_id == call_id,
+            LLMCallLog.tenant_id == current_user.tenant_id,
+        ),
+        LLMCallLog,
+        current_user,
     ).first()
     if not row:
         from fastapi import HTTPException
@@ -252,18 +282,26 @@ async def get_llm_call_log_trace(
     from lumen_models.embedding_call_log import EmbeddingCallLog
 
     llm_rows = (
-        db.query(LLMCallLog)
-        .filter(
-            LLMCallLog.trace_id == trace_id,
-            LLMCallLog.tenant_id == current_user.tenant_id,
+        _scope_to_caller(
+            db.query(LLMCallLog)
+            .filter(
+                LLMCallLog.trace_id == trace_id,
+                LLMCallLog.tenant_id == current_user.tenant_id,
+            ),
+            LLMCallLog,
+            current_user,
         )
         .all()
     )
     emb_rows = (
-        db.query(EmbeddingCallLog)
-        .filter(
-            EmbeddingCallLog.trace_id == trace_id,
-            EmbeddingCallLog.tenant_id == current_user.tenant_id,
+        _scope_to_caller(
+            db.query(EmbeddingCallLog)
+            .filter(
+                EmbeddingCallLog.trace_id == trace_id,
+                EmbeddingCallLog.tenant_id == current_user.tenant_id,
+            ),
+            EmbeddingCallLog,
+            current_user,
         )
         .all()
     )
