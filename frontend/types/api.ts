@@ -68,6 +68,8 @@ export interface Agent {
   tenant_id: number;
   is_active: boolean;
   created_at: string;
+  // 创建者 user.id(归属标注,非访问控制)。存量行为 null。
+  created_by?: number | null;
   // Memory policy (Task 8)
   memory_policy?: string;
   memory_window_size?: number;

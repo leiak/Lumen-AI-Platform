@@ -136,6 +136,7 @@ prompt_template       text          NOT NULL
 model_name            varchar(50)   NULL
 temperature           int           NULL
 tenant_id             int           NOT NULL  FK -> tenants.id
+created_by            int           NULL  FK -> users.id (ON DELETE SET NULL)
 is_active             tinyint(1)    NULL
 config                json          NULL
 kb_retrieval_config   json          NULL
@@ -150,8 +151,10 @@ id                    int           NOT NULL  PK  AUTO_INCREMENT
 created_at            datetime      NULL  DEFAULT CURRENT_TIMESTAMP
 updated_at            datetime      NULL  DEFAULT CURRENT_TIMESTAMP
 ```
-**索引**: `ix_agents_id`(id), `ix_agents_tenant_id`(tenant_id), `PRIMARY`(id) UNIQUE
-**外键**: `agents_ibfk_1`(tenant_id -> tenants.id)
+**索引**: `ix_agents_created_by`(created_by), `ix_agents_id`(id), `ix_agents_tenant_id`(tenant_id), `PRIMARY`(id) UNIQUE
+**外键**: `agents_ibfk_1`(tenant_id -> tenants.id), `fk_agents_created_by`(created_by -> users.id) ON DELETE SET NULL
+
+`created_by` 是**归属标注**(谁建的 agent),**不是访问控制** —— agent 是租户内共享的协作资源,可见性只按 `tenant_id` 判定。可空;存量行为 NULL。
 
 #### `agent_knowledge_bases`
 ```sql

@@ -20,6 +20,19 @@ class Agent(BaseModel):
     tenant_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("tenants.id"), nullable=False, index=True
     )
+    # 创建者归属标注(2026-12-22 隔离审查)。
+    #
+    # ⚠️ **这只是"归属标注",不是访问控制** —— agent 是**租户内共享**的
+    # 协作资源,会被 agent_team / workflow / 外部 widget 引用,可见性必须
+    # 按 tenant 判定,绝不能按 created_by 过滤(那会让 team 里的其他成员
+    # 看不到自己用的 agent)。
+    #
+    # 可空:存量行全是 NULL —— **不给存量行编造创建者**,那等于伪造审计信息。
+    # ON DELETE SET NULL:删用户时把归属置空,而不是让 FK 1451 把删用户
+    # 请求打成 500。
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     is_active: Mapped[bool | None] = mapped_column(Boolean, default=True)
     config: Mapped[dict | None] = mapped_column(JSON)  # Additional config like max_tokens, system prompt
     # M21: KB 检索配置 (JSON, 启动迁移默认 {"top_k": 3, "rrf_k": 30})

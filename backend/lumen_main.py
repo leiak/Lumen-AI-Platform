@@ -507,6 +507,7 @@ def _run_ensure_migrations() -> None:
         ensure_messages_time_index,
         ensure_marketplace_type_column,
         ensure_agent_kb_retrieval_config,
+        ensure_agents_created_by,
         ensure_agents_context_budget_enforced,
         ensure_model_configs_image_flag,
         ensure_model_configs_tts_subtitle_flags,
@@ -640,6 +641,9 @@ def _run_ensure_migrations() -> None:
     # S5 (2026-12-18): agents.context_budget_enforced —— per-agent
     # 上下文预算强制降级开关(NULL = 继承全局)。
     ensure_agents_context_budget_enforced()
+    # 2026-12-22 隔离审查: agents.created_by —— 创建者归属标注。
+    # 可空;存量行留 NULL(不编造创建者)。
+    ensure_agents_created_by()
     ensure_model_configs_image_flag()  # M22: model_configs.is_image_generation
     ensure_model_configs_tts_subtitle_flags()  # M35: model_configs.is_tts + is_subtitle_generation
     ensure_model_configs_video_flag()  # M36: model_configs.is_video

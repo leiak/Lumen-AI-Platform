@@ -2065,6 +2065,61 @@ def ensure_agent_kb_retrieval_config() -> None:
         )
 
 
+def ensure_agents_created_by() -> None:
+    """2026-12-22: add nullable ``created_by`` column to ``agents``.
+
+    **归属标注**(不是访问控制):记录「谁建的这个 agent」。
+
+    ⚠️ **不要**把它当成可见性依据 —— agent 是租户内共享的协作资源,
+    会被 agent_team / workflow / 外部 widget 引用。可见性只按
+    ``tenant_id`` 判定(见 ``lumen_api/v1/agent.py``)。
+
+    可空:存量行全是 NULL —— 不给存量行编造创建者。
+
+    幂等:
+    - ``_column_exists`` 守住 ALTER(第二遍不会撞 1060 "Duplicate column");
+    - ``_index_exists`` 守住 CREATE INDEX(MySQL 的 CREATE INDEX 不幂等,
+      第二遍会撞 1061 "Duplicate key name");
+    - FK 约束用 ``_fk_exists`` 守住。
+
+    索引名用 ``ix_agents_created_by`` —— 和 ORM ``index=True`` 生成的名字
+    一致,这样 ``create_tables()`` 建出来的新库和 ``ensure_*()`` 迁移过的
+    老库是同一套 schema(Phase 1 3.4 的教训)。
+
+    FK 用 ``ON DELETE SET NULL``:删用户时把归属置空,而不是让 FK 1451
+    把删用户请求打成 500。
+
+    失败不拦启动:记日志返回,下次启动重试(MySQL MDL 被陈旧 worker 占着
+    是常态)。
+    """
+    import logging
+    logger = logging.getLogger(__name__)
+    try:
+        with engine.begin() as conn:
+            if not _column_exists("agents", "created_by"):
+                conn.execute(text(
+                    "ALTER TABLE agents "
+                    "ADD COLUMN created_by INT NULL "
+                    "COMMENT '创建者 user.id;归属标注,非访问控制'"
+                ))
+            if not _index_exists("agents", "ix_agents_created_by"):
+                conn.execute(text(
+                    "CREATE INDEX ix_agents_created_by "
+                    "ON agents (created_by)"
+                ))
+            if not _fk_exists("agents", "fk_agents_created_by"):
+                conn.execute(text(
+                    "ALTER TABLE agents "
+                    "ADD CONSTRAINT fk_agents_created_by "
+                    "FOREIGN KEY (created_by) REFERENCES users(id) "
+                    "ON DELETE SET NULL"
+                ))
+    except Exception:
+        logger.exception(
+            "ensure_agents_created_by failed; will retry on next startup"
+        )
+
+
 def ensure_agents_context_budget_enforced() -> None:
     """S5: add nullable ``context_budget_enforced`` column to ``agents``.
 

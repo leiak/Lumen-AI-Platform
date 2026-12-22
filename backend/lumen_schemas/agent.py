@@ -151,6 +151,8 @@ class AgentResponse(AgentBase):
     tenant_id: int
     is_active: bool
     created_at: datetime
+    # 创建者 user.id(归属标注,非访问控制)。存量行为 None。
+    created_by: Optional[int] = None
 
     # --- Memory policy (Task 8) ---
     memory_policy: Optional[str] = "sliding_window"

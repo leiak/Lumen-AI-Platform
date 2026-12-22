@@ -53,6 +53,8 @@ class AgentService:
             model_name=data.model_name,
             temperature=data.temperature,
             tenant_id=tenant_id,
+            # 创建者归属标注(2026-12-22)—— 只是标注,可见性仍只看 tenant_id。
+            created_by=user.id if user is not None else None,
             # --- Memory policy (Task 8) ---
             memory_policy=data.memory_policy or "sliding_window",
             memory_window_size=data.memory_window_size if data.memory_window_size is not None else 20,

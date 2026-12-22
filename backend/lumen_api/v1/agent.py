@@ -46,6 +46,8 @@ def _to_agent_response(agent: Agent) -> dict:
     return {
         "id": agent.id,
         "tenant_id": agent.tenant_id,
+        # 创建者归属标注(2026-12-22);存量行为 None。
+        "created_by": agent.created_by,
         "is_active": bool(agent.is_active),
         "created_at": agent.created_at.isoformat() if agent.created_at else None,
         "name": agent.name,

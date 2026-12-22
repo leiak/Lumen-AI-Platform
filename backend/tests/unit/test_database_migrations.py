@@ -1045,6 +1045,75 @@ def test_ensure_agents_context_budget_enforced_is_idempotent():
     )
 
 
+def test_ensure_agents_created_by_is_idempotent():
+    """2026-12-22: ``agents.created_by`` 迁移必须幂等,且列/索引/FK 都建出来。
+
+    这是**归属标注**(谁建的 agent),不是访问控制 —— agent 是租户内共享的
+    协作资源,可见性只按 ``tenant_id`` 判定。
+
+    三个坑都在这里被钉死:
+
+    1. **列可空** —— 存量行全是 NULL。不给存量行编造创建者(那是伪造审计信息)。
+    2. **索引名必须与 ORM 一致** —— ``ix_agents_created_by``(ORM ``index=True``
+       生成的名字)。名字对不上,``create_tables()`` 建出来的新库和
+       ``ensure_*()`` 迁移过的老库就是两套 schema(Phase 1 3.4 的教训)。
+    3. **FK 必须是 ``ON DELETE SET NULL``** —— 删用户时把归属置空,而不是让
+       FK 1451 把删用户请求打成 500。
+
+    这个 ``ensure_*`` 每次 uvicorn 启动都会跑 —— 第二遍再 ADD COLUMN 就会撞
+    MySQL 1060 "Duplicate column name",把服务起不来。
+    """
+    from lumen_core.database import ensure_agents_created_by, engine
+    from sqlalchemy import text as sa_text
+
+    ensure_agents_created_by()
+    # 第二遍必须成功 —— 每次 uvicorn boot 都会重跑这个迁移。
+    ensure_agents_created_by()
+    ensure_agents_created_by()
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            sa_text(
+                "SELECT COLUMN_NAME, IS_NULLABLE, DATA_TYPE FROM "
+                "INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'agents' "
+                "AND COLUMN_NAME = 'created_by'"
+            )
+        ).fetchall()
+
+    assert rows, "agents.created_by 列没建出来"
+    assert rows[0][1] == "YES", f"created_by 必须可空(存量行留 NULL): {rows[0]}"
+    assert rows[0][2].lower() == "int", f"created_by 必须是 int: {rows[0]}"
+
+    with engine.connect() as conn:
+        idx = conn.execute(
+            sa_text(
+                "SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS "
+                "WHERE TABLE_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'agents' AND COLUMN_NAME = 'created_by'"
+            )
+        ).fetchall()
+    assert ("ix_agents_created_by",) in idx, (
+        f"索引名必须是 ix_agents_created_by(与 ORM index=True 一致): {idx}"
+    )
+
+    with engine.connect() as conn:
+        fks = conn.execute(
+            sa_text(
+                "SELECT CONSTRAINT_NAME, DELETE_RULE FROM "
+                "INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS "
+                "WHERE CONSTRAINT_SCHEMA = DATABASE() "
+                "AND TABLE_NAME = 'agents'"
+            )
+        ).fetchall()
+    fk = [f for f in fks if f[0] == "fk_agents_created_by"]
+    assert fk, f"fk_agents_created_by 约束缺失: {fks}"
+    assert fk[0][1] == "SET NULL", (
+        f"fk_agents_created_by 必须是 ON DELETE SET NULL(删用户不能 500): {fk[0]}"
+    )
+
+
 def test_ensure_ollama_base_urls_env_driven_resets_legacy_and_is_idempotent():
     """2026-12-18:ollama 模型配置的遗留 seed base_url 必须被归零,且幂等。
 

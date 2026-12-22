@@ -71,8 +71,11 @@ SELECT * FROM <table> WHERE (tenant_id = :current_tenant OR tenant_id IS NULL)
 
 ### 3.3 私有模式:无 `tenant_id`(平台独有)
 - `tenants` 本身
-- `roles` / `permissions`(全局共享,租户通过 `user_roles` 关联)
 - `model_providers`(全局 provider 注册)
+
+> 2026-12-22:原 `roles` / `permissions`(全局共享,靠 `user_roles` 关联)已删除 ——
+> 见 [05-auth-rbac.md §3](./05-auth-rbac.md#3-rbac-角色权限)。现在 RBAC 走
+> workspace 级授权(`workspace_member_permissions`),与租户隔离正交。
 
 ---
 
@@ -83,12 +86,18 @@ SELECT * FROM <table> WHERE (tenant_id = :current_tenant OR tenant_id IS NULL)
 #### 第 1 层:Routing / Service 层显式过滤
 ```python
 # lumen_services/agent_service.py
-def list_agents(db: Session, current_user: User) -> list[Agent]:
-    query = db.query(Agent)
-    if not current_user.is_superuser:
-        query = query.filter(Agent.tenant_id == current_user.tenant_id)
-    return query.all()
+def list_agents(self, db: Session, tenant_id: int) -> list[Agent]:
+    return (
+        db.query(Agent)
+        .options(joinedload(Agent.knowledge_bases))
+        .filter(Agent.tenant_id == tenant_id)
+        .all()
+    )
 ```
+
+> ⚠️ 隔离**只**按 `tenant_id` 判定。`agents.created_by` 这类「归属标注」列
+> **不参与**可见性判断 —— agent 是租户内共享的协作资源,被 team / workflow
+> 引用,按创建者过滤会让同事看不到自己用的 agent。
 
 #### 第 2 层:ORM Relationship 自动加载
 - SQLAlchemy `relationship()` 配合 `lazy="select"` 自动按外键 join
