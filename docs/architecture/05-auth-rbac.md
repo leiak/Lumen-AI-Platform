@@ -73,59 +73,79 @@
 
 ## 3. RBAC 角色权限
 
+> **2026-12-22 变更**:早期原型里的 `roles` / `permissions` / `role_permissions`
+> 三张表(以及 `/api/v1/roles/*` 端点、前端「角色管理」页)已**整体删除**。
+> 原因:三张表**没有 `tenant_id`**(是跨租户共享的全局表),0 行数据,
+> `/roles` 端点还违反 CLAUDE.md §2 的响应信封契约(返裸数组)。
+> 真正的 RBAC 一直是下面这套 **workspace 级授权**。
+
 ### 3.1 数据模型
+
+两档,没有中间的角色表:
+
+| 档 | 载体 | 语义 |
+|----|------|------|
+| 平台管理员 | `users.is_superuser = true` | 跨租户;所有 permission 直通 |
+| 资源级授权 | `workspace_member_permissions` | (workspace_id, user_id, permission) 三元组 |
+
 ```
-roles (N) ──< role_permissions >── (N) permissions
-users (N) ──< user_roles >── (N) roles
+workspaces (1) ──< workspace_member_permissions >── (N) users
 ```
+
+租户隔离靠 `tenant_id` 列(见 §8 与 [04-multi-tenant.md](./04-multi-tenant.md)),
+与 RBAC 是**两套正交**的机制。
 
 ### 3.2 关键字段
-- `roles.id`, `roles.name`, `roles.is_active`
-- `permissions.id`, `permissions.name`, `permissions.resource`, `permissions.action`
-- `user_roles.user_id`, `user_roles.role_id`
-- `role_permissions.role_id`, `user_permissions.permission_id`(部分实现)
+- `workspace_member_permissions.workspace_id`
+- `workspace_member_permissions.user_id`
+- `workspace_member_permissions.permission`
+- `workspace_member_permissions.granted_by`
 
 ### 3.3 Permission 格式
-- `resource.action`
-- 例:
-  - `knowledge.create`
-  - `knowledge.read`
-  - `knowledge.update`
-  - `knowledge.delete`
-  - `agent.create` / `agent.read` / `agent.update` / `agent.delete`
-  - `workflow.*`
-  - `chat.*`
-  - `user.*`
-  - `role.*`
-  - `system.*`(仅超管)
 
-### 3.4 内置角色
+`resource.action`,共 19 个 token(4 资源轴 × 动作):
 
-| 角色 | 权限 | 适用 |
-|------|------|------|
-| `super_admin` | 所有权限(跨租户) | 平台运营 |
-| `tenant_admin` | 租户内所有权限 | 租户管理员 |
-| `developer` | 创建/编辑 Agent / Workflow / KB | 开发者 |
-| `operator` | 浏览 + 日常使用 | 业务运营 |
-| `viewer` | 只读 | 访客 / 客户 |
+- `workspace.*`:`read` / `update` / `delete` / `transfer_ownership` / `manage_members`
+- `kb.*`:`read` / `create` / `update` / `delete`
+- `folder.*`:`read` / `create` / `update` / `delete` / `restore`
+- `document.*`:`read` / `create` / `update` / `delete` / `move`
+
+**implication 链**(持有源权限自动获得目标权限):
+`kb.update` → `kb.read` → `document.read`;`folder.*` 同模式。
+
+### 3.4 判定优先级
+
+`PermissionService.check()` 的短路顺序:
+
+1. `user is None`(widget visitor / 系统 cron)→ 放行(graceful open)
+2. `is_superuser` → 放行
+3. permission 不在白名单 → 拒绝(防 typo)
+4. `workspace_id IS NULL`(老数据 / 租户根)→ 只读权限放行,写操作拒绝
+5. `workspace.owner_id == user.id` → 放行(owner 自动全权限,不需要授权行)
+6. `workspace_member_permissions` 里有对应行 → 放行
+7. implication 反查命中 → 放行
+8. 其余 → 403
 
 ### 3.5 装饰器
-```python
-# lumen_api/v1/agent.py
-from lumen_api.v1.deps import require_permission
 
-@router.post("/", response_model=SingleResponse[AgentRead])
-def create_agent(
-    payload: AgentCreate,
-    current_user: User = Depends(get_current_user),
-    _: None = Depends(require_permission("agent.create"))
+```python
+# lumen_api/v1/knowledge.py
+from lumen_services.permission_service import require_workspace_perm
+
+@router.put(
+    "/{kb_id}",
+    dependencies=[Depends(require_workspace_perm("kb.update"))],
 ):
+def update_kb(kb_id: int, ...):
     ...
 ```
 
+实体不是 workspace 本身时(KB / folder / document),用
+`assert_perm_via_kb` / `assert_perm_via_folder` / `assert_perm_via_document`
+—— 它们内部同时做**租户隔离**与权限判定,失败一律 404(不泄露实体是否存在)。
+
 ### 3.6 前端
-- 菜单按 role 隐藏
-- 按钮按 permission 显隐(用 `<Authorized permission="agent.create">` 包装)
+- 菜单按 workspace 成员身份 + permission 显隐
 - 暂未实现完整 UI 级 RBAC,后端为权威
 
 ---
@@ -308,7 +328,7 @@ ws://localhost:11335/api/v1/ws/web?token=<access_token>
 |------|------|------|
 | 401 但 token 有效 | 时钟漂移 | 同步服务器时间 |
 | 401 但前端没跳 | 拦截器没生效 | 检查 `services/auth.ts` |
-| 403 但应该有权限 | role / permission 没绑 | 检查 `user_roles` + `role_permissions` |
+| 403 但应该有权限 | 没授权 / 角色没绑 | 检查 `workspace_member_permissions` 对应行 + `workspace_id` 是否为 NULL |
 | 跨域报 CORS 错 | Origin 不在白名单 | 加到 `CORS_ALLOWED_ORIGINS` |
 | WS 4401 | token 失效 | 清 token 重新登录 |
 | 429 限流 | 配额超 | 等 1 分钟重试 |

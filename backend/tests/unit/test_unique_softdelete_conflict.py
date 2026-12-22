@@ -22,7 +22,6 @@ from lumen_models.customer import CustomerFieldDefinition
 from lumen_models.external_app import ExternalApp
 from lumen_models.model_config import ModelConfig
 from lumen_models.multimodal_embedding_config import MultimodalEmbeddingConfig
-from lumen_models.role import Role
 from lumen_models.skill import Skill
 from lumen_models.user import User
 from lumen_models.wx_publisher import WxAccount
@@ -416,54 +415,6 @@ def test_wx_accounts_cross_tenant_allowed():
 
 
 # ---------------------------------------------------------------------------
-# roles(single (name))
-# ---------------------------------------------------------------------------
-
-
-def _make_role(db, name: str) -> Role:
-    r = Role(name=name, description="test", is_active=True)
-    db.add(r)
-    db.flush()
-    return r
-
-
-def test_roles_soft_delete_then_reuse_name():
-    """软删 role → 新建同名 role OK。"""
-    db = SessionLocal()
-    try:
-        r1 = _make_role(db, _unique_name("role_reuse"))
-        db.commit()
-        r1.is_active = False
-        db.commit()
-        r2 = _make_role(db, r1.name)
-        db.commit()
-        assert r2.id != r1.id
-    finally:
-        _teardown(db, Role)
-        db.close()
-
-
-def test_roles_active_conflict_still_blocked():
-    """两条 active 同 name → IntegrityError。"""
-    db = SessionLocal()
-    try:
-        r1 = _make_role(db, _unique_name("role_conflict"))
-        db.commit()
-        # try 必须包住 ``_make_role`` 调用本身 —— 它内部 ``db.flush()``
-        # 就触发 IntegrityError,比 ``db.commit()`` 更早。
-        try:
-            _make_role(db, r1.name)
-            raised = False
-        except IntegrityError:
-            raised = True
-            db.rollback()
-        assert raised, "expected IntegrityError on duplicate active role name"
-    finally:
-        _teardown(db, Role)
-        db.close()
-
-
-# ---------------------------------------------------------------------------
 # skills(single (name))
 # ---------------------------------------------------------------------------
 
@@ -576,7 +527,7 @@ def test_customer_field_definitions_cross_tenant_allowed():
 
 
 def test_dedup_columns_are_auto_computed():
-    """验 9 张表的 dedup VIRTUAL 列:active=原值 / 软删=NULL。"""
+    """验 8 张表的 dedup VIRTUAL 列:active=原值 / 软删=NULL。"""
     db = SessionLocal()
     try:
         # users × 2 dedup 列
@@ -592,20 +543,11 @@ def test_dedup_columns_are_auto_computed():
         db.refresh(u)
         assert u.users_dedup_email is None
         assert u.users_dedup_username is None
-        # roles 单列
-        r = _make_role(db, _unique_name("dedup_role"))
-        db.commit()
-        assert r.roles_dedup_key == r.name
-        r.is_active = False
-        db.commit()
-        db.refresh(r)
-        assert r.roles_dedup_key is None
         # model_configs composite dedup(=model_type|model_name)
         mc = _make_model_config(db, _unique_name("dedup_mc"))
         db.commit()
         assert mc.model_configs_dedup_key == f"ollama|{mc.model_name}"
     finally:
         _teardown(db, User, User.username)
-        _teardown(db, Role)
         _teardown(db, ModelConfig, ModelConfig.name)
         db.close()

@@ -17,7 +17,6 @@ import {
   SettingOutlined,
   TeamOutlined,
   AppstoreOutlined,
-  SafetyOutlined,
   ClockCircleOutlined,
   FileTextOutlined,
   ApiOutlined,
@@ -208,11 +207,6 @@ const menuItems = [
         path: "/dashboard/system/users",
         name: "用户管理",
         icon: <TeamOutlined />,
-      },
-      {
-        path: "/dashboard/system/roles",
-        name: "角色管理",
-        icon: <SafetyOutlined />,
       },
       {
         path: "/dashboard/system/models",

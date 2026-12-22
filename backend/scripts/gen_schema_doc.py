@@ -44,8 +44,7 @@ BUILTIN_NAMES = frozenset(dir(builtins))
 
 # 模块 -> 表(与真实库 78 张基表一一对应, 无重复、无遗漏)
 MODULES = [
-    ("鉴权 / RBAC", ["users", "tenants", "roles", "permissions", "role_permissions",
-                    "audit_logs", "operation_logs"]),
+    ("鉴权 / RBAC", ["users", "tenants", "audit_logs", "operation_logs"]),
     ("Chat / Agent", ["agents", "agent_knowledge_bases", "agent_tools",
                       "conversations", "messages"]),
     ("Agent Team", ["agent_teams", "agent_team_members", "agent_team_routes",
@@ -84,10 +83,8 @@ MODULES = [
 SECTIONS = [
     {
         "title": "### 2.1 鉴权 / RBAC",
-        "tables": ["users", "tenants", "roles", "permissions", "role_permissions",
-                   "audit_logs", "operation_logs"],
+        "tables": ["users", "tenants", "audit_logs", "operation_logs"],
         "after": {
-            "role_permissions": "RBAC 三件套。MVP 阶段 `roles` 表暂空(用 `is_superuser` 简化为二档)。详见 [RBAC 文档](../architecture/05-auth-rbac.md)。",
             "operation_logs": "审计日志(管理员操作)。**当前为空表**,schema 已就位,集成待补。",
         },
     },

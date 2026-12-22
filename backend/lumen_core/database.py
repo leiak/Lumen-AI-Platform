@@ -3237,25 +3237,6 @@ def ensure_wx_accounts_unique_dedup() -> None:
     )
 
 
-def ensure_roles_unique_dedup() -> None:
-    """``roles(name)`` 跟 ``is_active`` 的冲突修复。"""
-    _ensure_dedup_unique_index(
-        table="roles",
-        dedup_column="roles_dedup_key",
-        dedup_column_ddl=(
-            "roles_dedup_key VARCHAR(50) "
-            "GENERATED ALWAYS AS ("
-            "CASE WHEN is_active = 1 THEN name ELSE NULL END"
-            ") VIRTUAL"
-        ),
-        index_name="name",
-        index_columns=["roles_dedup_key"],
-        lookup_index_name="ix_roles_name_lookup",
-        lookup_columns=["name"],
-        label="ensure_roles_unique_dedup",
-    )
-
-
 def ensure_skills_unique_dedup() -> None:
     """``skills(name)`` 跟 ``is_active`` 的冲突修复。"""
     _ensure_dedup_unique_index(

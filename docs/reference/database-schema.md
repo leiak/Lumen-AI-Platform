@@ -14,7 +14,7 @@
 
 | 模块 | 表数 | 表 |
 |------|------|-----|
-| **鉴权 / RBAC** | 7 | `users`, `tenants`, `roles`, `permissions`, `role_permissions`, `audit_logs`, `operation_logs` |
+| **鉴权 / RBAC** | 4 | `users`, `tenants`, `audit_logs`, `operation_logs` |
 | **Chat / Agent** | 5 | `agents`, `agent_knowledge_bases`, `agent_tools`, `conversations`, `messages` |
 | **Agent Team** | 4 | `agent_teams`, `agent_team_members`, `agent_team_routes`, `agent_team_runs` |
 | **Memory** | 2 | `conversation_memories`, `global_memories` |
@@ -79,39 +79,6 @@ created_at  datetime      NULL  DEFAULT CURRENT_TIMESTAMP
 updated_at  datetime      NULL  DEFAULT CURRENT_TIMESTAMP
 ```
 **索引**: `ix_tenants_code`(code) UNIQUE, `ix_tenants_id`(id), `ix_tenants_name`(name), `PRIMARY`(id) UNIQUE
-
-#### `roles`
-```sql
-name             varchar(50)   NOT NULL
-description      varchar(200)  NULL
-is_active        tinyint(1)    NULL
-roles_dedup_key  varchar(50)   NULL  VIRTUAL GENERATED
-id               int           NOT NULL  PK  AUTO_INCREMENT
-created_at       datetime      NULL  DEFAULT CURRENT_TIMESTAMP
-updated_at       datetime      NULL  DEFAULT CURRENT_TIMESTAMP
-```
-**索引**: `ix_roles_id`(id), `PRIMARY`(id) UNIQUE
-
-#### `permissions`
-```sql
-name        varchar(50)  NOT NULL
-resource    varchar(50)  NULL
-action      varchar(50)  NULL
-id          int          NOT NULL  PK  AUTO_INCREMENT
-created_at  datetime     NULL  DEFAULT CURRENT_TIMESTAMP
-updated_at  datetime     NULL  DEFAULT CURRENT_TIMESTAMP
-```
-**索引**: `ix_permissions_id`(id), `name`(name) UNIQUE, `PRIMARY`(id) UNIQUE
-
-#### `role_permissions`
-```sql
-role_id        int  NOT NULL  PK  FK -> roles.id
-permission_id  int  NOT NULL  PK  FK -> permissions.id
-```
-**索引**: `permission_id`(permission_id), `PRIMARY`(role_id, permission_id) UNIQUE
-**外键**: `role_permissions_ibfk_1`(role_id -> roles.id), `role_permissions_ibfk_2`(permission_id -> permissions.id)
-
-RBAC 三件套。MVP 阶段 `roles` 表暂空(用 `is_superuser` 简化为二档)。详见 [RBAC 文档](../architecture/05-auth-rbac.md)。
 
 #### `audit_logs`
 ```sql
@@ -1644,7 +1611,7 @@ created_at: Mapped[datetime] = mapped_column(
 ## 5. 软删除 / 硬删除
 
 **软删除**(`is_active` / `deleted_at`):
-- `agents` / `knowledge_bases` / `conversations` / `roles` / `mcp_servers` / ...
+- `agents` / `knowledge_bases` / `conversations` / `mcp_servers` / ...
 - 列表 API 默认过滤 `is_active=true` / `deleted_at IS NULL`
 - 关联绑定(如 `agent_knowledge_bases`)不主动删,直接断引用
 
@@ -1669,7 +1636,7 @@ created_at: Mapped[datetime] = mapped_column(
 `agent_knowledge_bases`, `agent_team_members`, `agent_team_routes`, `agent_tools`,
 `document_chunks`, `document_folders`, `documents`, `eval_dataset_items`,
 `eval_run_results`, `eval_runs`, `external_visitors`, `faq_entries`, `image_assets`,
-`messages`, `notifications`, `permissions`, `role_permissions`, `roles`,
+`messages`, `notifications`,
 `skill_marketplace`, `system_configs`, `tenants`, `workflow_node_runs`,
 `workflow_runs`, `workflow_versions`, `workspace_member_permissions`
 
@@ -1803,7 +1770,6 @@ docker exec lumen-platform-mysql mysqldump --no-data -uroot -prootpassword ai_pl
 | 多数表无 `ON DELETE CASCADE` | 父表删不动 | 手动按 FK 顺序 |
 | `mcp_tool_executions` 表为空 | 使用率不高 | 不删,可能后续用 |
 | `audit_logs` / `operation_logs` 空 | 审计集成待补 | 未来 RBAC |
-| `roles` / `permissions` 空 | RBAC 简化版 | 未来 RBAC |
 | `ppt_tasks` 老表 | M 早期遗留 | 看是否清理 |
 | `nlp_qa` / `faq_entries` 等表 | 培训模块在小流量 | 保留 |
 

@@ -4,7 +4,7 @@
 存在"当"迁移已完成"的判据,但 ORM 里也声明了 ``Computed`` 的 dedup 列,
 ``create_tables()`` 建表时就把列建出来了 —— 于是每次启动都短路 return,
 UNIQUE 索引一次都建不上,"软删后 email / username / name 可复用"这个
-特性等于没上线(9 张表全中)。
+特性等于没上线(8 张表全中)。
 
 修完之后:
 - 完成判据换成"UNIQUE 索引是否已建在 dedup 列上";
@@ -29,7 +29,6 @@ from lumen_core.database import (
     ensure_external_apps_unique_dedup,
     ensure_mec_unique_dedup,
     ensure_model_configs_unique_dedup,
-    ensure_roles_unique_dedup,
     ensure_skills_unique_dedup,
     ensure_users_unique_dedup,
     ensure_wx_accounts_unique_dedup,
@@ -42,7 +41,6 @@ from lumen_core.database import (
 DEDUP_UNIQUE_SPECS: list[tuple[str, str, list[str]]] = [
     ("users", "ix_users_email", ["users_dedup_email"]),
     ("users", "ix_users_username", ["users_dedup_username"]),
-    ("roles", "name", ["roles_dedup_key"]),
     ("skills", "name", ["skills_dedup_key"]),
     ("external_apps", "app_key", ["external_apps_dedup_key"]),
     (
@@ -73,7 +71,6 @@ ALL_ENSURES = (
     ensure_mec_unique_dedup,
     ensure_external_apps_unique_dedup,
     ensure_wx_accounts_unique_dedup,
-    ensure_roles_unique_dedup,
     ensure_skills_unique_dedup,
     ensure_customer_field_definitions_unique_dedup,
 )
@@ -86,7 +83,6 @@ ALL_ENSURES = (
 LOOKUP_INDEX_SPECS: list[tuple[str, str, list[str]]] = [
     ("users", "ix_users_email_lookup", ["email"]),
     ("users", "ix_users_username_lookup", ["username"]),
-    ("roles", "ix_roles_name_lookup", ["name"]),
     ("skills", "ix_skills_name_lookup", ["name"]),
     ("external_apps", "ix_external_apps_app_key_lookup", ["app_key"]),
     ("wx_accounts", "ix_wx_accounts_app_id_lookup", ["tenant_id", "app_id"]),
@@ -130,7 +126,7 @@ def _is_ddl(statement: str) -> bool:
 
 
 def test_dedup_unique_indexes_are_unique_on_dedup_columns():
-    """9 个索引必须存在、UNIQUE、且列就是 dedup 列。
+    """8 个索引必须存在、UNIQUE、且列就是 dedup 列。
 
     修复前这里全 False —— 列在、索引不在(或还在基列上)。
     """

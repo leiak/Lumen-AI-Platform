@@ -22,7 +22,7 @@
 | 登录 | 用户名密码 → JWT | 本页 § 3 |
 | 当前用户 | 查自己 | 本页 § 4 |
 | 用户管理 | CRUD + 启停 | 本页 § 5 |
-| 角色管理 | CRUD + 权限矩阵 | 本页 § 6 |
+| 权限管理 | workspace 成员授权 | 本页 § 6 |
 | 权限装饰器 | 后端检查 | [architecture/05](../architecture/05-auth-rbac.md#rbac-角色权限) |
 | 外部应用认证 | app_key 换 JWT | [external-app-auth](external-app-auth.md) |
 | 多租户隔离 | tenant_id 强制过滤 | [architecture/04](../architecture/04-multi-tenant.md) |
@@ -105,13 +105,13 @@ POST /api/v1/auth/login
 
 ### 5.2 功能
 - 列出当前租户的用户
-- 创建用户(用户名 / 邮箱 / 密码 / 角色)
-- 修改用户(改密码 / 改角色 / 启停)
+- 创建用户(用户名 / 邮箱 / 密码 / 是否超管)
+- 修改用户(改密码 / 改超管标记 / 启停)
 - 删除用户(级联:该用户的会话 / 记忆怎么办?)
 
 ### 5.3 UI
 - 路径: `frontend/app/dashboard/system/users/page.tsx`
-- 表格:用户名 / 邮箱 / 角色 / 状态 / 操作
+- 表格:用户名 / 邮箱 / 超管 / 状态 / 操作
 - 操作:创建 / 编辑 / 删除 / 启停
 
 ### 5.4 后端
@@ -136,37 +136,48 @@ POST /api/v1/auth/login
 
 ---
 
-## 6. 角色管理
+## 6. 权限管理(workspace 级)
+
+> **2026-12-22 变更**:早期原型的「角色管理」模块(`roles` / `permissions` /
+> `role_permissions` 三张表 + `/api/v1/roles/*` 端点 + 前端「角色管理」页)
+> 已**整体删除**。三张表**没有 `tenant_id`**(跨租户共享的全局表)、0 行数据、
+> 端点还返裸数组(违反 CLAUDE.md §2 响应信封契约)。
+> 现在只有**两档**:平台超管 + workspace 资源级授权。
 
 ### 6.1 用户故事
-> 作为租户管理员,我想给"销售"角色配置"只看客户 + 改客户档案"权限,这样新建销售账号时直接选"销售"角色就行。
+> 作为 workspace owner,我想给"销售"同事单独授权"只读客户 + 改客户档案",这样不用把整个租户的管理员权限都给他。
 
-### 6.2 内置角色
-- `super_admin` — 平台超管(跨租户)
-- `tenant_admin` — 租户管理员
-- `developer` — 开发者
-- `operator` — 业务运营
-- `viewer` — 只读访客
+### 6.2 两档权限模型
+- **平台超管** — `users.is_superuser = true`,跨租户,所有 permission 直通
+- **资源级授权** — `workspace_member_permissions` 表的
+  `(workspace_id, user_id, permission)` 三元组
 
-### 6.3 自定义角色(租户级)
-- 创建 / 编辑 / 删除自定义角色
-- 配置:角色名 + 权限列表
-- 例: "客服" 角色 → `chat.read` + `chat.create` + `customer.read` + `customer.update`
+租户隔离(`tenant_id`)与 RBAC 是两套正交的机制,不混用。
+
+### 6.3 Permission token
+
+`resource.action`,共 19 个:
+
+- `workspace.*`:`read` / `update` / `delete` / `transfer_ownership` / `manage_members`
+- `kb.*`:`read` / `create` / `update` / `delete`
+- `folder.*`:`read` / `create` / `update` / `delete` / `restore`
+- `document.*`:`read` / `create` / `update` / `delete` / `move`
+
+implication 链:`kb.update` → `kb.read` → `document.read`;`folder.*` 同模式。
 
 ### 6.4 UI
-- 路径: `frontend/app/dashboard/system/roles/page.tsx`
-- 表格:角色名 / 权限数 / 用户数 / 操作
-- 编辑:权限矩阵(资源 × 动作)
+- 路径: `frontend/app/dashboard/workspaces/[id]/members`(成员授权面板)
+- 表格:成员 / 生效权限集合 / 操作
 
 ### 6.5 后端
-- 路由: `backend/lumen_api/v1/roles.py`
-- 权限 schema: `resource.action`(例: `knowledge.create`)
-- 资源列表: agent / knowledge / workflow / chat / customer / user / role / system / ...
+- 路由: `backend/lumen_api/v1/workspace_members.py`
+  (`GET /workspaces/{id}/members`、`PUT /workspaces/{id}/members/{user_id}` 等)
+- 权限判定: `backend/lumen_services/permission_service.py`
 
 ### 6.6 关键代码
-- 服务: 无独立 role_service;权限校验由 `backend/lumen_services/permission_service.py` 承担,角色 CRUD 在 `backend/lumen_api/v1/roles.py` 直连 ORM
-- Schema: `backend/lumen_schemas/role.py`
-- ORM: `backend/lumen_models/role.py`(roles + permissions + role_permissions + user_roles)
+- 服务: `backend/lumen_services/permission_service.py`
+  (`PermissionService.check` / `effective_perms` / `require_workspace_perm`)
+- ORM: `backend/lumen_models/workspace_member_permission.py`
 
 ---
 
@@ -174,18 +185,21 @@ POST /api/v1/auth/login
 
 ### 7.1 后端
 ```python
-# backend/lumen_api/v1/agent.py
-from lumen_api.v1.deps import get_current_user, require_permission
+# backend/lumen_api/v1/knowledge.py
+from lumen_services.permission_service import require_workspace_perm
 
-@router.post("/", response_model=SingleResponse[AgentRead])
-def create_agent(
-    payload: AgentCreate,
-    current_user: User = Depends(get_current_user),
-    _: None = Depends(require_permission("agent.create"))
+@router.put(
+    "/{kb_id}",
+    dependencies=[Depends(require_workspace_perm("kb.update"))],
 ):
-    # 自动校验:current_user 有 agent.create 权限吗?
+def update_kb(kb_id: int, ...):
+    # 自动校验:当前用户在这个 workspace 上有 kb.update 权限吗?
     ...
 ```
+
+实体不是 workspace 本身时(KB / folder / document),用
+`assert_perm_via_kb` / `assert_perm_via_folder` / `assert_perm_via_document`
+—— 它们内部同时做**租户隔离**与权限判定,失败一律 404(不泄露实体是否存在)。
 
 ### 7.2 前端(计划中)
 - 暂未实现 UI 级 RBAC
@@ -198,7 +212,7 @@ def create_agent(
 ### 8.1 当前
 - ✅ OAuth2 Password Grant
 - ✅ JWT 30min(可配)
-- ✅ RBAC 装饰器
+- ✅ RBAC 装饰器(workspace 级)
 - ✅ 多租户隔离
 - ❌ Refresh Token(待加)
 - ❌ SSO / SAML(企业版待加)
@@ -219,7 +233,7 @@ def create_agent(
 | 登录 401 | 用户名/密码错 | 校验 |
 | 登录 422 | 入参格式错 | 用 x-www-form-urlencoded |
 | token 401 | token 失效 / 错 | 清 localStorage 重登 |
-| 权限 403 | 角色没绑该权限 | 改 role_permissions |
+| 权限 403 | 没授权 / 角色没绑该权限 | 改 `workspace_member_permissions` |
 | 跨用户访问 404 | 多租户隔离生效 | 检查 tenant_id |
 | WebSocket 4401 | token 失效 | 重新登录 |
 

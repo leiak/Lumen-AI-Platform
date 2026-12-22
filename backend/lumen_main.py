@@ -38,7 +38,6 @@ from lumen_models.knowledge import FAQEntry  # noqa: F401  # M31
 from lumen_models.memory import ConversationMemory, GlobalMemory  # noqa: F401  # New memory models
 from lumen_models.model_config import ModelConfig  # noqa: F401
 from lumen_models.nlp_training import NLPTrainingClassification, NLPAnnotation, NLPQA  # noqa: F401
-from lumen_models.role import Role, Permission  # noqa: F401
 from lumen_models.settings import SystemSettings as Settings, SecuritySettings  # noqa: F401
 from lumen_models.skill import Skill  # noqa: F401
 from lumen_models.user import User  # noqa: F401
@@ -553,7 +552,6 @@ def _run_ensure_migrations() -> None:
         ensure_mec_unique_dedup,
         ensure_external_apps_unique_dedup,
         ensure_wx_accounts_unique_dedup,
-        ensure_roles_unique_dedup,
         ensure_skills_unique_dedup,
         ensure_customer_field_definitions_unique_dedup,
         # M1: content_items / content_artifacts 表
@@ -715,7 +713,6 @@ def _run_ensure_migrations() -> None:
     ensure_mec_unique_dedup()
     ensure_external_apps_unique_dedup()
     ensure_wx_accounts_unique_dedup()
-    ensure_roles_unique_dedup()
     ensure_skills_unique_dedup()
     ensure_customer_field_definitions_unique_dedup()
     # Seed a demo ExternalApp for local dev (idempotent). Runs after

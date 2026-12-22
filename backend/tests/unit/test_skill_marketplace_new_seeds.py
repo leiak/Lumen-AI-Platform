@@ -110,7 +110,6 @@ def new_seeds():
     from lumen_models.memory import ConversationMemory, GlobalMemory  # noqa: F401
     from lumen_models.model_config import ModelConfig  # noqa: F401
     from lumen_models.nlp_training import NLPTrainingClassification, NLPAnnotation, NLPQA  # noqa: F401
-    from lumen_models.role import Role, Permission  # noqa: F401
     from lumen_models.settings import SystemSettings, SecuritySettings  # noqa: F401
     from lumen_models.skill import Skill  # noqa: F401
     from lumen_models.user import User  # noqa: F401

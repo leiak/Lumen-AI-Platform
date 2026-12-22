@@ -99,7 +99,8 @@ if TYPE_CHECKING:  # pragma: no cover - 仅供类型检查器解析前向引用
 
 - 加 `from sqlalchemy.orm import Mapped, mapped_column`(以及 `relationship`)
 - `Column` 不再被引用时从 `from sqlalchemy import ...` 里删掉(ruff F401 会报)
-  —— 但 `__table_args__` 里还用到 `Column` 就保留(见 `lumen_models/role.py`)
+  —— 但 `__table_args__` 里还用到 `Column` 就保留(纯 `Index(...)` / `UniqueConstraint(...)`
+  的写法不需要 `Column`;只有自己拼 `Column(...)` 放进 `__table_args__` 才要留)
 - `List` 从 `typing` 导入
 
 ## 自检

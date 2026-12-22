@@ -325,7 +325,6 @@ def _run_seed_scripts() -> None:
     _PRE_IMPORT_MODELS = (
         "lumen_models.tenant",
         "lumen_models.user",
-        "lumen_models.role",
         "lumen_models.settings",
         "lumen_models.agent",
         "lumen_models.agent_team",
