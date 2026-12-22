@@ -451,12 +451,45 @@ class TeamRunner:
 
     构造一次、复用:``TeamRunner(db, tenant_id, user_id)``。
     所有查询都带 tenant 过滤,防止跨租户 IDOR。
+
+    **用户级过滤(2026-12-22 隔离审查)**:run 记录里存着**发起人的
+    messages / final_answer / 审批历史**,同租户的另一个用户拿到
+    ``run_id`` 就能读到这些内容。所以除租户过滤外,``get_run`` /
+    ``list_runs`` 还要按 ``user_id`` 收窄 —— 只有发起人自己(以及超管)
+    能看到。
+
+    超管(``is_superuser=True``)保留租户级视图:排障 / 审计需要看到
+    全租户的 run。
     """
 
-    def __init__(self, db: Session, tenant_id: int, user_id: int) -> None:
+    def __init__(
+        self,
+        db: Session,
+        tenant_id: int,
+        user_id: int,
+        *,
+        is_superuser: bool = False,
+    ) -> None:
         self.db = db
         self.tenant_id = tenant_id
         self.user_id = user_id
+        self.is_superuser = is_superuser
+
+    # ------------------------------------------------------------------
+    # 过滤helper
+    # ------------------------------------------------------------------
+    def _scope_user(self, query):
+        """把 run 查询收窄到**当前用户**(超管除外)。
+
+        ⚠️ **不要**把它套在 ``find_by_client_run_id`` 上:那个查询是
+        幂等键的**全局查找**(租户内),查到别人用过的 key 时要由
+        ``_assert_idempotency_replayable`` 抛 409("换个 key"),而不是
+        当成"不存在"然后去 INSERT —— 那会撞唯一索引
+        ``uq_run_tenant_client_run_id`` 变成 500。
+        """
+        if self.is_superuser:
+            return query
+        return query.filter(AgentRun.user_id == self.user_id)
 
     # ------------------------------------------------------------------
     # run 记录
@@ -719,16 +752,21 @@ class TeamRunner:
         team_id: Optional[int] = None,
         for_update: bool = False,
     ) -> AgentRun:
-        """按 (id, tenant) 取 run;``team_id`` 给了再校验团队归属。
+        """按 (id, tenant, user) 取 run;``team_id`` 给了再校验团队归属。
 
         ``for_update=True`` → ``SELECT ... FOR UPDATE``:把行锁住,直到
         本事务提交/回滚。并发写同一行时(比如两个 POST /resume)第二个
         事务会**阻塞**在读上,等第一个提交后才拿到最新值 —— 不会读到
         别人还没提交的中间态,也不会两个都基于同一份旧值写。
+
+        **归属过滤**:run 里存着发起人的会话内容,同租户其他用户拿到
+        ``run_id`` 也不该读到 —— 查不到就抛 ``RunNotFoundError``
+        (404),跟"这个 run 不存在"一样,不泄露"它存在但不属于你"。
         """
         query = self.db.query(AgentRun).filter(
             AgentRun.id == run_id, AgentRun.tenant_id == self.tenant_id
         )
+        query = self._scope_user(query)
         if for_update:
             query = query.with_for_update()
         run = query.first()
@@ -753,11 +791,16 @@ class TeamRunner:
         归档 = 超过 30 天保留窗口,还在 90 天硬删窗口内 —— 数据没丢,
         只是不该再出现在日常列表里。``include_archived=True`` 可以把
         归档数据一起捞出来(审计 / 历史回看用)。
+
+        **归属过滤**:列表只返回**当前用户**发起的 run —— run 里带着
+        发起人的会话内容和审批历史,租户内共享会让别人的 prompt /
+        回答互相可见。
         """
         query = self.db.query(AgentRun).filter(
             AgentRun.team_id == team_id,
             AgentRun.tenant_id == self.tenant_id,
         )
+        query = self._scope_user(query)
         if not include_archived:
             query = query.filter(AgentRun.archived_at.is_(None))
         if status:

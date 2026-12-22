@@ -146,7 +146,12 @@ async def create_run(
     建 run 只会留下一条永远 ``running`` 的僵尸记录 —— 所以建之前先探一次
     PG,不健康直接 503(fail closed,跟 ``/stream`` 同一套语义)。
     """
-    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    runner = TeamRunner(
+        db,
+        current_user.tenant_id,
+        current_user.id,
+        is_superuser=bool(getattr(current_user, "is_superuser", False)),
+    )
 
     client_run_id = _normalize_idempotency_key(idempotency_key)
 
@@ -206,7 +211,12 @@ async def list_runs(
             ),
         )
     _verify_team(team_id, current_user, db)
-    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    runner = TeamRunner(
+        db,
+        current_user.tenant_id,
+        current_user.id,
+        is_superuser=bool(getattr(current_user, "is_superuser", False)),
+    )
     rows, total = runner.list_runs(
         team_id, page=page, page_size=page_size, status=status,
         include_archived=include_archived,
@@ -230,7 +240,12 @@ async def get_run(
     db: Session = Depends(get_db),
 ):
     """run 详情(含 HiTL payload)。前端轮询用这个拿最新状态。"""
-    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    runner = TeamRunner(
+        db,
+        current_user.tenant_id,
+        current_user.id,
+        is_superuser=bool(getattr(current_user, "is_superuser", False)),
+    )
     try:
         run = runner.get_run(run_id, team_id=team_id)
     except TeamRunError as exc:
@@ -262,7 +277,12 @@ async def stream_run(
     - PG(checkpointer)不可用 → **503**(fail closed,不假装能跑)
     - run 正被别的订阅者执行 → **409**(同进程看锁,跨进程看 MySQL 租约)
     """
-    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    runner = TeamRunner(
+        db,
+        current_user.tenant_id,
+        current_user.id,
+        is_superuser=bool(getattr(current_user, "is_superuser", False)),
+    )
 
     try:
         # 404:run 不存在 / 跨团队(IDOR 一律 404,不泄露存在性)
@@ -349,7 +369,12 @@ async def resume_run(
     **``reject`` 除外**:拒绝是纯 DB 写(把 run 置 ``cancelled``),根本
     不需要 PG —— 用户要能取消一个 run,哪怕 PG 正挂着。
     """
-    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    runner = TeamRunner(
+        db,
+        current_user.tenant_id,
+        current_user.id,
+        is_superuser=bool(getattr(current_user, "is_superuser", False)),
+    )
     if data.action != "reject":
         try:
             await runner.ensure_checkpointer_healthy()
@@ -392,7 +417,12 @@ async def list_checkpoints(
     **PG 查询丢线程池**:``saver.list`` 是同步往返,直接在 async 端点里
     调会把事件循环堵死(这段时间所有请求都停摆)。
     """
-    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    runner = TeamRunner(
+        db,
+        current_user.tenant_id,
+        current_user.id,
+        is_superuser=bool(getattr(current_user, "is_superuser", False)),
+    )
     try:
         # 404 + team 归属校验(顺便把 run 传给下面,免掉重复查询)
         run = runner.get_run(run_id, team_id=team_id)
@@ -420,7 +450,12 @@ async def get_checkpoint(
     替换成 ``<redacted>`` —— 时间旅行面板看的是**结构**,不是 prompt
     原文(原样摊出来会让内部 prompt 变成公开 API 契约的一部分)。
     """
-    runner = TeamRunner(db, current_user.tenant_id, current_user.id)
+    runner = TeamRunner(
+        db,
+        current_user.tenant_id,
+        current_user.id,
+        is_superuser=bool(getattr(current_user, "is_superuser", False)),
+    )
     try:
         run = runner.get_run(run_id, team_id=team_id)
         payload = runner.get_checkpoint(run, checkpoint_id)
