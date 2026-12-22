@@ -36,6 +36,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from lumen_api.v1.deps import filter_whitelist_to_tenant
 from lumen_core.database import get_db
 from lumen_models.agent import Agent
 from lumen_models.agent_team import AgentTeam
@@ -117,19 +118,26 @@ def issue_token(
     db.commit()
     db.refresh(visitor)
 
+    # 白名单按租户过滤 —— 库里可能有越界的脏 id(写入侧历史上没校验归属),
+    # 签进 JWT 的白名单必须是**本租户**的 agent / team。
+    agent_ids, team_ids = filter_whitelist_to_tenant(
+        db, app.tenant_id,
+        app.allowed_agent_ids or [], app.allowed_team_ids or [],
+    )
+
     payload = {
         "app_id": app.id,
         "tenant_id": app.tenant_id,
         "visitor_id": visitor.id,
         "visitor_uuid": req.visitor_id,
-        "allowed_agent_ids": app.allowed_agent_ids or [],
-        "allowed_team_ids": app.allowed_team_ids or [],
+        "allowed_agent_ids": agent_ids,
+        "allowed_team_ids": team_ids,
         "scopes": [s for s in (app.scopes or "").split(",") if s],
     }
     token = auth_svc.create_external_token(payload)
 
-    allowed_agents = _resolve_agent_summaries(db, app.allowed_agent_ids or [])
-    allowed_teams = _resolve_team_summaries(db, app.allowed_team_ids or [])
+    allowed_agents = _resolve_agent_summaries(db, agent_ids)
+    allowed_teams = _resolve_team_summaries(db, team_ids)
 
     return SingleResponse(
         data=TokenResponse(

@@ -55,6 +55,61 @@ def _gen_app_key() -> str:
     return "lc_pub_" + secrets.token_hex(16)
 
 
+def _validate_whitelist(
+    db: Session,
+    tenant_id: int,
+    agent_ids: list[int],
+    team_ids: list[int],
+) -> None:
+    """校验白名单里的 agent / team **都属于本租户**。
+
+    **为什么**(2026-12-22 隔离审查发现):``allowed_agent_ids`` 之前是
+    直接照抄请求体的 —— 租户 A 的管理员可以把**租户 B 的 agent id**
+    填进白名单。于是:
+
+    - 公开的 widget 会把 B 的 agent(名字 / 描述 / **KB 绑定**)吐给访客;
+    - 访客还能直接跟 B 的 agent 对话 —— 回答落在 B 的知识库上。
+
+    这是跨租户的数据泄漏面,而且**白名单是公开 widget 的唯一入口**。
+
+    这里 fail closed:只要有一个 id 不属于本租户,整个请求 400 —— 不做
+    "悄悄过滤掉非法 id"。半截生效的白名单更难排查(用户会以为配好了,
+    结果某个 agent 没出现)。
+
+    错误信息不回显"这个 id 存在但属于别的租户"还是"这个 id 不存在"
+    —— 两者对外表现一致,避免 id 枚举。
+    """
+    if agent_ids:
+        found = {
+            i for (i,) in db.query(Agent.id).filter(
+                Agent.id.in_(agent_ids),
+                Agent.tenant_id == tenant_id,
+            ).all()
+        }
+        missing = sorted(set(agent_ids) - found)
+        if missing:
+            raise HTTPException(
+                400,
+                "allowed_agent_ids 含无效或不属于当前租户的 agent id / "
+                "contains invalid or foreign-tenant agent ids",
+            )
+    if team_ids:
+        found = {
+            i for (i,) in db.query(AgentTeam.id).filter(
+                AgentTeam.id.in_(team_ids),
+                AgentTeam.tenant_id == tenant_id,
+            ).all()
+        }
+        missing = sorted(set(team_ids) - found)
+        if missing:
+            raise HTTPException(
+                400,
+                "allowed_team_ids 含无效或不属于当前租户的 team id / "
+                "contains invalid or foreign-tenant team ids",
+            )
+
+
+
 def _gen_app_secret() -> str:
     return "sk_" + secrets.token_hex(32)
 
@@ -130,6 +185,10 @@ async def create_app(
     db: Session = Depends(get_db),
 ):
     _require_admin(current_user)
+    _validate_whitelist(
+        db, current_user.tenant_id,
+        req.allowed_agent_ids, req.allowed_team_ids,
+    )
     key = _gen_app_key()
     secret_plain = _gen_app_secret()
     a = ExternalApp(
@@ -183,6 +242,18 @@ async def update_app(
         a.description = req.description
     if req.allowed_origins is not None:
         a.allowed_origins = req.allowed_origins
+    if req.allowed_agent_ids is not None or req.allowed_team_ids is not None:
+        # 校验**合并后**的白名单(本次要改的用新值,没改的用旧值)——
+        # 已经在库里的越界 id 也要一起拦下,否则脏数据会一直躺着,
+        # 而且每次改白名单都把它又写回去。
+        _validate_whitelist(
+            db,
+            current_user.tenant_id,
+            req.allowed_agent_ids if req.allowed_agent_ids is not None
+            else (a.allowed_agent_ids or []),
+            req.allowed_team_ids if req.allowed_team_ids is not None
+            else (a.allowed_team_ids or []),
+        )
     if req.allowed_agent_ids is not None:
         a.allowed_agent_ids = req.allowed_agent_ids
     if req.allowed_team_ids is not None:

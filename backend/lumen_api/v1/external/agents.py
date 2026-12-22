@@ -32,8 +32,12 @@ async def list_agents(
 ):
     out: list[ExternalAgentSummary] = []
     if ctx.allowed_agent_ids:
+        # tenant_id 过滤是**兜底**:ctx.allowed_agent_ids 在依赖里已经按
+        # 租户过滤过一次,这里再挡一道 —— 公开 widget 是访客能碰到的
+        # 最外层,不该只靠上游一道过滤。
         rows = db.query(Agent).filter(
             Agent.id.in_(ctx.allowed_agent_ids),
+            Agent.tenant_id == ctx.tenant_id,
             Agent.is_active.is_(True),
         ).all()
         for a in rows:
@@ -47,6 +51,7 @@ async def list_agents(
     if ctx.allowed_team_ids:
         team_rows = db.query(AgentTeam).filter(
             AgentTeam.id.in_(ctx.allowed_team_ids),
+            AgentTeam.tenant_id == ctx.tenant_id,
             AgentTeam.is_active.is_(True),
         ).all()
         for t in team_rows:
