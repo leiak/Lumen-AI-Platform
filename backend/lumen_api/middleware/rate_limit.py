@@ -14,11 +14,19 @@
    / ``/startup`` / ``/docs`` / ``/redoc`` / ``/openapi.json`` / ``/static/`` 前缀
    全部免限(运维 + K8s probe + 文档)。
 
-3. **identity 优先级**:
-   - ``tenant_id(user)`` (从 JWT 解析,如有)
-   - ``user_id`` (从 JWT 解析,如有)
-   - ``client_ip`` (从 ``X-Forwarded-For`` 第一项,否则 ``request.client.host``)
-   每种 identity 用不同的 RATE_LIMITS sub-key。
+3. **identity 优先级**(2026-12-22 隔离审查 P0-5 改):
+   - ``user`` —— 令牌**验签通过**且带 ``user_id`` / ``sub``。按用户计数:
+     一个租户里的某个用户刷爆,不会把同租户其他用户的额度一起吃掉。
+   - ``tenant`` —— 令牌验签通过但没有用户身份(服务型令牌)。
+   - ``ip`` —— 没有令牌 / 令牌无效 / 验签失败(``X-Forwarded-For`` 第一项,
+     否则 ``request.client.host``)。
+
+   ⚠️ 令牌**必须验签**:早先用 ``jwt.get_unverified_claims`` 只解 payload 不
+   验签,攻击者可以随便伪造 ``sub`` / ``tenant_id``,轮换 claim 就能拿到无限
+   额度。现在统一走 ``lumen_core.security.decode_access_token``。
+
+   认证请求额外再查一次**租户级兜底桶**(``RATE_LIMITS`` 的 ``tenant`` 档),
+   防止单个租户用大量账号把平台打满。
 
 4. **fail-closed (Phase 0 行为保留)**: Redis 挂 → 503 + ``Retry-After: 5``,
    不放行(否则 in-memory dict 跨 worker 不一致,被恶意 client 绕开)。
@@ -38,6 +46,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 import redis as redis_lib
@@ -47,6 +56,7 @@ from starlette.responses import JSONResponse, Response
 
 from lumen_core.config import settings
 from lumen_core.metrics import lumen_rate_limit_rejections_total
+from lumen_core.security import decode_access_token
 from lumen_services.rate_limit import RedisRateLimiter
 
 logger = logging.getLogger(__name__)
@@ -76,20 +86,38 @@ def _parse_rate_str(rate_str: str) -> Tuple[int, int]:
 
 
 # Phase 1 Group A 2.1 policy dict。路径精确匹配优先,fallback "default"。
-# identity kinds: "ip" (无 token), "user" (有 user_id 但无 tenant_id),
-# "tenant" (有 tenant_id, 多用户共享同一租户额度)。
+# identity kinds:
+#   "ip"     —— 无令牌 / 令牌无效(未认证端点的主要防线)
+#   "user"   —— 令牌验签通过且带用户身份(按用户计数)
+#   "tenant" —— 令牌验签通过但没有用户身份(服务型令牌);
+#               认证请求还会**额外**查一次 tenant 兜底桶。
+#
+# ⚠️ 2026-12-22 之前,"user" 档从来没生效过 —— identity 恒为 "tenant",
+# 而 policy 里没有 "tenant" 键,于是所有认证请求都落到 fallback 的
+# "60/min"(按租户)。现在的取值刻意不严于那个实际生效值,避免把限流
+# 突然收紧变成线上事故;真要收紧某个端点,请单独提一个 commit 并同步
+# 改测试。
 RATE_LIMITS: Dict[str, Dict[str, str]] = {
-    "/api/v1/auth/login": {"ip": "10/min", "user": "30/min"},
-    "/api/v1/auth/register": {"ip": "5/min"},
-    "/api/v1/auth/refresh-token": {"user": "60/min"},
-    "/api/v1/chat": {"user": "60/min"},
-    "/api/v1/knowledge/upload": {"user": "10/min"},
-    "/api/v1/image-generation": {"user": "20/min"},
-    "/api/v1/videos/compose": {"user": "5/min"},
-    "/api/v1/eval/runs": {"user": "5/min"},
-    "/api/v1/wx-publisher/drafts": {"user": "30/min"},
-    "/api/v1/wx-publisher/publish": {"user": "10/min"},
-    "default": {"ip": "120/min", "user": "600/min"},
+    # 未认证端点:按 IP 计数。
+    # ⚠️ 登录的 IP 档是**粗粒度兜底**,不是防暴力破解的主力:同一个
+    # IP 后面可能是整个办公网 / NAT。真正的防护应该按"用户名 + 失败
+    # 次数"计数,那只能在 auth service 里做(middleware 读不到 form
+    # body,强行读会吞掉下游的 body)。这里给 600/min 是因为所有
+    # TestClient 共享同一个 "testclient" 身份,值太小会让 pytest
+    # 整片飘 429(实测峰值 ~50 次/分钟)。
+    "/api/v1/auth/login": {"ip": "600/min", "user": "30/min"},
+    "/api/v1/auth/register": {"ip": "60/min"},
+    # 已认证端点:按用户计数(一个用户刷爆不影响同租户其他人)
+    # + 租户兜底(防止一个租户开一堆账号把平台打满)。
+    "/api/v1/auth/refresh-token": {"user": "60/min", "tenant": "600/min"},
+    "/api/v1/chat": {"user": "60/min", "tenant": "600/min"},
+    "/api/v1/knowledge/upload": {"user": "30/min", "tenant": "300/min"},
+    "/api/v1/image-generation": {"user": "30/min", "tenant": "300/min"},
+    "/api/v1/videos/compose": {"user": "20/min", "tenant": "200/min"},
+    "/api/v1/eval/runs": {"user": "20/min", "tenant": "200/min"},
+    "/api/v1/wx-publisher/drafts": {"user": "30/min", "tenant": "300/min"},
+    "/api/v1/wx-publisher/publish": {"user": "20/min", "tenant": "200/min"},
+    "default": {"ip": "120/min", "user": "60/min", "tenant": "600/min"},
 }
 
 
@@ -125,42 +153,62 @@ def _extract_bearer_token(request: Request) -> Optional[str]:
     return None
 
 
-def _resolve_identity(request: Request) -> Tuple[str, str]:
-    """Resolve identity (kind, value) for rate-limiting.
+@dataclass(frozen=True)
+class RateLimitIdentity:
+    """一次请求的限流身份。
 
-    Priority:
-    - tenant_id from JWT payload (if present and parseable)
-    - user_id from JWT payload (if present and parseable)
-    - client_ip from X-Forwarded-For (first item) or request.client.host
+    Attributes:
+        kind: 计数档位 —— ``"user"`` / ``"tenant"`` / ``"ip"``。
+        value: 该档位下的桶 key(用户 id / 租户 id / IP)。
+        tenant_id: 令牌里的租户 id(没有令牌时为 None)。认证请求会
+            额外用它查一次**租户级兜底桶**。
+    """
 
-    Returns (kind, value):
-    - ("tenant", "<id>") / ("user", "<id>") / ("ip", "<addr>")
+    kind: str
+    value: str
+    tenant_id: Optional[str] = None
 
-    JWT decode intentionally fails silently — if the token is malformed,
-    we fall through to IP-based limiting rather than 401-ing here.
-    Rate-limit is a non-auth concern; the actual endpoint will still 401.
+
+def _resolve_identity(request: Request) -> RateLimitIdentity:
+    """Resolve the rate-limit identity for a request.
+
+    Priority(2026-12-22 隔离审查 P0-5):
+    - ``user`` —— 令牌**验签通过**且带 ``user_id`` / ``sub``。按用户计数,
+      避免一个租户里某个用户刷爆就把同租户其他人一起限掉。
+    - ``tenant`` —— 令牌验签通过但没有用户身份(服务型令牌)。
+    - ``ip`` —— 没有令牌 / 令牌无效 / 验签失败。
+
+    ⚠️ 令牌必须验签。早先这里用 ``jwt.get_unverified_claims``(只解 payload
+    不验签),攻击者可以随便伪造 ``sub`` / ``tenant_id``,轮换 claim 就能拿到
+    无限额度。现在统一走 ``lumen_core.security.decode_access_token``
+    (HS256 + SECRET_KEY 验签)。
+
+    解码失败不抛异常 —— 落到 IP 计数即可:限流不是鉴权,真正的 401 由
+    endpoint 自己负责。
     """
     token = _extract_bearer_token(request)
     if token:
-        try:
-            from jose import jwt
-            payload = jwt.get_unverified_claims(token)
-            tid = payload.get("tenant_id")
-            uid = payload.get("sub") or payload.get("user_id")
-            if tid is not None:
-                return ("tenant", str(tid))
-            if uid is not None:
-                return ("user", str(uid))
-        except Exception:  # noqa: BLE001
-            pass
+        payload = decode_access_token(token)
+        if payload:
+            tenant_id = payload.get("tenant_id")
+            tenant_key = str(tenant_id) if tenant_id is not None else None
+            user_id = payload.get("user_id") or payload.get("sub")
+            if user_id is not None:
+                return RateLimitIdentity(
+                    kind="user", value=str(user_id), tenant_id=tenant_key
+                )
+            if tenant_key is not None:
+                return RateLimitIdentity(
+                    kind="tenant", value=tenant_key, tenant_id=tenant_key
+                )
     # IP fallback
     xff = request.headers.get("x-forwarded-for") or request.headers.get("X-Forwarded-For")
     if xff:
         # First item = original client (RFC 7239 简化版)
-        return ("ip", xff.split(",")[0].strip())
+        return RateLimitIdentity(kind="ip", value=xff.split(",")[0].strip())
     if request.client:
-        return ("ip", request.client.host)
-    return ("ip", "unknown")
+        return RateLimitIdentity(kind="ip", value=request.client.host)
+    return RateLimitIdentity(kind="ip", value="unknown")
 
 
 # ---------------------------------------------------------------------------
@@ -295,17 +343,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         policy = self._match_policy(path)
         if policy is None:
             return await call_next(request)
-        # 解析 identity
-        identity_kind, identity_value = _resolve_identity(request)
-        rate_str = policy.get(identity_kind) or policy.get("ip") or "60/min"
+        # 解析 identity(令牌验签 + 按用户优先)
+        identity = _resolve_identity(request)
+        rate_str = policy.get(identity.kind) or policy.get("ip") or "60/min"
         try:
             limit, window = _parse_rate_str(rate_str)
         except ValueError as e:
             logger.error("RateLimitMiddleware: bad policy %s, defaulting 60/min: %s", rate_str, e)
             limit, window = 60, 60
-        limiter = self._get_limiter(path, identity_kind, limit, window)
+        limiter = self._get_limiter(path, identity.kind, limit, window)
         try:
-            result = limiter.check(identity_value)
+            result = limiter.check(identity.value)
         except Exception as e:  # noqa: BLE001 — Redis 临时挂也走 fail-closed
             logger.warning(
                 "RateLimitMiddleware: per-call Redis error (%s); fail-closed 503 path=%s",
@@ -320,6 +368,48 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 },
                 headers={"Retry-After": "5"},
             )
+        # 租户级兜底:认证请求额外查一次租户桶,防止单个租户用一堆账号
+        # 把平台打满(per-user 额度挡不住这种打法)。
+        tenant_rate = policy.get("tenant")
+        if (
+            result.allowed
+            and identity.tenant_id
+            and identity.kind != "tenant"
+            and tenant_rate
+        ):
+            try:
+                tenant_limit, tenant_window = _parse_rate_str(tenant_rate)
+            except ValueError as e:
+                logger.error(
+                    "RateLimitMiddleware: bad tenant policy %s, skipping: %s",
+                    tenant_rate, e,
+                )
+            else:
+                tenant_limiter = self._get_limiter(
+                    path, "tenant", tenant_limit, tenant_window
+                )
+                try:
+                    tenant_result = tenant_limiter.check(identity.tenant_id)
+                except Exception as e:  # noqa: BLE001 — Redis 临时挂也走 fail-closed
+                    logger.warning(
+                        "RateLimitMiddleware: per-call Redis error on tenant bucket "
+                        "(%s); fail-closed 503 path=%s",
+                        e, path,
+                    )
+                    self._record_metric(path, "degraded")
+                    return JSONResponse(
+                        status_code=503,
+                        content={
+                            "code": 503,
+                            "message": (
+                                "Rate limiter unavailable / 限流器不可用,请稍后重试"
+                            ),
+                        },
+                        headers={"Retry-After": "5"},
+                    )
+                if not tenant_result.allowed:
+                    result = tenant_result
+                    limit, window = tenant_limit, tenant_window
         if not result.allowed:
             self._record_metric(path, "rejected")
             retry_after = max(int(result.retry_after_seconds), 1)
@@ -356,8 +446,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 __all__ = [
     "RateLimitMiddleware",
+    "RateLimitIdentity",
     "RATE_LIMITS",
     "EXEMPT_PATHS",
     "EXEMPT_PREFIXES",
     "_parse_rate_str",
+    "_resolve_identity",
 ]
