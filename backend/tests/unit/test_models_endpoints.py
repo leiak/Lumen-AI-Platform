@@ -207,10 +207,11 @@ async def test_list_models_omits_is_chat_filter_when_not_provided():
         current_user=current_user, db=db,
     )
 
-    # Only is_active applied (= 1 filter call). Model configs are
-    # GLOBAL so no tenant-scope clause; is_chat NOT applied.
-    assert query.filter.call_count == 1, (
-        f"Expected exactly 1 filter() call (is_active only), "
+    # 只有 tenant scope + is_active(= 2 次 filter 调用)。
+    # 2026-12-22 起 list_models 显式带「本租户 + 全局内置」的谓词,
+    # 所以是 2 次而不是 1 次 —— is_chat 仍然**不能**被应用。
+    assert query.filter.call_count == 2, (
+        f"Expected exactly 2 filter() calls (tenant scope + is_active), "
         f"got {query.filter.call_count}. The is_chat clause must NOT be "
         f"applied when the caller doesn't pass is_chat."
     )
@@ -235,6 +236,9 @@ async def test_list_models_coerces_null_temperature_max_tokens_timeout():
     fake_row.model_name = "qwen2.5:7b"
     fake_row.base_url = None
     fake_row.api_key = None
+    # ORM row 上没有 api_key_masked 这一列 —— 显式置 None,免得 MagicMock
+    # 自动造一个属性出来被 from_attributes 当成真值(2026-12-22 脱敏改动)。
+    fake_row.api_key_masked = None
     fake_row.api_version = None
     fake_row.temperature = None
     fake_row.max_tokens = None

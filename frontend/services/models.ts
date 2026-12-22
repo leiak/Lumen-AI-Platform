@@ -8,6 +8,9 @@ export interface ModelConfig {
   model_name: string;
   base_url?: string;
   api_key?: string;
+  // ⚠️ 2026-12-22:后端响应**不再**回传明文 api_key,只给脱敏值
+  // (****后4位)。api_key 字段仅用于「新建/更新」时写入。
+  api_key_masked?: string;
   api_version?: string;
   temperature: number;
   max_tokens: number;

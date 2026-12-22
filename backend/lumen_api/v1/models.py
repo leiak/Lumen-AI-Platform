@@ -56,8 +56,13 @@ async def list_models(
       ``EmbeddingModelSelect`` component filters server-side using
       ``is_embedding=True&is_active=True``.
     """
-    # 模型配置是全局的（tenant_id=NULL），所有认证用户均可查看
-    query = db.query(ModelConfig)
+    # 模型配置目前是全局的(``tenant_id=NULL``),所有认证用户都能看到 ——
+    # 这条规则保留,但把查询显式写成「本租户的 + 全局内置的」,这样将来
+    # 真的出现租户私有配置时,这里不会漏过滤(隔离审查 2026-12-22 P0-2)。
+    query = db.query(ModelConfig).filter(
+        (ModelConfig.tenant_id == current_user.tenant_id)
+        | (ModelConfig.tenant_id.is_(None))
+    )
 
     if model_type:
         query = query.filter(ModelConfig.model_type == model_type)
@@ -105,7 +110,13 @@ async def get_model(
     db: Session = Depends(get_db)
 ):
     """Get model config by ID"""
-    model = db.query(ModelConfig).filter(ModelConfig.id == model_id).first()
+    # 同 list_models:本租户的 + 全局内置的。别的租户私有的配置看不到
+    # (隔离审查 2026-12-22 P0-2)。
+    model = db.query(ModelConfig).filter(
+        ModelConfig.id == model_id,
+        (ModelConfig.tenant_id == current_user.tenant_id)
+        | (ModelConfig.tenant_id.is_(None)),
+    ).first()
 
     if not model:
         raise HTTPException(status_code=404, detail="Model not found")

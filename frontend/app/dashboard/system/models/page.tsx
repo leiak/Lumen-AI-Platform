@@ -67,6 +67,8 @@ export default function ModelsPage() {
   const [loading, setLoading] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  // 编辑态下展示的脱敏 API Key(后端不再回传明文,只给 ****后4位)。
+  const [editingMaskedKey, setEditingMaskedKey] = useState<string | null>(null);
   const [form] = Form.useForm();
   const [pagination, setPagination] = useState({ current: 1, pageSize: 10, total: 0 });
 
@@ -203,11 +205,20 @@ export default function ModelsPage() {
   const handleUpdate = async (values: any) => {
     if (!editingId) return;
     try {
-      const response = await modelsApi.update(editingId, values);
+      // ⚠️ 2026-12-22:后端不再回传明文 api_key(只给 ****后4位),
+      // 所以编辑弹窗里 api_key 字段默认是空的。空值**不能**提交 ——
+      // 提交空串等于把已存的密钥清掉。这里把空的 api_key 从 payload
+      // 里剔掉:留空 = 不修改。
+      const payload = { ...values };
+      if (!payload.api_key) {
+        delete payload.api_key;
+      }
+      const response = await modelsApi.update(editingId, payload);
       if (response.data.code === 200) {
         message.success("更新成功");
         setModalVisible(false);
         setEditingId(null);
+        setEditingMaskedKey(null);
         form.resetFields();
         fetchModels(pagination.current, pagination.pageSize, typeFilter);
         fetchKbReferences();
@@ -237,7 +248,8 @@ export default function ModelsPage() {
 
   const openEditModal = (record: ModelConfig) => {
     setEditingId(record.id);
-    form.setFieldsValue(record);
+    setEditingMaskedKey(record.api_key_masked ?? null);
+    form.setFieldsValue({ ...record, api_key: undefined });
     setModalVisible(true);
   };
 
@@ -450,6 +462,7 @@ export default function ModelsPage() {
               icon={<PlusOutlined />}
               onClick={() => {
                 setEditingId(null);
+                setEditingMaskedKey(null);
                 form.resetFields();
                 setModalVisible(true);
               }}
@@ -545,6 +558,7 @@ export default function ModelsPage() {
         onCancel={() => {
           setModalVisible(false);
           setEditingId(null);
+          setEditingMaskedKey(null);
           form.resetFields();
         }}
         footer={null}
@@ -626,8 +640,22 @@ export default function ModelsPage() {
             />
           </Form.Item>
 
-          <Form.Item name="api_key" label="API Key" extra="Ollama 不需要">
-            <Input.Password placeholder="API 密钥 (OpenAI / DeepSeek / Qwen 等需要)" />
+          <Form.Item
+            name="api_key"
+            label="API Key"
+            extra={
+              editingId
+                ? `已保存:${editingMaskedKey ?? "(未设置)"} —— 后端不回传明文,留空表示不修改。`
+                : "Ollama 不需要"
+            }
+          >
+            <Input.Password
+              placeholder={
+                editingId
+                  ? "留空表示不修改"
+                  : "API 密钥 (OpenAI / DeepSeek / Qwen 等需要)"
+              }
+            />
           </Form.Item>
 
           <Form.Item name="api_version" label="API Version" extra="仅 Azure OpenAI 等部分 provider 需要">
@@ -715,6 +743,7 @@ export default function ModelsPage() {
                 onClick={() => {
                   setModalVisible(false);
                   setEditingId(null);
+                  setEditingMaskedKey(null);
                   form.resetFields();
                 }}
               >

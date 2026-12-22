@@ -1,8 +1,25 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from typing import Optional, Any, Dict, List
 from datetime import datetime
+
+
+def mask_api_key(raw: Optional[str]) -> Optional[str]:
+    """把 API Key 脱敏成「****后 4 位」。
+
+    ⚠️ 2026-12-22:``GET /models/`` 之前会把 **明文** ``api_key`` 回给
+    任何已认证用户 —— 隔离审查 P0-2。模型配置是全局的(``tenant_id=NULL``),
+    所以这不只是跨租户泄漏,而是「租户内任意普通用户都能拿到平台级的
+    LLM 供应商密钥」。响应改成只回脱敏值。
+
+    脱敏规则:保留末尾 4 位,其余一律 ``*``;长度不足 4 位就全遮。
+    """
+    if not raw:
+        return None
+    if len(raw) <= 4:
+        return "*" * len(raw)
+    return "*" * 8 + raw[-4:]
 
 
 class ModelConfigBase(BaseModel):
@@ -99,13 +116,46 @@ class ModelConfigUpdate(BaseModel):
 
 
 class ModelConfigResponse(ModelConfigBase):
+    """模型配置的**响应**模型。
+
+    ⚠️ 2026-12-22:不再回传明文 ``api_key``。
+
+    模型配置是全局资源(``tenant_id=NULL``,平台管理员维护),但
+    ``GET /models/`` 的读取权限是「任何已认证用户」—— 于是同租户的
+    普通用户能拿到平台级 LLM 供应商的 API Key 明文。响应改成只给
+    ``api_key_masked``(末尾 4 位)。
+
+    ``api_key`` 字段保留在 schema 里但标成 ``exclude=True`` +
+    ``writeOnly``:``exclude`` 让它在序列化时消失(响应里永远没有
+    明文),``writeOnly`` 让 OpenAPI codegen 知道这是「只写」字段,
+    生成的客户端类型不会把它当响应字段。
+    """
+
     model_config = ConfigDict(from_attributes=True)
+
+    api_key: Optional[str] = Field(
+        None,
+        exclude=True,
+        json_schema_extra={"writeOnly": True},
+        description="API key(仅写入;响应永不回传明文)",
+    )
+    api_key_masked: Optional[str] = Field(
+        None, description="脱敏后的 API Key(仅后 4 位)"
+    )
 
     id: int
     is_active: bool
     tenant_id: Optional[int]
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="after")
+    def _fill_api_key_masked(self) -> "ModelConfigResponse":
+        # 从 ORM row 读进来的明文只在内存里存在一瞬 —— 序列化时被
+        # exclude 掉,只留脱敏值。
+        if self.api_key_masked is None:
+            self.api_key_masked = mask_api_key(self.api_key)
+        return self
 
 
 # --- M40.1 quick wins: 2 个 SingleResponse[dict] leak 补 schema ---
