@@ -8,12 +8,17 @@ on the in-memory SQLite engine used by these tests. We therefore patch the
 service methods to return canned data and exercise only:
   - Pydantic Literal range validation (422 on invalid)
   - the SingleResponse envelope shape
-  - the 5 endpoint paths all return 200 anonymously (no auth required since 2026-06-06)
+  - the auth gate on all 5 endpoints
 
-Note: as of 2026-06-06 the screen endpoints are intentionally public (no
-require_admin gate) so the operations dashboard at frontend-overview:11337
-can render anonymously. The admin gate itself still exists in
-app.api.v1.auth and is covered by tests/unit/test_require_admin.py.
+⚠️ 2026-12-22:这组端点**不再匿名可访问**。
+
+之前(2026-06-06)为了「运营大屏免登录渲染」把它们做成了无鉴权,结果匿名
+请求能拿到**跨租户**的运营聚合(租户总数 / top_tenants / 各租户用户增长 /
+全平台 LLM 调用汇总)—— ``AggregateService`` 是平台级视角,不带 tenant
+过滤。现在一律 ``require_admin``(``is_superuser``):大屏是平台运维视图,
+只该给平台管理员看;普通租户管理员也不该看到别的租户。
+
+配套:``frontend-overview``(11337)加了登录门(``app/login/page.tsx``)。
 """
 import os
 import sys
@@ -92,10 +97,18 @@ _TENANTS_USERS = {
     "top_active_tenants": [],
 }
 
+_PATHS = (
+    "/api/v1/screen/overview?range=24h",
+    "/api/v1/screen/ai-calls?range=24h&granularity=hour",
+    "/api/v1/screen/knowledge?range=24h",
+    "/api/v1/screen/workflows?range=24h",
+    "/api/v1/screen/tenants-users?range=24h",
+)
+
 
 @pytest.fixture
 def client_with_db():
-    """SQLite in-memory DB with AggregateService mocked. No auth required."""
+    """SQLite in-memory DB with AggregateService mocked + 两个用户。"""
     # StaticPool + check_same_thread=False lets FastAPI's worker thread reuse
     # the same in-memory connection that the fixture created in the main thread.
     engine = create_engine(
@@ -103,21 +116,46 @@ def client_with_db():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    # create_all needs Tenant and User registered with Base.metadata; we don't
-    # actually need any rows since the screen endpoints no longer touch users,
-    # but registering the models keeps the schema creation explicit.
-    from lumen_models.tenant import Tenant  # noqa: F401
-    from lumen_models.user import User  # noqa: F401
-    # M32 cleanup (2026-06-17): ``app.models.wx_publisher`` uses MySQL-only
-    # types (LONGTEXT / MEDIUMBLOB) that ``Base.metadata.create_all`` cannot
-    # render on SQLite — the screen API tests don't touch wx_* tables at
-    # all, so we exclude every wx_-prefixed table from the create_all call.
-    tables = [
-        t for t in Base.metadata.sorted_tables
-        if not t.name.startswith("wx_")
-    ]
-    Base.metadata.create_all(bind=engine, tables=tables)
+    # 只建**用得到**的两张表:tenants / users(鉴权要查 users)。
+    #
+    # 为什么不 create_all 全部表:
+    # 1. ``AggregateService`` 整个被 mock 掉了,其余表根本用不到;
+    # 2. 全量 create_all 在 SQLite 上会炸 —— ``roles`` 和 ``skills`` 两张表
+    #    都声明了一个**同名**索引 ``Index("name", ...)``(MySQL 的索引名是
+    #    表内唯一的所以没事,SQLite 的索引名是**全库唯一**的 → 建第二个
+    #    就报 "index name already exists")。这是本仓库一个已知的、
+    #    与本测试无关的模型层缺陷,这里不去碰它(改了要动 MySQL 的
+    #    DDL),只缩小建表范围绕开。
+    from lumen_models.tenant import Tenant
+    from lumen_models.user import User
+    Base.metadata.create_all(
+        bind=engine, tables=[Tenant.__table__, User.__table__]
+    )
     SessionLocal = sessionmaker(bind=engine)
+
+    # 造两个用户:平台管理员(superuser)+ 普通租户用户。
+    db = SessionLocal()
+    try:
+        db.add(Tenant(id=1, name="Default Tenant", code="default"))
+        db.add(User(
+            username="screen_admin",
+            email="screen_admin@test.local",
+            hashed_password="x",
+            tenant_id=1,
+            is_active=True,
+            is_superuser=True,
+        ))
+        db.add(User(
+            username="screen_plain",
+            email="screen_plain@test.local",
+            hashed_password="x",
+            tenant_id=1,
+            is_active=True,
+            is_superuser=False,
+        ))
+        db.commit()
+    finally:
+        db.close()
 
     def _override_get_db():
         s = SessionLocal()
@@ -156,10 +194,58 @@ def client_with_db():
     app.dependency_overrides.clear()
 
 
-def test_overview_no_auth_required(client_with_db):
-    """Anonymous request must succeed (no Authorization header)."""
+def _token(username: str) -> str:
+    """签一个能通过 ``get_current_user`` 验签的 access token。"""
+    from lumen_core.security import create_access_token
+
+    return create_access_token(data={"sub": username})
+
+
+def _admin_headers() -> dict:
+    return {"Authorization": f"Bearer {_token('screen_admin')}"}
+
+
+def _plain_headers() -> dict:
+    return {"Authorization": f"Bearer {_token('screen_plain')}"}
+
+
+# ---------------------------------------------------------------------------
+# 鉴权闸门(2026-12-22 新增)
+# ---------------------------------------------------------------------------
+
+def test_screen_endpoints_require_auth(client_with_db):
+    """匿名请求 → 401(不能再匿名看跨租户运营数据)。"""
     c = client_with_db
-    r = c.get("/api/v1/screen/overview?range=24h")
+    for path in _PATHS:
+        r = c.get(path)
+        assert r.status_code == 401, f"{path} -> {r.status_code} {r.text}"
+
+
+def test_screen_endpoints_reject_non_admin(client_with_db):
+    """已登录但不是 superuser → 403。"""
+    c = client_with_db
+    for path in _PATHS:
+        r = c.get(path, headers=_plain_headers())
+        assert r.status_code == 403, f"{path} -> {r.status_code} {r.text}"
+
+
+def test_screen_endpoints_allow_admin(client_with_db):
+    """平台管理员(superuser)→ 200 + 正常信封。"""
+    c = client_with_db
+    for path in _PATHS:
+        r = c.get(path, headers=_admin_headers())
+        assert r.status_code == 200, f"{path} -> {r.status_code} {r.text}"
+        assert r.json()["code"] == 200
+
+
+# ---------------------------------------------------------------------------
+# 原有行为(改为带 admin token)
+# ---------------------------------------------------------------------------
+
+def test_overview_returns_data(client_with_db):
+    """superuser 拿到正常信封 + 模拟数据。"""
+    c = client_with_db
+    r = c.get("/api/v1/screen/overview?range=24h", headers=_admin_headers())
     assert r.status_code == 200
     body = r.json()
     assert body["code"] == 200
@@ -171,31 +257,8 @@ def test_overview_no_auth_required(client_with_db):
     assert "audit" in data["data_source_note"]
 
 
-def test_overview_returns_data_unauthenticated(client_with_db):
-    """Explicit empty headers also pass — guards against any future accidental
-    re-introduction of an auth dependency."""
-    c = client_with_db
-    r = c.get("/api/v1/screen/overview?range=24h", headers={})
-    assert r.status_code == 200
-    assert r.json()["code"] == 200
-
-
-def test_5_endpoints_return_200(client_with_db):
-    c = client_with_db
-    paths = (
-        "/api/v1/screen/overview?range=24h",
-        "/api/v1/screen/ai-calls?range=24h&granularity=hour",
-        "/api/v1/screen/knowledge?range=24h",
-        "/api/v1/screen/workflows?range=24h",
-        "/api/v1/screen/tenants-users?range=24h",
-    )
-    for path in paths:
-        r = c.get(path, headers={})
-        assert r.status_code == 200, f"{path} -> {r.status_code} {r.text}"
-
-
 def test_overview_invalid_range_returns_422(client_with_db):
     c = client_with_db
-    r = c.get("/api/v1/screen/overview?range=99h")
+    r = c.get("/api/v1/screen/overview?range=99h", headers=_admin_headers())
     # Pydantic Literal validation failure -> 422
     assert r.status_code in (400, 422)
