@@ -434,6 +434,11 @@ async def chat_stream(
                     .filter(
                         Conversation.id == request.conversation_id,
                         Conversation.tenant_id == current_user.tenant_id,
+                        # ⚠️ 必须带 user_id —— 只按 tenant 过滤等于同租户任意
+                        # 用户都能拿到别人的会话(2026-12-22 隔离审查发现)。
+                        # 团队路径的等价过滤见 ``lumen_services/agents/team.py``
+                        # ``resolve_team_conversation``(那里还额外卡 team_id)。
+                        Conversation.user_id == current_user.id,
                     )
                     .first()
                 )
@@ -548,8 +553,38 @@ async def chat_stream(
                     existing = db.query(Conversation).filter(
                         Conversation.id == conv_id,
                         Conversation.tenant_id == current_user.tenant_id,
+                        # ⚠️ 同上:必须卡 user_id。否则同租户的用户 B 传 A 的
+                        # conversation_id 就能 —— 往 A 的会话里写消息(写穿透)、
+                        # 把 A 的全部历史当成 LLM history 注入 prompt(读穿透,
+                        # 模型可能把 A 的私密内容复述给 B)、还会覆盖 A 的标题。
+                        Conversation.user_id == current_user.id,
                     ).first()
-                    if existing and (not existing.title or existing.title == "新对话"):
+                    if existing is None:
+                        # ⚠️ 查不到就必须**停下来**,不能继续用请求里的
+                        # conversation_id。查不到有三种情况:不属于本租户、
+                        # 不属于当前用户、会话根本不存在 —— 三种都不该
+                        # 让请求带着这个 id 往下走(否则等于按客户端传参
+                        # 往别人的会话里写消息 / 读别人的历史)。
+                        # 统一按 404 回,不区分「不存在」和「不是你的」——
+                        # 防枚举。
+                        logger.warning(
+                            "[chat/stream] 会话 %s 不存在或不属于当前用户(tenant=%s user=%s),拒绝复用",
+                            conv_id, current_user.tenant_id, current_user.id,
+                        )
+                        yield (
+                            "data: "
+                            + json.dumps(
+                                {
+                                    "type": "error",
+                                    "content": "对话不存在或无权访问 / Conversation not found or not accessible",
+                                    "done": True,
+                                },
+                                ensure_ascii=False,
+                            )
+                            + "\n\n"
+                        )
+                        return
+                    if not existing.title or existing.title == "新对话":
                         existing.title = request.message[:50]
                         db.commit()
 
@@ -882,7 +917,11 @@ async def chat_stream(
                 )
 
                 # Broadcast chat message completion to Electron clients
-                conv_title = db.query(Conversation).filter(Conversation.id == conv_id).first()
+                conv_title = db.query(Conversation).filter(
+                    Conversation.id == conv_id,
+                    Conversation.tenant_id == current_user.tenant_id,
+                    Conversation.user_id == current_user.id,
+                ).first()
                 conv_title_str = conv_title.title if conv_title else "对话"
                 try:
                     from lumen_services.electron_service import electron_service
