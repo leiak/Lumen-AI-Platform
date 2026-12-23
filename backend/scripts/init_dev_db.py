@@ -80,7 +80,6 @@ from lumen_core.security import get_password_hash  # noqa: E402
 from lumen_models import (  # noqa: E401,F401
     tenant,                # noqa: F401
     user,                  # noqa: F401
-    role,
     settings,
     agent,
     agent_team,

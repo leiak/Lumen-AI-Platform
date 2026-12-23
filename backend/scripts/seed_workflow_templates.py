@@ -41,7 +41,7 @@ from lumen_core.database import SessionLocal  # noqa: E402
 # even when this script is run as `python -m scripts.seed_workflow_templates`
 # (uvicorn boot-time imports in main.py don't fire in that case).
 from lumen_models import (  # noqa: E401,F401
-    tenant, user, role, settings, agent, agent_team, chat, knowledge,
+    tenant, user, settings, agent, agent_team, chat, knowledge,
     memory, mcp, model_config, notification, skill, skill_marketplace,
     workflow, workflow_template, image_generation, nlp_training,
     vision_training, external_app,

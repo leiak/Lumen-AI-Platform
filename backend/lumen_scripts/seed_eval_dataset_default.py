@@ -52,7 +52,6 @@ from lumen_models import (  # noqa: E402,F401
     notification,
     playbook,
     ppt_task,
-    role,
     settings,
     skill,
     skill_marketplace,
