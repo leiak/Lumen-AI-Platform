@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from lumen_core.database import SessionLocal
 from lumen_main import app
 from lumen_models.agent import Agent
+from lumen_models.agent_team import AgentTeam
 from lumen_models.chat import Conversation, Message as MessageModel
 from lumen_models.external_app import ExternalApp, ExternalVisitor
 from lumen_models.tenant import Tenant
@@ -38,8 +39,8 @@ def _dispose_engine_after_test():
     engine.dispose()
 
 
-def _setup(allow_team_id: int | None = None):
-    """Create a tenant-aligned dev app + agent + visitor.
+def _setup(allow_team: bool = False):
+    """Create a tenant-aligned dev app + agent + visitor (and optionally a team).
 
     Returns a tuple of plain ints/strings (NOT ORM instances) so the
     caller can use them after the local Session closes — the agents
@@ -80,7 +81,24 @@ def _setup(allow_team_id: int | None = None):
         # "both agent_id and team_id" test which expects the endpoint
         # to reach the mutually-exclusive check (400) rather than the
         # team-whitelist gate (403).
-        ext_app.allowed_team_ids = [allow_team_id] if allow_team_id is not None else []
+        #
+        # ⚠️ team 必须是**本租户**的:外部应用的读取侧会按租户过滤白名单
+        # (``lumen_api/v1/deps.py::filter_whitelist_to_tenant``),
+        # 跨租户的 team id 会被剔掉 → 白名单变空 → 403,永远到不了
+        # 互斥检查(400)。所以这里现场造一个属于当前租户的 team,
+        # 而不是硬编码一个 id。
+        team_id: int | None = None
+        if allow_team:
+            team = AgentTeam(
+                name=f"ext-team-e2e-{uuid.uuid4().hex[:8]}",
+                manager_agent_id=a.id,
+                tenant_id=t.id,
+            )
+            db.add(team)
+            db.commit()
+            db.refresh(team)
+            team_id = team.id
+        ext_app.allowed_team_ids = [team_id] if team_id is not None else []
         db.commit()
         # Unique visitor per call (uuid4 -> "vis-e2e-<short-uuid>")
         visitor_uuid = f"vis-e2e-{uuid.uuid4().hex[:12]}"
@@ -91,7 +109,7 @@ def _setup(allow_team_id: int | None = None):
         db.add(v)
         db.commit()
         db.refresh(v)
-        return ext_app.id, ext_app.tenant_id, a.id, v.id, v.visitor_id
+        return ext_app.id, ext_app.tenant_id, a.id, v.id, v.visitor_id, team_id
     finally:
         db.close()
 
@@ -106,7 +124,7 @@ def _token(app_id, tenant_id, agent_id, visitor_id, visitor_uuid, teams):
 
 
 def test_chat_stream_e2e():
-    app_id, tenant_id, agent_id, visitor_id, visitor_uuid = _setup()
+    app_id, tenant_id, agent_id, visitor_id, visitor_uuid, _team_id = _setup()
     token = _token(app_id, tenant_id, agent_id, visitor_id, visitor_uuid, teams=[])
 
     # Mock the LLM stream
@@ -163,7 +181,7 @@ def test_chat_stream_e2e():
 
 
 def test_chat_stream_rejects_agent_not_in_whitelist():
-    app_id, tenant_id, agent_id, visitor_id, visitor_uuid = _setup()
+    app_id, tenant_id, agent_id, visitor_id, visitor_uuid, _team_id = _setup()
     other_agent_id = agent_id + 9999  # not in whitelist
     token = _token(app_id, tenant_id, agent_id, visitor_id, visitor_uuid, teams=[])
     client = TestClient(app)
@@ -176,14 +194,18 @@ def test_chat_stream_rejects_agent_not_in_whitelist():
 
 
 def test_chat_stream_rejects_both_agent_and_team():
-    # Whitelist team 1 so the endpoint reaches the mutually-exclusive
+    # Whitelist a team so the endpoint reaches the mutually-exclusive
     # check (400) instead of the team-whitelist gate (403).
-    app_id, tenant_id, agent_id, visitor_id, visitor_uuid = _setup(allow_team_id=1)
-    token = _token(app_id, tenant_id, agent_id, visitor_id, visitor_uuid, teams=[1])
+    app_id, tenant_id, agent_id, visitor_id, visitor_uuid, team_id = _setup(
+        allow_team=True
+    )
+    token = _token(
+        app_id, tenant_id, agent_id, visitor_id, visitor_uuid, teams=[team_id]
+    )
     client = TestClient(app)
     r = client.post(
         "/api/v1/external/chat/stream",
-        json={"message": "x", "agent_id": agent_id, "team_id": 1},
+        json={"message": "x", "agent_id": agent_id, "team_id": team_id},
         headers={"Authorization": f"Bearer {token}"},
     )
     assert r.status_code == 400
@@ -191,7 +213,7 @@ def test_chat_stream_rejects_both_agent_and_team():
 
 def test_chat_stream_falls_back_to_first_whitelisted_agent():
     """No agent_id supplied — server picks allowed_agents[0]."""
-    app_id, tenant_id, agent_id, visitor_id, visitor_uuid = _setup()
+    app_id, tenant_id, agent_id, visitor_id, visitor_uuid, _team_id = _setup()
     token = _token(app_id, tenant_id, agent_id, visitor_id, visitor_uuid, teams=[])
     from lumen_services.chat_service import ChatService
     async def fake_stream(msgs, **kwargs):
