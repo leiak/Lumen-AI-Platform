@@ -81,7 +81,7 @@ SELECT * FROM <table> WHERE (tenant_id = :current_tenant OR tenant_id IS NULL)
 
 ## 4. 隔离实现
 
-### 4.1 后端三层防御
+### 4.1 后端四层防御
 
 #### 第 1 层:Routing / Service 层显式过滤
 ```python
@@ -103,7 +103,34 @@ def list_agents(self, db: Session, tenant_id: int) -> list[Agent]:
 - SQLAlchemy `relationship()` 配合 `lazy="select"` 自动按外键 join
 - 例:查 conversation 时,自动加载 `conversation.messages` (按 messages.conversation_id)
 
-#### 第 3 层:数据库约束(不推荐)
+#### 第 3 层:ORM 级兜底过滤(`lumen_core/tenant_filter.py`,2026-12-22 起)
+
+**兜底层**:第 1 层漏写一处 `.filter()` 就是一次越权,ORM 层自动补上。
+
+- 机制:SQLAlchemy 2.0 的 `with_loader_criteria` + `do_orm_execute` 事件,
+  挂在 `Session` 类上,对**所有** session 生效(含 legacy `db.query()`);
+- 租户上下文来自 `session.info["tenant_id"]`,由鉴权依赖写入
+  (`get_current_user` / `get_current_external_app`);
+- **没有租户上下文时一律不过滤** —— celery worker / 后台脚本 / 直接开
+  session 的旧代码行为不变;
+- 覆盖 select / count / join / lazy load / 嵌套子查询;bulk update /
+  delete 单独补 WHERE;
+- **flush 不触发该事件** → 写侧(INSERT/UPDATE/DELETE)完全不受影响;
+- 不覆盖:原生 SQL(`db.execute(text(...))`)、平台级表(`SystemConfig` 等
+  没有 `tenant_id` 列的表)、`AgentRunRecord`/`AgentStepRecord`。
+
+逃生通道(显式,每个使用点都会出现在 code review 的 diff 里):
+
+```python
+from lumen_core.tenant_filter import skip_tenant_filter
+
+with skip_tenant_filter(db):      # 仅限这一段代码
+    rows = db.query(Model).all()
+```
+
+平台超管(`is_superuser`)默认跳过兜底过滤(见 §5.1)。
+
+#### 第 4 层:数据库约束(不推荐)
 - 暂不依赖 DB 级 RLS(避免跨数据库兼容问题)
 - 后续可考虑 PostgreSQL RLS
 
@@ -114,8 +141,10 @@ def list_agents(self, db: Session, tenant_id: int) -> list[Agent]:
 
 ### 4.3 中间件
 - `lumen_core/tenant.py` — `TenantContext` ContextVar
-- 每次请求设 `TenantContext.set_tenant_id(tenant_id)`
+- 鉴权依赖(`get_current_user`)设 `TenantContext.set_tenant_id(tenant_id)`
 - 服务层可读 `TenantContext.get_tenant_id()`
+- ⚠️ ContextVar **不参与** SQL 过滤 —— SQL 兜底读的是
+  `session.info["tenant_id"]`(见 §4.1 第 3 层)
 
 ---
 

@@ -3,6 +3,7 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from lumen_core.database import get_db
 from lumen_core.security import decode_access_token
+from lumen_core.tenant_filter import set_tenant_scope
 from lumen_schemas.user import TokenResponse
 from lumen_schemas.common import SingleResponse
 from lumen_schemas.user import UserResponse
@@ -31,6 +32,17 @@ async def get_current_user(
     user = db.query(User).filter(User.username == username).first()
     if user is None:
         raise credentials_exception
+    # 打上租户作用域 —— ORM 层的兜底过滤(``lumen_core.tenant_filter``)
+    # 从这里拿当前租户。**放在用户查询之后**:鉴权本身必须能跨租户找到
+    # 用户(用户表按 tenant_id 隔离,但登录是用 username 找的)。
+    #
+    # 平台超管按文档语义可以跨租户操作(``docs/architecture/04-multi-tenant.md``
+    # §5.1),所以默认关掉兜底过滤 —— 否则运维的跨租户总览会被压成单租户。
+    set_tenant_scope(
+        db,
+        user.tenant_id,
+        cross_tenant=bool(getattr(user, "is_superuser", False)),
+    )
     return user
 
 

@@ -1368,6 +1368,21 @@ def ensure_documents_embedding_model_config_id() -> None:
 
 
 def get_db():
+    """FastAPI 的 DB 依赖 —— 每个请求一个 session。
+
+    这里顺带装上**全局 ORM 租户过滤**(``lumen_core.tenant_filter``):
+    它是 ORM 级兜底,防止某个 endpoint 忘了写 ``.filter(tenant_id == ...)``
+    就把别的租户的数据读出来。
+
+    装的动作放在函数体里(而不是模块顶层)是因为
+    ``lumen_core.tenant_filter`` 要 import 全部 ORM 模型,而模型又 import
+    本模块 —— 顶层 import 会成环。请求进来的时候模型早已加载完毕,没有
+    环的问题。装的动作是幂等的(``install_tenant_filter`` 内部有标志位),
+    每个请求多一次字典查找而已。
+    """
+    from lumen_core.tenant_filter import install_tenant_filter
+
+    install_tenant_filter()
     db = SessionLocal()
     try:
         yield db

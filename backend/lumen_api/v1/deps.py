@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from lumen_core.database import get_db
+from lumen_core.tenant_filter import set_tenant_scope
 from lumen_models.agent import Agent
 from lumen_models.agent_team import AgentTeam
 from lumen_models.external_app import ExternalApp
@@ -109,6 +110,9 @@ def get_current_external_app(
         db, app.tenant_id,
         app.allowed_agent_ids or [], app.allowed_team_ids or [],
     )
+    # 打上租户作用域 —— widget 的对话链路也要被 ORM 层的兜底过滤罩住。
+    # 外部应用**不是**超管,不能跨租户读。
+    set_tenant_scope(db, app.tenant_id)
     return ExternalAppContext(
         app_id=app.id,
         tenant_id=app.tenant_id,
