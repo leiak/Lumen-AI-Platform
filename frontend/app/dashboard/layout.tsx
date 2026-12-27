@@ -100,16 +100,18 @@ const menuItems = [
   },
   // M32 公众号助手 — placed between Chat and Image Generation (运营工具聚集).
   // M32 公众号助手 — placed between Chat and Image Generation (运营工具聚集).
-  // 铁律见「客户管理」组的注释:parent 带 children 时点父标题不跳转,parent
-  // 自己的页面(/dashboard/wx-publisher 总览)必须作为 children[0] 单列一份,
-  // 否则这个 URL 在侧边栏里没有任何入口;parent 配专属 key 避免 Duplicated key。
+  //
+  // parent 配专属 key("wx-publisher-group")避免与 children 的 key 撞车
+  // (antd "Duplicated key" 警告)。parent 自己的 URL /dashboard/wx-publisher
+  // **不单列为菜单项** —— 它的 page.tsx 内部会 redirect 到
+  // /dashboard/wx-publisher/drafts,列出来点进去只会跳到草稿管理,
+  // 是个误导入口。
   {
     path: "/dashboard/wx-publisher",
     key: "wx-publisher-group",
     name: "公众号助手",
     icon: <SendOutlined />,
     children: [
-      { path: "/dashboard/wx-publisher", name: "总览" },
       { path: "/dashboard/wx-publisher/drafts", name: "草稿管理" },
       { path: "/dashboard/wx-publisher/templates", name: "排版模板" },
       { path: "/dashboard/wx-publisher/materials", name: "素材库" },
@@ -378,6 +380,14 @@ export default function DashboardLayout({
           onCollapse={setCollapsed}
           menuDataRender={() => menuItems}
           location={{ pathname }}
+          // 显式指定选中项 —— 只精确匹配当前 pathname。
+          //
+          // 不传的话 ProLayout 会用**前缀匹配**算 selectedKeys:"/dashboard"
+          // 是所有子页面的前缀,于是「首页」在 /dashboard/customer、
+          // /dashboard/system/users 等每一页都跟真正的当前项**同时高亮**
+          // (实测 antd-menu-item-selected 出现两个)。上线前逐菜单审计
+          // 时从 DOM 里发现的。
+          selectedKeys={[pathname]}
           menuItemRender={(item, dom) => (
             <div
               onClick={() => {
