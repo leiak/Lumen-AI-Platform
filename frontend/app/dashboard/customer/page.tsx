@@ -28,6 +28,7 @@ import {
   SearchOutlined,
   CalendarOutlined,
   BellOutlined,
+  DeleteOutlined,
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import dayjs, { type Dayjs } from "dayjs";
@@ -152,6 +153,17 @@ export default function CustomerListPage() {
     });
   };
 
+  /** 恢复软删客户 —— 「已删除」视图里唯一的操作。 */
+  const handleRestore = async (id: number, name: string) => {
+    try {
+      await customerApi.restore(id);
+      toast.success(`已恢复客户「${name}」`);
+      qc.invalidateQueries({ queryKey: ["customer"] });
+    } catch (err: any) {
+      toast.error(err?.message || "恢复失败");
+    }
+  };
+
   const handleCreate = async () => {
     const values = await form.validateFields();
     try {
@@ -224,11 +236,18 @@ export default function CustomerListPage() {
         title: "姓名",
         dataIndex: "name",
         key: "name",
-        render: (text: string, row: CustomerListItem) => (
-          <a onClick={() => router.push(`/dashboard/customer/${row.id}`)}>
-            {text}
-          </a>
-        ),
+        render: (text: string, row: CustomerListItem) =>
+          // 已删除的客户点进详情会 404(后端对软删客户一律不可见),
+          // 所以「已删除」视图里姓名不再做成链接。
+          params.is_active === false ? (
+            <span>
+              {text} <Tag color="default">已删除</Tag>
+            </span>
+          ) : (
+            <a onClick={() => router.push(`/dashboard/customer/${row.id}`)}>
+              {text}
+            </a>
+          ),
       },
       {
         title: "手机",
@@ -304,22 +323,31 @@ export default function CustomerListPage() {
         title: "操作",
         key: "actions",
         width: 180,
-        render: (_: any, row: CustomerListItem) => (
-          <Space size="small">
-            <Button size="small" onClick={() => router.push(`/dashboard/customer/${row.id}`)}>
-              详情
-            </Button>
-            <Button size="small" onClick={() => handleEdit(row)}>
-              编辑
-            </Button>
-            <Button size="small" danger onClick={() => handleDelete(row.id, row.name)}>
-              删除
-            </Button>
-          </Space>
-        ),
+        render: (_: any, row: CustomerListItem) =>
+          // 「已删除」视图:客户已软删,详情 / 编辑 / 再删都没有意义
+          // (后端对软删客户一律 404),只留「恢复」。
+          params.is_active === false ? (
+            <Space size="small">
+              <Button size="small" type="primary" onClick={() => handleRestore(row.id, row.name)}>
+                恢复
+              </Button>
+            </Space>
+          ) : (
+            <Space size="small">
+              <Button size="small" onClick={() => router.push(`/dashboard/customer/${row.id}`)}>
+                详情
+              </Button>
+              <Button size="small" onClick={() => handleEdit(row)}>
+                编辑
+              </Button>
+              <Button size="small" danger onClick={() => handleDelete(row.id, row.name)}>
+                删除
+              </Button>
+            </Space>
+          ),
       },
     ],
-    [router],
+    [router, params.is_active],
   );
 
   return (
@@ -367,6 +395,25 @@ export default function CustomerListPage() {
         </Button>
         <Button onClick={() => router.push("/dashboard/customer/settings")}>
           字段管理
+        </Button>
+        {/* 「已删除」视图 —— 软删客户的回收站。
+         *
+         * 删除确认框里写着「软删操作,可在『已删除』中恢复」,但这个入口
+         * 一直没实现:列表默认过滤 is_active=True,页面上没有任何地方能
+         * 看到被删掉的客户,用户只能靠手敲 URL 找回。删除框的文案在
+         * 骗人。
+         *
+         * 后端本来就支持 `GET /customers?is_active=false`,前端 service
+         * 也已经把 is_active 透传出去了 —— 只差这个按钮。
+         */}
+        <Button
+          icon={<DeleteOutlined />}
+          type={params.is_active === false ? "primary" : "default"}
+          onClick={() =>
+            setParams((p) => ({ ...p, page: 1, is_active: p.is_active === false }))
+          }
+        >
+          {params.is_active === false ? "返回客户列表" : "已删除"}
         </Button>
       </Space>
 
