@@ -41,6 +41,11 @@ NAME_COLUMNS = (
     "kb_name",
     "workflow_name",
     "model_name",
+    # 客户自定义字段用 field_label / field_key,记忆块用 label ——
+    # 之前没列进来,这两张表的 E2E 残留在清理时漏掉了。
+    "field_label",
+    "field_key",
+    "label",
 )
 
 # 匹配前缀 —— 全部是本轮审查脚本写进去的
