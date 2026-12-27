@@ -38,7 +38,9 @@ export default function ElectronPage() {
   const checkConnection = async () => {
     try {
       const response = await fetch("/api/v1/electron/health", {
-        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` }
+        // token key 是 `access_token`(CLAUDE.md §3)—— 之前写成 "token",
+        // 取到 null → 后端 401 → 面板状态永远显示「未连接」。
+        headers: { Authorization: `Bearer ${localStorage.getItem("access_token")}` }
       });
       if (response.ok) {
         const data = await response.json();
