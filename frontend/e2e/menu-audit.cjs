@@ -307,11 +307,17 @@ async function main() {
           }
         }
       }
-      // 页面不能是"404 未找到"文案
+      // 页面不能是"404 未找到"文案。
+      //
+      // ⚠️ 不能直接用裸的 /404/ —— 会话 ID 里带 404 会误判:
+      // 例 `m15chatuuid548404f08c` 会把 /dashboard/chat 和
+      // /dashboard/memory 两个页面判成 FAIL(2026-12-27 prod 环境踩过)。
+      // 所以 404 必须是「独立数字 token」(前后不是字母/数字/连字符)。
       const bodyText = await page.evaluate(() => document.body?.innerText || '');
-      const is404 = /404|Page Not Found|页面不存在|This page could not be found/i.test(
-        bodyText.slice(0, 800)
-      );
+      const is404 =
+        /(?<![\w-])404(?![\w-])|Page Not Found|页面不存在|This page could not be found/i.test(
+          bodyText.slice(0, 800)
+        );
 
       // 侧边栏真实渲染出的菜单项(第一个**成功渲染**的页面采集一次)
       // —— 不能只在第 1 页采:第 1 页导航超时时侧边栏根本没渲染,
