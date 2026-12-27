@@ -239,7 +239,11 @@ async function main() {
   for (let i = 0; i < pages.length; i++) {
     const p = pages[i];
     const url = `${FRONTEND}${p.path}`;
-    const shot = path.join(OUT_DIR, `${String(i + 1).padStart(2, '0')}-${p.path.replace(/\//g, '_')}.png`);
+    // 截图文件名要 sanitize —— 带 ? / & 的路径在 Windows 上是非法文件名,
+    // 直接拼会 ENOENT 崩掉整个审计(2026-12-27 踩过:
+    // "57-_dashboard_workflow_designer?workflowId=2691.png")。
+    const safePath = p.path.replace(/\//g, '_').replace(/[?&=<>:"|*]/g, '_');
+    const shot = path.join(OUT_DIR, `${String(i + 1).padStart(2, '0')}-${safePath}.png`);
     const label = `[${String(i + 1).padStart(2, '0')}/${pages.length}] ${p.name}`;
     process.stdout.write(`  ${label.padEnd(46)} `);
 
@@ -269,16 +273,18 @@ async function main() {
         pageErrors.push(String(e).substring(0, 300));
       });
 
-      const resp = await page.goto(url, { waitUntil: 'load', timeout: 90000 });
+      // Next dev 首次编译某个路由可能很慢(冷启动 + 磁盘 IO 忙时能到 60s+),
+      // 用 domcontentloaded 而不是 load —— 后者要等所有子资源,Next 的 HMR
+      // websocket 常常把 'load' 拖到超时。
+      const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
       const status = resp ? resp.status() : 0;
-      await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {});
       await sleep(2500);
-      await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});
+      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
 
       // 关键 DOM:ProLayout 内容区必须渲染出来
       let hasLayout = true;
       try {
-        await page.waitForSelector('.ant-pro-layout-content', { timeout: 8000 });
+        await page.waitForSelector('.ant-pro-layout-content', { timeout: 30000 });
       } catch {
         hasLayout = false;
       }
@@ -288,13 +294,16 @@ async function main() {
         bodyText.slice(0, 800)
       );
 
-      // 侧边栏真实渲染出的 href(第一页采集一次)
+      // 侧边栏真实渲染出的 href(第一个**成功渲染**的页面采集一次)
+      // —— 不能只在第 1 页采:第 1 页导航超时时侧边栏根本没渲染,
+      // 采集到空数组会让菜单交叉核对整个失效(2026-12-27 踩过)。
       if (!menuDomHrefs) {
-        menuDomHrefs = await page.evaluate(() =>
+        const hrefs = await page.evaluate(() =>
           Array.from(document.querySelectorAll('aside a[href], .ant-menu a[href]'))
             .map((a) => a.getAttribute('href'))
             .filter(Boolean)
         );
+        if (hrefs.length) menuDomHrefs = hrefs;
       }
 
       await page.screenshot({ path: shot, fullPage: false });
@@ -340,7 +349,13 @@ async function main() {
   // ---- 5. 菜单交叉核对 ----
   const menuPaths = new Set(MENU.map((m) => m.path));
   const domOnly = (menuDomHrefs || []).filter((h) => h.startsWith('/dashboard') && !menuPaths.has(h));
-  const listOnly = [...menuPaths].filter((p) => !(menuDomHrefs || []).includes(p));
+  // 折叠组的 parent 在 DOM 里渲染成 SubMenu,不会成为 a[href] —— 属于预期,
+  // 不能算「清单有但侧边栏没有」。真正的 listOnly 应该是「配了菜单项、
+  // 但点进去侧边栏里找不到对应链接」的情况。
+  const groupParentPaths = new Set(GROUP_PARENTS.map((m) => m.path));
+  const listOnly = [...menuPaths].filter(
+    (p) => !(menuDomHrefs || []).includes(p) && !groupParentPaths.has(p)
+  );
 
   // ---- 6. 报告 ----
   const tally = results.reduce((a, r) => ((a[r.verdict] = (a[r.verdict] || 0) + 1), a), {});
