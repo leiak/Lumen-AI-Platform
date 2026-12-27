@@ -110,6 +110,7 @@ class Case:
         skip: str = "",
         delete_body: Optional[dict] = None,
         delete_name: Optional[str] = None,
+        no_delete_reason: str = "",
     ):
         self.name = name
         self.create = create
@@ -126,6 +127,10 @@ class Case:
         #   - 路径参数不是 id 而是业务名(MCP 是 DELETE /mcp/servers/{name})。
         self.delete_body = delete_body
         self.delete_name = delete_name
+        # 「这个资源压根没有删除能力」的说明(后端无 DELETE 路由)。
+        # 有这句话就不把 delete 步骤算作 FAIL —— 免得把「设计上不可删」
+        # 误报成缺陷。
+        self.no_delete_reason = no_delete_reason
 
 
 def run_case(c: Case, token: str, tag: str) -> dict:
@@ -169,7 +174,9 @@ def run_case(c: Case, token: str, tag: str) -> dict:
             steps.append(f"update → {st}")
 
     # --- delete ---
-    if c.delete and new_id is not None:
+    if c.delete is None and c.no_delete_reason:
+        steps.append(f"delete → N/A({c.no_delete_reason})")
+    elif c.delete and new_id is not None:
         path = c.delete[1].replace("{id}", str(new_id))
         if c.delete_name:
             path = path.replace("{name}", c.delete_name)
@@ -262,13 +269,16 @@ def build_cases(tag: str, owner_user_id: int = 0) -> list[Case]:
         Case(
             # workflow_json 与 workflow_id 二选一必填(后端 400 "workflow_json is
             # required")—— 直接传一份最小 workflow_json。
+            # 该资源**没有删除端点**(后端只有 GET / POST / import,前端模板
+            # 中心也没有删除按钮)—— 所以 delete 步骤记 N/A 而不是 FAIL。
             "工作流模板",
             create=("POST", "/api/v1/workflow-templates/", {
                 "name": name("模板"),
                 "workflow_json": {"nodes": [], "edges": []},
             }),
             read=("GET", "/api/v1/workflow-templates/{id}"),
-            delete=("DELETE", "/api/v1/workflow-templates/{id}"),
+            delete=None,
+            no_delete_reason="后端未提供 DELETE 路由(模板只增不删)",
         ),
         Case(
             "公众号排版模板",
