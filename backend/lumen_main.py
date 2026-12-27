@@ -962,12 +962,22 @@ app.router.lifespan_context = _lifespan
 app.include_router(v1_router, prefix="/api/v1")
 
 # Serve the built widget bundle at /static/widget/lumen-chat.js.
-# The widget's esbuild output is committed to widget/dist (gitignored
-# the dist tree), and copied into backend/static/widget/ as part of
-# the build step (see Task 34). If the directory is missing (e.g.
-# before the first build), mount a no-op static handler.
-_widget_dir = os.path.join(os.path.dirname(__file__), "..", "..", "widget", "dist")
-if os.path.isdir(_widget_dir):
+#
+# widget/dist 是 esbuild 构建产物(gitignored),本机 dev 直接用仓库里的
+# widget/dist;容器部署把同一份 dist 挂到 /widget/dist 或 /app/static/widget。
+#
+# ⚠️ 2026-12-27 修:原路径写成 ``dirname(__file__)/../../widget/dist``,
+# **多退了一级** —— ``dirname(__file__)`` 本身已经是 ``<repo>/backend``,
+# 再加两个 ``..`` 会跑到 ``<repo>`` 的父目录,永远找不到 → 端点恒返回
+# 503 "widget dist not built",外部应用里嵌入的 ``<lumen-chat>`` 组件
+# 根本加载不出来(上线阻断级)。
+_widget_candidates = (
+    os.path.join(os.path.dirname(__file__), "..", "widget", "dist"),  # 仓库布局
+    os.path.join(os.path.dirname(__file__), "static", "widget"),     # 容器布局(/app/static/widget)
+    "/widget/dist",                                                 # 容器布局(挂载卷)
+)
+_widget_dir = next((d for d in _widget_candidates if os.path.isdir(d)), None)
+if _widget_dir:
     app.mount("/static/widget", StaticFiles(directory=_widget_dir), name="widget")
 else:
     @app.get("/static/widget/lumen-chat.js")

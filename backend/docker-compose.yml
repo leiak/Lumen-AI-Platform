@@ -162,6 +162,12 @@ services:
       - "11335:11335"
     volumes:
       - ${PROJECT_ROOT:-..}/backend:/app
+      # widget 静态产物(编译后的 lumen-chat.js)。后端要把它挂在
+      # /static/widget 上供外部站点嵌入 —— 之前 Dockerfile 只 COPY 了
+      # backend/,widget 目录根本进不了镜像 → 端点恒返回 503。
+      # 这里直接 bind mount 仓库里的 widget/ 到容器 /widget,
+      # 与 lumen_main.py 里的 _widget_candidates 第三个候选 "/widget/dist" 对上。
+      - ${PROJECT_ROOT:-..}/widget:/widget:ro
       - ${DATA_ROOT:-D:/docker-data/lumen}/backend-data:/app/data
       - ${DATA_ROOT:-D:/docker-data/lumen}/faiss:/app/data/faiss
       - ${DATA_ROOT:-D:/docker-data/lumen}/storage:/storage
