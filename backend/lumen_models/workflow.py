@@ -36,6 +36,25 @@ class Workflow(BaseModel):
     runs: Mapped[List["WorkflowRun"]] = relationship(
         "WorkflowRun", back_populates="workflow", cascade="all, delete-orphan"
     )
+    # 版本快照 / 定时调度:补 cascade("all, delete-orphan")。
+    #
+    # 之前这两个 relationship 是子表侧 ``backref="versions"`` 建的,**没挂
+    # cascade** → SQLAlchemy 删除 Workflow 时走默认行为:把子行的
+    # ``workflow_id`` 置成 NULL。而 workflow_versions.workflow_id /
+    # workflow_schedules.workflow_id 都是 ``nullable=False`` → DELETE 直接
+    # 报 MySQL 1048("Column 'workflow_id' cannot be null")。
+    #
+    # 后果:前端工作流列表的「删除」按钮 100% 500(只要该工作流有版本快照,
+    # 而"保存即 version +1"保证每个工作流都有)。这是上线阻断级缺陷。
+    #
+    # 修法与 ``runs`` 一致:让 ORM 主动 DELETE 子行,而不是置 NULL。
+    # DB 层 FK 是 NO ACTION,不能靠 DB cascade(要 DDL,改 schema 风险大)。
+    versions: Mapped[List["WorkflowVersion"]] = relationship(
+        "WorkflowVersion", back_populates="workflow", cascade="all, delete-orphan"
+    )
+    schedules: Mapped[List["WorkflowSchedule"]] = relationship(
+        "WorkflowSchedule", back_populates="workflow", cascade="all, delete-orphan"
+    )
 
 
 class WorkflowRun(BaseModel):
@@ -141,7 +160,7 @@ class WorkflowVersion(BaseModel):
         Integer, ForeignKey("users.id"), nullable=True
     )
 
-    workflow: Mapped["Workflow"] = relationship("Workflow", backref="versions")
+    workflow: Mapped["Workflow"] = relationship("Workflow", back_populates="versions")
 
     __table_args__ = (
         # 同一 workflow 内 version 唯一;不同 workflow 可独立计数。
@@ -166,7 +185,7 @@ class WorkflowSchedule(BaseModel):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
-    workflow: Mapped["Workflow"] = relationship("Workflow", backref="schedules")
+    workflow: Mapped["Workflow"] = relationship("Workflow", back_populates="schedules")
 
     __table_args__ = (
         Index("idx_schedule_workflow_active", "workflow_id", "is_active"),
