@@ -226,16 +226,24 @@ class CustomerService:
         db: Session,
         current_user: User,
         customer_id: int,
+        include_inactive: bool = False,
     ) -> Customer:
-        """按 ID 取客户;跨租户返 404。"""
-        row = (
-            db.query(Customer)
-            .filter(
-                Customer.id == customer_id,
-                Customer.tenant_id == current_user.tenant_id,
-            )
-            .first()
+        """按 ID 取客户;跨租户或已软删返 404。
+
+        ``include_inactive=True`` 只给「找回」路径用(软删 / 恢复)——
+        业务读写路径默认只看 **未删除** 的客户。之前这里不过滤
+        ``is_active``,导致软删的客户详情页照样 200、编辑照样成功、
+        跟进记录照样能加,软删等于没删(列表过滤了但详情没过滤,前后
+        不一致)。``Customer.is_active`` 是 ``nullable=False``,不存在
+        NULL 行,``is_(True)`` 不会漏数据。
+        """
+        q = db.query(Customer).filter(
+            Customer.id == customer_id,
+            Customer.tenant_id == current_user.tenant_id,
         )
+        if not include_inactive:
+            q = q.filter(Customer.is_active.is_(True))
+        row = q.first()
         if not row:
             raise HTTPException(404, f"Customer {customer_id} not found")
         return row
@@ -281,8 +289,12 @@ class CustomerService:
         current_user: User,
         customer_id: int,
     ) -> Customer:
-        """软删(is_active=False)。保留跟进记录(CASCADE 不删)。"""
-        row = self.get(db, current_user, customer_id)
+        """软删(is_active=False)。保留跟进记录(CASCADE 不删)。幂等。
+
+        这里用 ``include_inactive=True`` 取行 —— 重复删同一个客户不该
+        报 404(前端重复点击 / 网络重试都可能出现)。
+        """
+        row = self.get(db, current_user, customer_id, include_inactive=True)
         row.is_active = False
         db.commit()
         db.refresh(row)

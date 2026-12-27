@@ -233,3 +233,112 @@ def test_create_follow_up_updates_customer(db):
     assert detail["last_follow_up_at"] is not None
     assert detail["next_follow_up_at"] is not None
     assert detail["follow_ups_count"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 软删语义回归(2026-12-27 上线前逐菜单审计发现)
+#
+# 缺陷:`CustomerService.get()` 之前不过滤 `is_active`,于是软删的客户
+# 详情页照样 200、编辑照样成功、跟进照样能加 —— 只有列表过滤了。
+# 「软删」只在列表层生效,等于半删。修法:业务读写路径默认只取未删除的
+# 客户,`include_inactive=True` 只给软删 / 恢复这条「找回」路径用。
+# ---------------------------------------------------------------------------
+
+def _mk_customer(client, headers, user) -> int:
+    """建一个客户,返 id。"""
+    resp = client.post(
+        "/api/v1/customers", headers=headers,
+        json={"name": "softdel", "owner_user_id": user.id},
+    )
+    assert resp.status_code == 201
+    return resp.json()["data"]["id"]
+
+
+def test_soft_deleted_customer_detail_returns_404(db):
+    """软删后 GET /customers/{id} → 404(详情不该再能看到已删客户)。"""
+    t, u = _seed(db)
+    headers = _bearer(u)
+    client = TestClient(app)
+    cid = _mk_customer(client, headers, u)
+
+    assert client.delete(f"/api/v1/customers/{cid}", headers=headers).status_code == 204
+
+    resp = client.get(f"/api/v1/customers/{cid}", headers=headers)
+    assert resp.status_code == 404
+
+
+def test_soft_deleted_customer_update_returns_404(db):
+    """软删后 PUT /customers/{id} → 404(不能继续编辑已删客户)。"""
+    t, u = _seed(db)
+    headers = _bearer(u)
+    client = TestClient(app)
+    cid = _mk_customer(client, headers, u)
+
+    client.delete(f"/api/v1/customers/{cid}", headers=headers)
+
+    resp = client.put(
+        f"/api/v1/customers/{cid}", headers=headers, json={"name": "改个名"},
+    )
+    assert resp.status_code == 404
+
+
+def test_soft_delete_is_idempotent(db):
+    """重复软删同一个客户仍返回 204(前端重复点击 / 网络重试)。"""
+    t, u = _seed(db)
+    headers = _bearer(u)
+    client = TestClient(app)
+    cid = _mk_customer(client, headers, u)
+
+    assert client.delete(f"/api/v1/customers/{cid}", headers=headers).status_code == 204
+    assert client.delete(f"/api/v1/customers/{cid}", headers=headers).status_code == 204
+
+
+def test_restore_brings_soft_deleted_customer_back(db):
+    """软删 → restore → 详情又可读,且列表重新出现。"""
+    t, u = _seed(db)
+    headers = _bearer(u)
+    client = TestClient(app)
+    cid = _mk_customer(client, headers, u)
+
+    client.delete(f"/api/v1/customers/{cid}", headers=headers)
+
+    resp = client.post(f"/api/v1/customers/{cid}/restore", headers=headers, json={})
+    assert resp.status_code == 200
+
+    assert client.get(f"/api/v1/customers/{cid}", headers=headers).status_code == 200
+    listed = client.get("/api/v1/customers", headers=headers).json()
+    assert cid in [row["id"] for row in listed["data"]]
+
+
+def test_soft_deleted_customer_accepts_no_new_follow_up(db):
+    """软删后不能再记跟进(否则会把数据写回用户以为已删的档案)。"""
+    t, u = _seed(db)
+    headers = _bearer(u)
+    client = TestClient(app)
+    cid = _mk_customer(client, headers, u)
+
+    client.delete(f"/api/v1/customers/{cid}", headers=headers)
+
+    resp = client.post(
+        f"/api/v1/customers/{cid}/follow-ups",
+        headers=headers,
+        json={"follow_up_type": "phone", "content": "软删后不该成功"},
+    )
+    assert resp.status_code == 404
+
+
+def test_list_customers_can_include_deleted(db):
+    """GET /customers?is_active=false → 能列出软删客户(前端「已删除」入口)。"""
+    t, u = _seed(db)
+    headers = _bearer(u)
+    client = TestClient(app)
+    cid = _mk_customer(client, headers, u)
+
+    client.delete(f"/api/v1/customers/{cid}", headers=headers)
+
+    active = client.get("/api/v1/customers", headers=headers).json()
+    assert cid not in [row["id"] for row in active["data"]]
+
+    deleted = client.get("/api/v1/customers?is_active=false", headers=headers).json()
+    row = next(r for r in deleted["data"] if r["id"] == cid)
+    assert row["is_active"] is False

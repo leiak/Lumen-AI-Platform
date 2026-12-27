@@ -125,12 +125,15 @@ class FollowUpService:
         payload: FollowUpCreate,
     ) -> CustomerFollowUp:
         """新增跟进。事务内同步更新 customer 聚合字段。"""
-        # 验客户
+        # 验客户 —— **软删的客户不接受新跟进**:客户已经下线,再往它身上
+        # 记跟进等于把数据写回一个用户以为已经删掉的档案(还会顺带把
+        # customer.last_follow_up_at / next_follow_up_at 更新回去)。
         customer = (
             db.query(Customer)
             .filter(
                 Customer.id == customer_id,
                 Customer.tenant_id == current_user.tenant_id,
+                Customer.is_active.is_(True),
             )
             .first()
         )
