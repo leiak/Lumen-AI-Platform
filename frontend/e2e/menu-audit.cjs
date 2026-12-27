@@ -294,13 +294,27 @@ async function main() {
         bodyText.slice(0, 800)
       );
 
-      // 侧边栏真实渲染出的 href(第一个**成功渲染**的页面采集一次)
+      // 侧边栏真实渲染出的菜单项(第一个**成功渲染**的页面采集一次)
       // —— 不能只在第 1 页采:第 1 页导航超时时侧边栏根本没渲染,
       // 采集到空数组会让菜单交叉核对整个失效(2026-12-27 踩过)。
+      //
+      // ⚠️ antd v5 的 MenuItem **不渲染 <a href>**(rc-menu 用
+      // <li role="menuitem">,href 挂在 data-menu-id 上),所以老写法
+      // `aside a[href]` 永远抓不到东西。真实 path 在 data-menu-id 的
+      // 最后一段:「rc-menu-uuid-XXXX-<path>」。
       if (!menuDomHrefs) {
         const hrefs = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('aside a[href], .ant-menu a[href]'))
-            .map((a) => a.getAttribute('href'))
+          Array.from(
+            document.querySelectorAll(
+              'aside [data-menu-id], .ant-menu [data-menu-id]'
+            )
+          )
+            .map((el) => {
+              const id = el.getAttribute('data-menu-id') || '';
+              const i = id.lastIndexOf('-');
+              const p = i >= 0 ? id.slice(i + 1) : '';
+              return p.startsWith('/dashboard') ? p : null;
+            })
             .filter(Boolean)
         );
         if (hrefs.length) menuDomHrefs = hrefs;
