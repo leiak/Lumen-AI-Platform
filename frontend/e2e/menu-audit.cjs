@@ -276,17 +276,36 @@ async function main() {
       // Next dev 首次编译某个路由可能很慢(冷启动 + 磁盘 IO 忙时能到 60s+),
       // 用 domcontentloaded 而不是 load —— 后者要等所有子资源,Next 的 HMR
       // websocket 常常把 'load' 拖到超时。
-      const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-      const status = resp ? resp.status() : 0;
-      await sleep(2500);
-      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-
-      // 关键 DOM:ProLayout 内容区必须渲染出来
-      let hasLayout = true;
-      try {
-        await page.waitForSelector('.ant-pro-layout-content', { timeout: 30000 });
-      } catch {
-        hasLayout = false;
+      //
+      // 整个「导航 + 等内容区渲染」最多跑两轮:Next dev server 偶发把静态
+      // 资源请求打成 net::ERR_EMPTY_RESPONSE(2026-12-27 三轮审计里各有一页
+      // 中招:/dashboard/customer、/dashboard/system/users、/dashboard/mcp ——
+      // 单独复验全部正常渲染)。不重试就会把**环境抖动**当成页面缺陷报
+      // FAIL,污染真实缺陷清单;重试后仍然失败才算真缺陷。
+      let status = 0;
+      let hasLayout = false;
+      for (let attempt = 0; attempt < 2 && !hasLayout; attempt++) {
+        try {
+          const resp = await page.goto(url, {
+            waitUntil: 'domcontentloaded',
+            timeout: 60000,
+          });
+          status = resp ? resp.status() : 0;
+          await sleep(2500);
+          await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+          // 关键 DOM:ProLayout 内容区必须渲染出来
+          await page.waitForSelector('.ant-pro-layout-content', { timeout: 30000 });
+          hasLayout = true;
+        } catch {
+          hasLayout = false;
+          if (attempt === 0) {
+            console.log('→ retry once (dev server 偶发 ERR_EMPTY_RESPONSE)...');
+            server5xx.length = 0;
+            client4xx.length = 0;
+            errors.length = 0;
+            pageErrors.length = 0;
+          }
+        }
       }
       // 页面不能是"404 未找到"文案
       const bodyText = await page.evaluate(() => document.body?.innerText || '');
@@ -302,7 +321,19 @@ async function main() {
       // <li role="menuitem">,href 挂在 data-menu-id 上),所以老写法
       // `aside a[href]` 永远抓不到东西。真实 path 在 data-menu-id 的
       // 最后一段:「rc-menu-uuid-XXXX-<path>」。
+      //
+      // ⚠️ 折叠组的 children 默认**不渲染**(SubMenu 展开时才挂载)——
+      // 必须先把所有 SubMenu 点开,否则未展开那几组的子项会被误报成
+      // 「清单有但侧边栏没有」。
       if (!menuDomHrefs) {
+        await page.evaluate(() => {
+          document
+            .querySelectorAll('.ant-menu-submenu-title')
+            .forEach((el) => {
+              if (el.getAttribute('aria-expanded') === 'false') el.click();
+            });
+        });
+        await sleep(800);
         const hrefs = await page.evaluate(() =>
           Array.from(
             document.querySelectorAll(
@@ -362,11 +393,13 @@ async function main() {
 
   // ---- 5. 菜单交叉核对 ----
   const menuPaths = new Set(MENU.map((m) => m.path));
-  const domOnly = (menuDomHrefs || []).filter((h) => h.startsWith('/dashboard') && !menuPaths.has(h));
-  // 折叠组的 parent 在 DOM 里渲染成 SubMenu,不会成为 a[href] —— 属于预期,
-  // 不能算「清单有但侧边栏没有」。真正的 listOnly 应该是「配了菜单项、
-  // 但点进去侧边栏里找不到对应链接」的情况。
+  // 折叠组的 parent 在 DOM 里渲染成 SubMenu —— 属于预期,不能算「侧边栏
+  // 有但清单没有」(它的 path 就是 parent 的 path)。
   const groupParentPaths = new Set(GROUP_PARENTS.map((m) => m.path));
+  const domOnly = (menuDomHrefs || []).filter(
+    (h) => h.startsWith('/dashboard') && !menuPaths.has(h) && !groupParentPaths.has(h)
+  );
+  // 折叠组的 parent 本来就不会成为可点击项,排除掉。
   const listOnly = [...menuPaths].filter(
     (p) => !(menuDomHrefs || []).includes(p) && !groupParentPaths.has(p)
   );
