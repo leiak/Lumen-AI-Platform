@@ -108,6 +108,8 @@ class Case:
         expect_read_after_delete: tuple[int, ...] = (404, 410),
         post_delete_read: Optional[tuple[str, str]] = None,
         skip: str = "",
+        delete_body: Optional[dict] = None,
+        delete_name: Optional[str] = None,
     ):
         self.name = name
         self.create = create
@@ -119,6 +121,11 @@ class Case:
         self.expect_read_after_delete = expect_read_after_delete
         self.post_delete_read = post_delete_read
         self.skip = skip
+        # 部分端点的 delete 不是「DELETE + id」,而是:
+        #   - 需要请求体(记忆块 invalidate 要 body.reason);
+        #   - 路径参数不是 id 而是业务名(MCP 是 DELETE /mcp/servers/{name})。
+        self.delete_body = delete_body
+        self.delete_name = delete_name
 
 
 def run_case(c: Case, token: str, tag: str) -> dict:
@@ -164,7 +171,9 @@ def run_case(c: Case, token: str, tag: str) -> dict:
     # --- delete ---
     if c.delete and new_id is not None:
         path = c.delete[1].replace("{id}", str(new_id))
-        st, body = _req(c.delete[0], path, token)
+        if c.delete_name:
+            path = path.replace("{name}", c.delete_name)
+        st, body = _req(c.delete[0], path, token, c.delete_body)
         if st not in c.expect_delete_status:
             failures.append(f"delete {path} → {st} (期望 {c.expect_delete_status}) {str(_unwrap(body))[:150]}")
         else:
@@ -201,14 +210,21 @@ def run_case(c: Case, token: str, tag: str) -> dict:
     }
 
 
-def build_cases(tag: str) -> list[Case]:
-    """按真实 API 契约拼装各域的 CRUD 闭环。"""
+def build_cases(tag: str, owner_user_id: int = 0) -> list[Case]:
+    """按真实 API 契约拼装各域的 CRUD 闭环。
+
+    ``owner_user_id`` 是当前登录用户 id —— CRM 客户的销售负责人必填
+    (lumen_schemas/customer.py CustomerCreate.owner_user_id: int)。
+    """
     name = lambda s: f"{PREFIX}-{tag}-{s}"  # noqa: E731
 
     cases = [
         Case(
             "CRM 客户",
-            create=("POST", "/api/v1/customers", {"name": name("客户")}),
+            create=("POST", "/api/v1/customers", {
+                "name": name("客户"),
+                "owner_user_id": owner_user_id,
+            }),
             read=("GET", "/api/v1/customers/{id}"),
             update=("PUT", "/api/v1/customers/{id}", {"name": name("客户-改名")}),
             delete=("DELETE", "/api/v1/customers/{id}"),
@@ -244,8 +260,13 @@ def build_cases(tag: str) -> list[Case]:
             delete=("DELETE", "/api/v1/skills/{id}"),
         ),
         Case(
+            # workflow_json 与 workflow_id 二选一必填(后端 400 "workflow_json is
+            # required")—— 直接传一份最小 workflow_json。
             "工作流模板",
-            create=("POST", "/api/v1/workflow-templates/", {"name": name("模板")}),
+            create=("POST", "/api/v1/workflow-templates/", {
+                "name": name("模板"),
+                "workflow_json": {"nodes": [], "edges": []},
+            }),
             read=("GET", "/api/v1/workflow-templates/{id}"),
             delete=("DELETE", "/api/v1/workflow-templates/{id}"),
         ),
@@ -253,7 +274,8 @@ def build_cases(tag: str) -> list[Case]:
             "公众号排版模板",
             create=("POST", "/api/v1/wx-publisher/templates/", {
                 "name": name("排版"),
-                "category": "default",
+                # 枚举:minimal / tech / magazine / literary / business
+                "category": "minimal",
                 "html_body": "<p>hello</p>",
                 "css_variables": {},
             }),
@@ -273,13 +295,15 @@ def build_cases(tag: str) -> list[Case]:
             delete=("DELETE", "/api/v1/wx-publisher/accounts/{id}"),
         ),
         Case(
+            # MCP 的注销端点是 DELETE /mcp/servers/{name}(按业务名,不是 id)。
             "MCP Server",
             create=("POST", "/api/v1/mcp/servers", {
                 "name": name("srv"),
                 "url": "http://127.0.0.1:8765/mcp",
             }),
             read=("GET", "/api/v1/mcp/servers"),
-            delete=("DELETE", "/api/v1/mcp/servers/{id}"),
+            delete=("DELETE", "/api/v1/mcp/servers/{name}"),
+            delete_name=name("srv"),
         ),
         Case(
             "模型配置",
@@ -311,14 +335,17 @@ def build_cases(tag: str) -> list[Case]:
             delete=("DELETE", "/api/v1/users/{id}"),
         ),
         Case(
+            # 列表端点 scope 是必填 query 参数;失效端点是 POST + body.reason
+            # (记忆块只 invalidate 不删行 —— 保持可审计)。
             "记忆块",
             create=("POST", "/api/v1/memory/blocks", {
                 "scope": "user",
                 "label": name("mem"),
                 "content": "e2e crud smoke content",
             }),
-            read=("GET", "/api/v1/memory/blocks"),
+            read=("GET", "/api/v1/memory/blocks?scope=user&include_inactive=true"),
             delete=("POST", "/api/v1/memory/blocks/{id}/invalidate"),
+            delete_body={"reason": "e2e crud smoke cleanup"},
         ),
         Case(
             "风格 Playbook",
@@ -374,8 +401,16 @@ def main() -> int:
         return 2
     print(f"✅ 登录成功 ({args.username})")
 
+    # 当前用户 id —— CRM 客户的 owner_user_id 必填,取自己的 id 最稳。
+    _st, _me = _req("GET", "/api/v1/auth/me", token)
+    owner_user_id = 0
+    _me_data = _unwrap(_me)
+    if isinstance(_me_data, dict) and isinstance(_me_data.get("id"), int):
+        owner_user_id = _me_data["id"]
+    print(f"   当前用户 id = {owner_user_id}")
+
     tag = uuid.uuid4().hex[:8]
-    cases = build_cases(tag)
+    cases = build_cases(tag, owner_user_id)
     if args.only:
         cases = [c for c in cases if args.only in c.name]
 
