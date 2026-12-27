@@ -25,6 +25,7 @@ import {
   DatabaseOutlined,
   DashboardOutlined,
   HistoryOutlined,
+  ExperimentOutlined,
 } from "@ant-design/icons";
 import { ProLayout } from "@ant-design/pro-components";
 import zhCN from "antd/locale/zh_CN";
@@ -74,10 +75,23 @@ const menuItems = [
       { path: "/dashboard/customer/settings", name: "字段管理" },
     ],
   },
+  // M39 P2-5 —— 多代理团队拆 parent + children。
+  // 折叠组三铁律(见上面「客户管理」组的注释):
+  //   1. parent 带 children 时点父标题只展开不跳转 → 团队对话页必须
+  //      作为 children[0] 单列一份,否则 /dashboard/agent/team 失联;
+  //   2. parent 与 children[0] 同 path → 必须给 parent 专属 key,
+  //      否则 rc-menu 报 "Duplicated key"。
+  // 新增「运行记录」子页 —— 团队 run 的 SSE 执行流 / HiTL 审批 / 时间旅行
+  // 这条新链路的前端入口,之前完全没有侧边栏入口。
   {
     path: "/dashboard/agent/team",
+    key: "agent-team-group",
     name: "多代理团队",
     icon: <TeamOutlined />,
+    children: [
+      { path: "/dashboard/agent/team", name: "团队对话" },
+      { path: "/dashboard/agent/team/runs", name: "运行记录" },
+    ],
   },
   {
     path: "/dashboard/chat",
@@ -85,11 +99,17 @@ const menuItems = [
     icon: <MessageOutlined />,
   },
   // M32 公众号助手 — placed between Chat and Image Generation (运营工具聚集).
+  // M32 公众号助手 — placed between Chat and Image Generation (运营工具聚集).
+  // 铁律见「客户管理」组的注释:parent 带 children 时点父标题不跳转,parent
+  // 自己的页面(/dashboard/wx-publisher 总览)必须作为 children[0] 单列一份,
+  // 否则这个 URL 在侧边栏里没有任何入口;parent 配专属 key 避免 Duplicated key。
   {
     path: "/dashboard/wx-publisher",
+    key: "wx-publisher-group",
     name: "公众号助手",
     icon: <SendOutlined />,
     children: [
+      { path: "/dashboard/wx-publisher", name: "总览" },
       { path: "/dashboard/wx-publisher/drafts", name: "草稿管理" },
       { path: "/dashboard/wx-publisher/templates", name: "排版模板" },
       { path: "/dashboard/wx-publisher/materials", name: "素材库" },
@@ -111,6 +131,9 @@ const menuItems = [
       { path: "/dashboard/videos", name: "视频" },
       { path: "/dashboard/tts", name: "音频" },
       { path: "/dashboard/subtitles", name: "字幕" },
+      // 文档生成(Word 导出)—— 之前有 page.tsx 但侧边栏完全没入口,
+      // 上线后用户根本找不到(2026-12-27 逐菜单审计发现)。
+      { path: "/dashboard/document", name: "文档生成" },
     ],
   },
   // M33 智能问数(Text2SQL) — placed between Image Generation and Memory
@@ -173,6 +196,24 @@ const menuItems = [
       { path: "/dashboard/workflow/versions", name: "版本快照" },
     ],
   },
+  // 模型训练(NLP 标注 / 分类 / 问答 + 视觉分类 / 图像)—— 整块功能此前
+  // 完全没有侧边栏入口,6 个 page.tsx 用户一个都点不到。
+  // 铁律见「客户管理」组的注释:parent 与 children[0] 同 path → parent
+  // 必须配专属 key,否则 rc-menu 报 Duplicated key。
+  {
+    path: "/dashboard/training/nlp",
+    key: "training-group",
+    name: "模型训练",
+    icon: <ExperimentOutlined />,
+    children: [
+      { path: "/dashboard/training/nlp", name: "NLP 训练中心" },
+      { path: "/dashboard/training/nlp/annotation", name: "标注" },
+      { path: "/dashboard/training/nlp/classification", name: "文本分类" },
+      { path: "/dashboard/training/nlp/qa", name: "问答对" },
+      { path: "/dashboard/training/vision/classification", name: "视觉分类" },
+      { path: "/dashboard/training/vision/image", name: "图像训练" },
+    ],
+  },
   {
     path: "/dashboard/mcp",
     name: "MCP",
@@ -217,6 +258,19 @@ const menuItems = [
         path: "/dashboard/system/settings",
         name: "系统设置",
         icon: <SettingOutlined />,
+      },
+      // 管理员技能库 —— 之前有 page.tsx 但这个组里没挂,用户点不到
+      // (2026-12-27 逐菜单审计发现)。
+      {
+        path: "/dashboard/system/skills",
+        name: "技能管理",
+        icon: <AppstoreOutlined />,
+      },
+      // 内置 playbook(风格模板)—— 同上,之前无入口。
+      {
+        path: "/dashboard/system/playbooks",
+        name: "风格模板",
+        icon: <FileTextOutlined />,
       },
       {
         path: "/dashboard/external-apps",
