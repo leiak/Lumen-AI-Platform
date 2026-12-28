@@ -46,7 +46,17 @@ services:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      # 非正常关机(Docker Desktop 重启 / 宿主断电)后 MySQL 要跑
+      # XA crash recovery 才 ready —— 2026-12-28 冷启动实测 ~100 秒
+      # (13:20:15 启动 → 13:22:03 "ready for connections")。
+      #
+      # 原来的 retries:5 窗口只有 ≈50 秒,恢复慢一点就直接判 unhealthy,
+      # 然后 backend 的 depends_on: service_healthy 永远等不到 →
+      # `docker compose up` 报 "dependency mysql failed to start",
+      # 整个栈起不来。start_period 期间失败不计入 unhealthy,
+      # retries 放大到 30 给出 5 分钟窗口,覆盖 XA recovery。
+      start_period: 60s
+      retries: 30
 
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.12.0
@@ -64,7 +74,15 @@ services:
       test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -q '\"status\":\"green\"\\|\"status\":\"yellow\"'"]
       interval: 30s
       timeout: 10s
-      retries: 5
+      # ES 冷启动要从磁盘恢复 index(2026-12-28 实测 90 个 index,
+      # red → green 用了 ~3 分钟),期间 cluster health 是 red → 探针不过。
+      #
+      # 原 retries:5 窗口 ≈150 秒 < 实际恢复耗时 → 冷启动时
+      # `docker compose up` 报 "dependency elasticsearch failed to start",
+      # backend / celery 起不来。start_period 期间失败不计入 unhealthy,
+      # retries 放大到 30 给出 ~15 分钟窗口。
+      start_period: 120s
+      retries: 30
 
   redis:
     image: redis:7-alpine
@@ -180,6 +198,21 @@ services:
         condition: service_healthy
       elasticsearch:
         condition: service_healthy
+    # 后端就绪探针 —— 用已有的 /startup 端点(它返回 503 表示
+    # lifespan startup 还没跑完:60+ ensure_* 迁移 + scheduler 启动)。
+    #
+    # 为什么必须加:`uvicorn --reload` 的 reloader 父进程在 worker 崩溃后
+    # 仍然活着 → 容器状态一直是 "Up" 但端口不监听,没有 healthcheck
+    # 根本发现不了(2026-12-28 冷启动实测踩到)。有了 healthcheck,
+    # `docker compose ps` 能看出后端是不是真的在服务,
+    # 前端也能 depends_on: service_healthy 等它真的就绪再起。
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:11335/startup', timeout=10).status == 200 else 1)\""]
+      interval: 15s
+      timeout: 15s
+      # 启动要走 60+ ensure_* 迁移(冷启动实测 ~100 秒),给足窗口
+      start_period: 180s
+      retries: 20
     restart: unless-stopped
 
   frontend:
@@ -213,7 +246,12 @@ services:
       # 性能极差,故保留 named volume;业务持久化数据统一在 DATA_ROOT。
       - frontend_node_modules:/app/node_modules
     depends_on:
-      - backend
+      # 等后端**真的就绪**(不是"容器起来了"),而是等它的 /startup
+      # 探针返 200 —— 探针覆盖了 lifespan startup(60+ ensure_* 迁移)。
+      # 之前只写 `- backend` 表示"容器启动了就继续",前端会在后端还在
+      # 跑迁移时就把流量打过去,拿到 502/503。
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
   frontend_prod:
@@ -250,7 +288,12 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
-      - backend
+      # 等后端**真的就绪**(不是"容器起来了"),而是等它的 /startup
+      # 探针返 200 —— 探针覆盖了 lifespan startup(60+ ensure_* 迁移)。
+      # 之前只写 `- backend` 表示"容器启动了就继续",前端会在后端还在
+      # 跑迁移时就把流量打过去,拿到 502/503。
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
   frontend_overview:
@@ -288,7 +331,12 @@ services:
       # 性能极差,故保留 named volume(与 frontend 同理)。
       - frontend_overview_node_modules:/app/node_modules
     depends_on:
-      - backend
+      # 等后端**真的就绪**(不是"容器起来了"),而是等它的 /startup
+      # 探针返 200 —— 探针覆盖了 lifespan startup(60+ ensure_* 迁移)。
+      # 之前只写 `- backend` 表示"容器启动了就继续",前端会在后端还在
+      # 跑迁移时就把流量打过去,拿到 502/503。
+      backend:
+        condition: service_healthy
     restart: unless-stopped
 
   prometheus:
