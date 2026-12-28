@@ -38,6 +38,7 @@ class AggregateService:
         from lumen_models.workflow import Workflow
         from lumen_models.chat import Message
         from lumen_services.logging_service import AuditLog
+        from lumen_models.llm_call_log import LLMCallLog
         from datetime import datetime
         from sqlalchemy import distinct, func
 
@@ -53,14 +54,17 @@ class AggregateService:
         total_chunks = self.db.query(DocumentChunk).count()
         total_chat_messages = self.db.query(Message).count()
 
-        # AI 调用:基于 audit_logs,resource_type 限定 llm_call / chat
-        ai_filter = [
-            AuditLog.created_at >= since,
-            AuditLog.resource_type.in_(["llm_call", "chat"]),
-        ]
-        ai_calls = self.db.query(AuditLog).filter(*ai_filter).count()
-        ai_errors = self.db.query(AuditLog).filter(
-            *ai_filter, AuditLog.status == "failure"
+        # AI 调用:基于 llm_call_logs(真正的 LLM 调用流水表)。
+        #
+        # ⚠️ 之前查的是 audit_logs 的 ``resource_type IN ('llm_call','chat')``
+        # —— 但项目从来不往 audit_logs 写这两种 resource_type(实测只有
+        # 'external_app'),LLM 调用流水全在 llm_call_logs。结果就是大屏
+        # 「AI 调用 (24h)」恒为 0、趋势图与「按模型拆分」恒空 —— 用户
+        # 会误判成平台从没调过模型。2026-12-28 大屏验收时发现。
+        ai_filter = [LLMCallLog.created_at >= since]
+        ai_calls = self.db.query(LLMCallLog).filter(*ai_filter).count()
+        ai_errors = self.db.query(LLMCallLog).filter(
+            *ai_filter, LLMCallLog.status == "failure"
         ).count()
         ai_error_rate = (ai_errors / ai_calls) if ai_calls > 0 else 0.0
 
@@ -74,11 +78,11 @@ class AggregateService:
 
         # top_tenants: 按 AI 调用数倒排,前 5
         top_rows = (
-            self.db.query(AuditLog.tenant_id, func.count(AuditLog.id).label("c"))
+            self.db.query(LLMCallLog.tenant_id, func.count(LLMCallLog.id).label("c"))
             .filter(*ai_filter)
-            .filter(AuditLog.tenant_id.isnot(None))
-            .group_by(AuditLog.tenant_id)
-            .order_by(func.count(AuditLog.id).desc())
+            .filter(LLMCallLog.tenant_id.isnot(None))
+            .group_by(LLMCallLog.tenant_id)
+            .order_by(func.count(LLMCallLog.id).desc())
             .limit(5)
             .all()
         )
@@ -99,7 +103,7 @@ class AggregateService:
             "ai_errors": ai_errors,
             "ai_error_rate": round(ai_error_rate, 4),
             "top_tenants": top_tenants,
-            "data_source_note": "AI 调用统计基于 audit_logs 近似聚合",
+            "data_source_note": "AI 调用统计基于 llm_call_logs 聚合",
         }
 
     def knowledge_summary(self, window: timedelta) -> dict:
@@ -142,7 +146,7 @@ class AggregateService:
         }
 
     def ai_calls_series(self, window: timedelta, granularity: str) -> dict:
-        from lumen_services.logging_service import AuditLog
+        from lumen_models.llm_call_log import LLMCallLog
         from sqlalchemy import func, case
         from datetime import datetime
 
@@ -151,21 +155,20 @@ class AggregateService:
 
         # 时间桶: MySQL DATE_FORMAT 桶(粒度参数未识别时回退到 hour)
         bucket_dispatch = {
-            "minute": func.date_format(AuditLog.created_at, "%Y-%m-%d %H:%i:00"),
-            "hour": func.date_format(AuditLog.created_at, "%Y-%m-%d %H:00:00"),
-            "day": func.date(AuditLog.created_at),
+            "minute": func.date_format(LLMCallLog.created_at, "%Y-%m-%d %H:%i:00"),
+            "hour": func.date_format(LLMCallLog.created_at, "%Y-%m-%d %H:00:00"),
+            "day": func.date(LLMCallLog.created_at),
         }
         bucket_expr = bucket_dispatch.get(granularity, bucket_dispatch["hour"])
 
         rows = (
             self.db.query(
                 bucket_expr.label("ts"),
-                func.count(AuditLog.id).label("calls"),
-                func.sum(case((AuditLog.status == "failure", 1), else_=0)).label("errors"),
-                func.avg(AuditLog.duration_ms).label("avg_ms"),
+                func.count(LLMCallLog.id).label("calls"),
+                func.sum(case((LLMCallLog.status == "failure", 1), else_=0)).label("errors"),
+                func.avg(LLMCallLog.duration_ms).label("avg_ms"),
             )
-            .filter(AuditLog.created_at >= since)
-            .filter(AuditLog.resource_type.in_(["llm_call", "chat"]))
+            .filter(LLMCallLog.created_at >= since)
             .group_by("ts")
             .order_by("ts")
             .all()
@@ -181,19 +184,19 @@ class AggregateService:
             for r in rows
         ]
 
-        # by_model: 从 details JSON 提取(MySQL JSON_EXTRACT + JSON_UNQUOTE)
-        model_expr = func.json_unquote(func.json_extract(AuditLog.details, "$.model"))
+        # by_model: llm_call_logs.model_name 是普通列,直接 group by
+        # (之前从 audit_logs.details JSON 里抽 "$.model" —— 那张表里
+        #  压根没有 LLM 记录,这个拆分恒为空)
         by_model_rows = (
             self.db.query(
-                model_expr.label("model"),
-                func.count(AuditLog.id).label("calls"),
-                func.sum(case((AuditLog.status == "failure", 1), else_=0)).label("errors"),
-                func.avg(AuditLog.duration_ms).label("avg_ms"),
+                LLMCallLog.model_name.label("model"),
+                func.count(LLMCallLog.id).label("calls"),
+                func.sum(case((LLMCallLog.status == "failure", 1), else_=0)).label("errors"),
+                func.avg(LLMCallLog.duration_ms).label("avg_ms"),
             )
-            .filter(AuditLog.created_at >= since)
-            .filter(AuditLog.resource_type.in_(["llm_call", "chat"]))
+            .filter(LLMCallLog.created_at >= since)
             .group_by("model")
-            .order_by(func.count(AuditLog.id).desc())
+            .order_by(func.count(LLMCallLog.id).desc())
             .limit(10)
             .all()
         )
@@ -265,7 +268,6 @@ class AggregateService:
         from lumen_models.tenant import Tenant
         from lumen_models.user import User
         from lumen_models.chat import Conversation, Message
-        from lumen_services.logging_service import AuditLog
         from sqlalchemy import func
         from datetime import datetime
 
@@ -282,13 +284,19 @@ class AggregateService:
             [{"ts": since.isoformat() + "Z", "count": user_count}] if user_count > 0 else []
         )
 
-        # top_active_tenants: 按 audit_logs 数倒排
+        # top_active_tenants: 按 AI 调用数倒排。
+        # ⚠️ 前端渲染的是「Tenant#N · calls M」,calls 语义 = AI 调用,
+        # 所以口径必须跟 overview.top_tenants 一样走 llm_call_logs;
+        # 之前用 audit_logs(只有 external_app 类操作审计)算出来的数
+        # 跟「大屏别处的 AI 调用数」对不上。
+        from lumen_models.llm_call_log import LLMCallLog
+
         top_rows = (
-            self.db.query(AuditLog.tenant_id, func.count(AuditLog.id).label("c"))
-            .filter(AuditLog.created_at >= since)
-            .filter(AuditLog.tenant_id.isnot(None))
-            .group_by(AuditLog.tenant_id)
-            .order_by(func.count(AuditLog.id).desc())
+            self.db.query(LLMCallLog.tenant_id, func.count(LLMCallLog.id).label("c"))
+            .filter(LLMCallLog.created_at >= since)
+            .filter(LLMCallLog.tenant_id.isnot(None))
+            .group_by(LLMCallLog.tenant_id)
+            .order_by(func.count(LLMCallLog.id).desc())
             .limit(5)
             .all()
         )
