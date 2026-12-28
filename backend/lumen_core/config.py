@@ -71,6 +71,15 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = "mysql+pymysql://ai_user:ai_password@localhost:3306/ai_platform"
 
+    # 启动时等待数据库就绪的最长秒数。
+    #
+    # 背景:compose 的 depends_on: service_healthy 只在容器首次创建时生效;
+    # Docker Desktop / 宿主重启后所有容器一起起来,MySQL 还在跑 XA crash
+    # recovery(实测 ~100 秒)而后端已经跑了 → 迁移抛连接错误 → worker 死,
+    # 而 `uvicorn --reload` 的父进程还活着 → 容器 "Up" 但端口不监听。
+    # 应用启动前先等数据库(退避重试),超时才放弃。
+    DB_WAIT_TIMEOUT_SECONDS: float = 300.0
+
     # Ollama (for embeddings and chat)
     OLLAMA_API_BASE: str = "http://localhost:11434"
     OLLAMA_EMBEDDING_MODEL: str = "nomic-embed-text"

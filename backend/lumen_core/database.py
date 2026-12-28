@@ -14,6 +14,73 @@ engine = create_engine(
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
+def wait_for_database(
+    *,
+    timeout_seconds: float = 300.0,
+    initial_delay_seconds: float = 2.0,
+    max_delay_seconds: float = 15.0,
+) -> bool:
+    """Block until the database answers a trivial query; return False on timeout.
+
+    用途:应用启动(``lumen_main._lifespan``)在跑 ``ensure_*`` 迁移**之前**
+    先等数据库就绪。
+
+    为什么需要:``docker compose`` 的 ``depends_on: condition: service_healthy``
+    只在**容器首次创建**时生效。Docker Desktop / 宿主重启后所有容器会被
+    一起拉起来,**不重新遵守依赖顺序也不等健康** —— 此时后端往往比 MySQL
+    先跑起来,而 MySQL 还在做 XA crash recovery(实测 ~100 秒)。
+
+    没有这个等待时,后端的 lifespan 直接抛
+    ``OperationalError: (2003, "Can't connect to MySQL server")``,
+    worker 进程死掉;但容器里跑的是 ``uvicorn --reload`` —— reloader 父进程
+    还活着,容器状态一直是 "Up",端口却不监听。Docker 的
+    ``restart: unless-stopped`` 只在**进程退出**时触发,这里进程没退出,
+    于是整个后端**静默死掉**,只能人工 ``docker compose restart backend``。
+
+    这里改成"等 + 退避重试",让后端在数据库就绪后自动恢复,不需要人工介入。
+
+    Args:
+        timeout_seconds: 最长等待秒数,超时返回 False(由调用方决定是否放弃)。
+        initial_delay_seconds: 首次重试前的等待秒数。
+        max_delay_seconds: 退避上限秒数。
+
+    Returns:
+        True = 数据库已就绪;False = 超时仍未就绪。
+    """
+    import logging
+    import time
+
+    logger = logging.getLogger(__name__)
+    deadline = time.monotonic() + timeout_seconds
+    delay = initial_delay_seconds
+    attempt = 0
+
+    while True:
+        attempt += 1
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            if attempt > 1:
+                logger.info(
+                    "数据库已就绪(重试 %d 次后成功)", attempt - 1,
+                )
+            return True
+        except Exception as exc:  # noqa: BLE001 —— 任何连接异常都重试
+            if time.monotonic() >= deadline:
+                logger.error(
+                    "等待数据库超时(%.0f 秒,尝试 %d 次): %s",
+                    timeout_seconds, attempt, exc,
+                )
+                return False
+            logger.warning(
+                "数据库还没就绪(第 %d 次尝试,%.1f 秒后重试): %s",
+                attempt, delay, exc,
+            )
+            time.sleep(delay)
+            # 指数退避,但不超过上限
+            delay = min(delay * 2, max_delay_seconds)
+
+
 class Base(DeclarativeBase):
     """Declarative base for every ORM model in the project.
 

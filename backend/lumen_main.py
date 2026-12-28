@@ -853,6 +853,27 @@ async def _lifespan(app: FastAPI):
         # 未知值兜底走 json,避免 typo 静默走默认中文
         setup_json_logging(level=settings.LOG_LEVEL)
 
+    # 0. 等数据库就绪 —— 迁移之前必须先确认能连上。
+    #
+    # 为什么:compose 的 depends_on: service_healthy 只在**容器首次创建**时
+    # 生效;Docker Desktop / 宿主重启后所有容器一起起来,不重新遵守依赖
+    # 顺序。此时 MySQL 往往还在跑 XA crash recovery(实测 ~100 秒),
+    # 后端 lifespan 里的 ensure_* 迁移会直接抛
+    # "Can't connect to MySQL server" → worker 进程死掉,而容器里跑的是
+    # `uvicorn --reload`(reloader 父进程还活着)→ 容器状态永远 "Up"、
+    # 端口不监听,Docker 的 restart 策略也不触发(进程没退出)。
+    # 表现就是"后端莫名其妙全没了,只能人工 restart"。
+    #
+    # 这里改成"等 + 退避重试",数据库就绪后自动恢复,不需要人工介入。
+    # 超时(默认 300 秒)才放弃 —— 放弃后 lifespan 抛错,进程退出,
+    # 这时 Docker 的 restart: unless-stopped 才会接手重启。
+    from lumen_core.database import wait_for_database
+
+    if not wait_for_database(timeout_seconds=settings.DB_WAIT_TIMEOUT_SECONDS):
+        raise RuntimeError(
+            f"数据库在 {settings.DB_WAIT_TIMEOUT_SECONDS:.0f} 秒内未就绪,放弃启动",
+        )
+
     # 1. 60+ ensure_* 迁移 + dev seed —— 集中到 _run_ensure_migrations()。
     # 顺序约束(M38.4 multimodal configs 表先建 / M39 agent_team_runs 表
     # 先建 / M32 wx_* 6 张表等)集中在本函数内维护,review 一眼看完。
