@@ -30,7 +30,12 @@ ARG NEXT_PUBLIC_API_URL=http://localhost:11335/api/v1
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 
 # rewrites() 的代理目标同理在 build 期写进 routes-manifest。
-ARG API_PROXY_TARGET=http://host.docker.internal:11335
+#
+# 默认走 compose 内部服务名 `backend:11335`(容器到容器直连)。
+# 不用 host.docker.internal:11335 —— 那条是「容器 → host 网关 →
+# docker-proxy → backend」的回流路径,实测并发请求下 Next 代理会判成
+# ETIMEDOUT 并返 500(2026-12-28 大屏验收时发现)。
+ARG API_PROXY_TARGET=http://backend:11335
 ENV API_PROXY_TARGET=$API_PROXY_TARGET
 
 ENV NEXT_TELEMETRY_DISABLED=1

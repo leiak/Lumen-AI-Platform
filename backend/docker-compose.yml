@@ -185,8 +185,15 @@ services:
   frontend:
     # 2026-09-29 前后端 docker 化(dev 模式):next dev,代码靠 bind mount 进来。
     # Next.js 15 默认监听 0.0.0.0 不需要 -H override。
-    # API_PROXY_TARGET 让 next.config.js rewrites() 走 host.docker.internal:11335
-    # (容器内 127.0.0.1 不是 host 上的 backend)。
+    # API_PROXY_TARGET 让 next.config.js rewrites() 走 docker 网络里的
+    # backend 服务(容器内 127.0.0.1 不是 host 上的 backend)。
+    #
+    # ⚠️ 用 `backend:11335` 而不是 `host.docker.internal:11335`:
+    # 后者是「容器 → host 网关 → docker-proxy → backend 容器」的**回流**
+    # 路径,实测并发打 10 个代理请求时有 1 个被 Next dev 代理判成
+    # ETIMEDOUT(代理侧返 500),而同一时刻直连后端只要 15~25ms。
+    # 走 compose 内部服务名是容器到容器的直连,没有回流,稳。
+    # (客户端 axios 走 NEXT_PUBLIC_API_URL 直连 host:11335,不受影响。)
     # /app/node_modules 用 named volume frontend_node_modules 保留,
     # 防止 bind mount host frontend/ 时把容器内 npm install 的清掉。
     build:
@@ -197,7 +204,7 @@ services:
       - "11334:11334"
     environment:
       - NEXT_PUBLIC_API_URL=http://localhost:11335/api/v1
-      - API_PROXY_TARGET=http://host.docker.internal:11335
+      - API_PROXY_TARGET=http://backend:11335
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -229,7 +236,9 @@ services:
       dockerfile: Dockerfile.prod
       args:
         NEXT_PUBLIC_API_URL: http://localhost:11335/api/v1
-        API_PROXY_TARGET: http://host.docker.internal:11335
+        # 同 frontend(dev) 的理由:走 compose 内部服务名,避免
+        # host.docker.internal 回流路径在并发下被代理判成 ETIMEDOUT(500)。
+        API_PROXY_TARGET: http://backend:11335
     container_name: lumen-platform-frontend-prod
     profiles:
       - prod
