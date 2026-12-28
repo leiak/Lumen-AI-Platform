@@ -56,9 +56,19 @@ function check(cond, msg) {
   await page.screenshot({ path: path.join(OUT_DIR, '01-login.png') });
 
   // --- 2. 未登录访问大屏 → 401 → 跳回登录页 ---
+  //
+  // ⚠️ 不能用固定 waitForTimeout 判定:Next dev **冷编译**一个页面可能
+  // 要 20~60 秒(容器里首次编译 `/` 实测 56s),redirect 是编译完成 +
+  // 客户端发起 /screen/* 请求拿到 401 之后才发生的。固定等 5s 会
+  // 在冷编译场景下假红。
   await page.goto(`${SCREEN}/`, { waitUntil: 'domcontentloaded', timeout: 120000 });
-  await page.waitForTimeout(5000);
-  const redirectedToLogin = page.url().includes('/login');
+  let redirectedToLogin = false;
+  try {
+    await page.waitForURL(/\/login/, { timeout: 60000 });
+    redirectedToLogin = true;
+  } catch {
+    redirectedToLogin = page.url().includes('/login');
+  }
   check(redirectedToLogin, `未登录访问大屏被挡回登录页(实际 URL: ${page.url()})`);
   await page.screenshot({ path: path.join(OUT_DIR, '02-anon-redirect.png') });
 
@@ -75,7 +85,13 @@ function check(cond, msg) {
 
   // --- 4. 大屏主页面 ---
   await page.goto(`${SCREEN}/`, { waitUntil: 'domcontentloaded', timeout: 120000 });
-  await page.waitForTimeout(8000);
+  // 等面板真的渲染出来(Next dev 冷编译可能几十秒,固定 sleep 不可靠)
+  await page
+    .waitForFunction(() => document.querySelectorAll('.panel-title').length >= 6, null, {
+      timeout: 60000,
+    })
+    .catch(() => {});
+  await page.waitForTimeout(2000);
 
   const kpiLabels = ['租户数', '活跃租户', '用户数', 'Agent 数', '工作流', 'AI 调用 (24h)'];
   const bodyText = await page.textContent('body');
@@ -118,7 +134,13 @@ function check(cond, msg) {
 
   // --- 5. /overview 兼容路由 ---
   await page.goto(`${SCREEN}/overview`, { waitUntil: 'domcontentloaded', timeout: 120000 });
-  await page.waitForTimeout(6000);
+  // 同样要等面板渲染(该路由在 Next dev 下要单独冷编译一次)
+  await page
+    .waitForFunction(() => document.querySelectorAll('.panel-title').length >= 6, null, {
+      timeout: 60000,
+    })
+    .catch(() => {});
+  await page.waitForTimeout(2000);
   const ovText = await page.textContent('body');
   check(ovText.includes('租户数'), '/overview 兼容路由渲染出同一套大屏');
   await page.screenshot({ path: path.join(OUT_DIR, '04-screen-overview.png'), fullPage: true });
