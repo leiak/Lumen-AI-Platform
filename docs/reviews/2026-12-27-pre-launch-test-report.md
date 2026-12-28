@@ -3,6 +3,8 @@
 > 日期:2026-12-27
 > 范围:后端 API + 前端全部菜单 + 核心写链路
 > 结论:**有条件放行** —— 已修完本轮发现的全部缺陷;剩余未验项见 §6,上线待办见 §7。
+>
+> **2026-12-28 补充**:大屏子项目(11337)已纳入 docker 编排并逐屏验收完毕(见 §2.4),期间挖出并修掉 3 个缺陷(§3.8 / §3.9 / §3.10)。
 
 ---
 
@@ -17,6 +19,7 @@
 | L3 API 冒烟 | `backend/scripts/smoke_api.py` | OpenAPI 驱动的每个 GET 端点 | 否(只打不存在的 id) |
 | L4 API CRUD 闭环 | `backend/scripts/crud_smoke.py` | 14 个功能域的写链路 | 是(带 `E2E-CRUD-` 前缀,事后清理) |
 | L5 浏览器逐菜单 | `frontend/e2e/menu-audit.cjs` | 侧边栏 57 个页面逐个打开 | 否(只 GET) |
+| L6 大屏逐屏 | `frontend/e2e/verify-overview-screen.cjs` | 大屏子项目(11337)登录 → KPI → 面板 → 图表 → 时间范围切换 | 否(只 GET) |
 
 L5 的判定标准:
 
@@ -29,6 +32,7 @@ L5 的判定标准:
 
 - `backend/scripts/cleanup_e2e_data.py` —— 扫 `E2E-` / `FIXCHECK` / `SMOKE-` 前缀行,批量清理测试残留(避免污染 dev DB 触发假失败)
 - `frontend/e2e/verify-customer-softdelete.cjs` —— 关键写链路的浏览器端到端验证
+- `frontend/e2e/verify-overview-screen.cjs` —— 大屏子项目的端到端验收(L6)
 
 ---
 
@@ -39,6 +43,7 @@ L5 的判定标准:
 | L3 API 冒烟 | **295 GREEN / 0 RED / 1 YELLOW** | YELLOW 是 storage local 的 410 设计行为 |
 | L4 CRUD 闭环 | **14 / 14 PASS** | 14 个功能域 create→read→update→delete→restore 全绿 |
 | L5 逐菜单审计 | **57 / 57 PASS**(dev + prod 两个环境各跑一遍) | 0 FAIL,0 WARN |
+| L6 大屏逐屏 | **全部通过**(见 §2.4) | 全部断言通过,0 个 5xx |
 | L1 后端 pytest | 见 §2.1 | — |
 | L2 前端 vitest | 见 §2.2 | — |
 | 静态检查 | mypy **0 error** / tsc **0 error** / ruff pass | — |
@@ -113,6 +118,37 @@ node e2e/menu-audit.cjs --base http://127.0.0.1:11336
 
 首轮 prod 跑出 2 条 FAIL(`/dashboard/chat`、`/dashboard/memory`,均为「页面显示 404 文案」),排查后确认是**审计脚本自身的假阳性**,不是产品缺陷:会话 ID `m15chatuuid548404f08c` 里含 "404" 子串,被裸的 `/404/` 正则命中。已把判定收紧为 `(?<![\w-])404(?![\w-])`(404 必须是独立数字 token),重跑 57/57 全绿。
 
+2026-12-28 大屏补测后又重建了一次 prod 镜像(代理目标改成 compose 内部服务名,见 §3.9),重建后 prod 环境 L5 复验**仍是 57 / 57 PASS**。
+
+---
+
+### 2.4 大屏子项目验收(11337)
+
+大屏是**独立子项目**(`frontend-overview/`),不在主前端的侧边栏里 —— 所以 §2 的 L5 逐菜单审计扫不到它,之前完全没验过。
+
+2026-12-28 补跑 L6(`frontend/e2e/verify-overview-screen.cjs`),全部断言通过:
+
+| 环节 | 结果 |
+|------|------|
+| `/login` 表单(用户名 / 密码 / 登录按钮) | ✓ |
+| 未登录访问 `/` → 后端 401 → 前端自动跳回 `/login` | ✓ |
+| 登录成功 → `access_token` 写入 localStorage → 跳离登录页 | ✓ |
+| 6 张 KPI 卡 | ✓ 全部有真实数字(见下) |
+| 12 个面板渲染 | ✓ |
+| 图表 canvas | ✓ 5 个 |
+| `/overview` 兼容路由 | ✓ 渲染同一套大屏 |
+| 时间范围切换(1h / 24h / 7d / 30d) | ✓ 切到 7d 后重新取数、选中态正确 |
+| 全程 5xx | ✓ 0 条 |
+| console error | ✓ 0 条(1 条 antd v5 + React 19 兼容警告,单独归类,见 §7) |
+
+KPI 实测值(修复后):租户数 634、活跃租户 16、用户数 972、Agent 数 1,452、工作流 134、**AI 调用 (24h) 183**。
+
+后端 5 个 `/screen/*` 端点逐个直连复核,全部返回真实数据:`/overview`、`/ai-calls`(series + by_model)、`/knowledge`、`/workflows`、`/tenants-users`。
+
+> 坑:antd v5 的 `Segmented` **不渲染 `<button>`**,渲染的是 `.ant-segmented-item`;而且大屏页面上有**两个** Segmented(时间范围 + 轮询间隔),定位必须取第一个 group,否则会点到间隔那一组去。
+>
+> 坑:KPI 数值不能扫全部 `.panel-title` —— 知识库 / 工作流等面板也用它当标题,必须按 KPI 名单过滤后再取卡片的第二格,否则「其它面板的数字」会把断言撑绿。
+
 ---
 
 ## 3. 本轮发现并已修复的缺陷
@@ -181,6 +217,38 @@ node e2e/menu-audit.cjs --base http://127.0.0.1:11336
 - 前端:工具栏加「已删除」视图 + 恢复按钮(后端本来就支持 `GET /customers?is_active=false`,前端 service 也早就把 `is_active` 透传出去了,只差这个按钮)。
 - 端到端:`frontend/e2e/verify-customer-softdelete.cjs` 8 项断言全绿。
 
+### 3.8 P0 —— 大屏「AI 调用」四项指标恒为 0 / 空
+
+**现象**:大屏「AI 调用 (24h)」「AI 错误数」「调用趋势」「按模型拆分」全部是 0 或空 —— 但平台明明调了大量模型。
+
+**根因**:`AggregateService.overview()` 查的是 `audit_logs` 的 `resource_type IN ('llm_call','chat')`,而项目**从来不往 `audit_logs` 写这两种 resource_type**(实测只有 `external_app`)。LLM 调用流水全在 `llm_call_logs` 表。`ai_calls_series()` 的 `by_model` 更离谱 —— 它是从 `audit_logs.details` JSON 里抽 `$.model`,那张表里压根没有 LLM 记录,这个拆分恒为空。
+
+**修法**:三个指标全部改查 `llm_call_logs`(普通列直接 `group_by(model_name)`,时间桶用 MySQL `DATE_FORMAT`)。`tenant_user_growth` 的「Top 活跃租户」口径也一并对齐(它算的 `calls` 语义是 AI 调用,之前跟大屏别处的数对不上)。回归锁 3 条,断言用**行为**而不是实现细节 —— fake 给 `audit_logs` 配一个更大的数(999),一旦实现回退到 `audit_logs`,断言立刻炸。
+
+修复后实测:`ai_calls = 183`、`top_tenants` 有数据、`/screen/ai-calls` 的 series 4 个时间点、by_model 3 个模型。
+
+### 3.9 P0 —— Next 代理走 `host.docker.internal` 回流路径,并发下 500
+
+**现象**:大屏容器化之后,页面上 5 个 `/screen/*` 面板有 3 个 500(Next dev 代理侧返 500);主前端同样中招 —— 并发打 10 个代理请求,1 个 500。
+
+**根因**:不是后端慢 —— 同一时刻直连后端只要 **15~25ms**。问题在 Next 的 `rewrites()` 代理目标配的是 `http://host.docker.internal:11335`,这是「容器 → host 网关 → docker-proxy → backend 容器」的**回流**路径,回环套回环,并发几个连接时 Next 的代理连接池会判成 `ETIMEDOUT`(容器日志:`Failed to proxy ... [AggregateError: ] { code: 'ETIMEDOUT' }`)。
+
+**修法**:代理目标改成 compose 内部服务名 `http://backend:11335`(容器到容器直连,没有回流)。主前端 dev(11334)/ prod(11336)/ 大屏(11337)三处一起改。
+
+修复后:主前端并发 20 个代理请求 **20/20 全 200**;大屏 e2e 连续两轮全绿、0 个 5xx。
+
+> 这次能发现,是因为大屏**被纳入了 docker 编排**并且**用容器跑了一遍 e2e** —— 只在 host 上跑(代理目标是 127.0.0.1)永远碰不到这个坑。
+
+### 3.10 P1 —— Text2SQL 的 LLM 调用日志模型名恒为 `unknown`
+
+**现象**:`llm_call_logs` 里 234 条 text2sql 调用的 `model_name` 全是 `unknown`,大屏「按模型拆分」里 text2sql 调用全堆在 unknown 分组,看不出是哪个模型跑的。
+
+**根因**:`Text2SqlEngine._write_log()` 去 `model_configs` 查 `model_type == 'chat'` 的第一行来填模型名 —— 而这张表**没有 `model_type='chat'` 的行**(实际值只有 `openai` / `minimax` / `ollama` / `edge` / `piper` / `lumen_subtitle`)→ `cfg` 恒为 `None` → 恒 `unknown`。顺带每次 LLM 调用还白白多查一次 `model_configs`。
+
+**修法**:把**实际调用的模型**(`TEXT2SQL_MODEL_TYPE` / `TEXT2SQL_MODEL_NAME`)直接传给 `_write_log`,不再从配置表反推。回归锁 3 条,其中一条锁死「引擎实际 `create_chat_model` 用的模型 == 日志里记的模型」—— 只断言日志值不够,两边对不上日志照样是错的。
+
+dev DB 里的 234 条历史 `unknown` 行已按 `call_type LIKE 'text2sql.%'` 回填为 `qwen2.5:0.5b` / `ollama`。
+
 ---
 
 ## 4. 过程中固化的经验
@@ -233,6 +301,8 @@ comm -23 新失败 旧失败   # 这才是真回归
 | `backend/tests/integration/test_workflow_delete_version_cascade.py` | workflow 删除级联回归锁 |
 | `frontend/e2e/menu-audit.cjs` | 逐菜单浏览器审计(57 页) |
 | `frontend/e2e/verify-customer-softdelete.cjs` | CRM 软删闭环端到端验证 |
+| `frontend/e2e/verify-overview-screen.cjs` | 大屏子项目端到端验收(L6) |
+| `frontend-overview/Dockerfile.dev` | 大屏的容器化 dev 镜像 |
 
 ---
 
@@ -240,7 +310,6 @@ comm -23 新失败 旧失败   # 这才是真回归
 
 | 项 | 原因 | 建议 |
 |----|------|------|
-| **大屏(frontend-overview,11337)** | 独立子项目,没纳入 `docker-compose.yml`,本轮未启动 | 上线前单独起一次并逐屏验收 |
 | **工作流真实执行** | 需要跑通节点图,依赖 Ollama 与外部资源 | 手工跑 1 个带 LLM 节点的完整流 |
 | **聊天 SSE 主链路** | 依赖模型推理,耗时长 | 手工发一轮对话,确认首字延迟与引用 |
 | **知识库检索质量** | 依赖 ES + embedding 模型 | 跑一次 RAG 评测看板的现有数据集 |
@@ -256,7 +325,9 @@ comm -23 新失败 旧失败   # 这才是真回归
 | 1 | ~~前端 prod 镜像重建~~ | ✅ 已完成(`docker compose --profile prod build frontend_prod` + `up -d`),重建后 prod 环境 L5 复验 57/57 PASS |
 | 2 | **本机 `frontend/node_modules` 重装** | npm registry 从本机不可达;`@dagrejs/dagre` 已从容器补回(3.1.5,与 lockfile 一致),但完整依赖仍需在能联网的环境重装 |
 | 3 | ~~dev DB 清干净~~ | ✅ 已完成 —— `python scripts/cleanup_e2e_data.py --purge` 清到 0 行(聊天/记忆里残留的测试会话不影响功能,但会让裸正则的审计脚本误判,已改为精确匹配) |
-| 4 | **大屏子项目纳入部署编排** | 现在只能手工起,上线时容易漏 |
+| 4 | ~~大屏子项目纳入部署编排~~ | ✅ 已完成 —— compose 新增 `frontend_overview` 服务(11337),带 `Dockerfile.dev` + `.dockerignore`;`docker compose up -d frontend_overview` 一条命令起,上线不会再漏 |
+| 5 | **antd v5 + React 19 兼容补丁** | 大屏 console 有一条 `antd v5 support React is 16 ~ 18` 警告(非业务缺陷)。官方修法是装 `@ant-design/v5-patch-for-react-19`,但本机 npm registry 不可达 —— 需在能联网的环境装包并 import |
+| 6 | **大屏 prod 镜像** | 目前只有 dev 模式进编排(11337)。若上线要走 prod,需仿 `frontend_prod` 补一个 `frontend_overview_prod`(standalone build + 独立 distDir) |
 
 ---
 
@@ -282,3 +353,14 @@ comm -23 新失败 旧失败   # 这才是真回归
 | `cbd82c1` | fix(scripts): cleanup 补扫 field_label / field_key / label |
 | `dc553b7` | test(e2e): CRM 软删闭环的浏览器验证 |
 | `51d9d30` | fix(e2e): 逐菜单审计的 404 判定收紧为独立数字 token(修会话 ID 含 404 的假阳性) |
+
+### 8.1 大屏补测(2026-12-28)
+
+| commit | 内容 |
+|--------|------|
+| `d64a8b3` | fix(screen): 大屏 AI 调用统计改查 llm_call_logs,修指标恒为 0 |
+| `9942244` | fix(text2sql): LLM 调用日志记实际模型名,不再从配置表反查 |
+| `a558606` | test(e2e): 大屏子项目端到端验收脚本 |
+| `bd0a562` | feat(deploy): 大屏子项目纳入 docker compose 编排(11337) |
+| `68a2df2` | fix(frontend): Next 代理目标改走 compose 内部服务名,修并发下 500 |
+| `189e063` | fix(e2e): 逐菜单审计的 DOM 路径解析修了带连字符的路径,交叉核对恢复可信 |
