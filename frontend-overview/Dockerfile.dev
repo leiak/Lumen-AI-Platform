@@ -1,0 +1,27 @@
+# dev 模式:Next.js dev server,代码靠 bind mount 进来。
+#
+# 与主前端 frontend/Dockerfile.dev 同套路,差别只在端口:
+#   - frontend        → 11334
+#   - frontend_overview(本文件)→ 11337
+#
+# 依赖装在容器内(named volume 保留),代码由 compose bind mount 进来。
+# API_PROXY_TARGET 由 compose 传,决定 next.config.js rewrites() 的
+# destination —— 容器内的 127.0.0.1 不是 host 上的 backend。
+FROM node:20-alpine
+
+# 国内 npm 镜像(Docker Hub 国内经常 timeout)
+RUN npm config set registry https://registry.npmmirror.com
+
+WORKDIR /app
+
+# 先 COPY package 文件,利用 layer cache(只有依赖变更才重装)
+COPY package.json package-lock.json* ./
+
+RUN npm install --no-audit --no-fund
+
+# 代码靠 compose bind mount,Dockerfile 不 COPY
+
+EXPOSE 11337
+
+# Next.js 15 默认监听 0.0.0.0,不需要 -H override
+CMD ["npm", "run", "dev"]

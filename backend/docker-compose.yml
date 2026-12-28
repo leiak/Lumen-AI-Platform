@@ -244,6 +244,44 @@ services:
       - backend
     restart: unless-stopped
 
+  frontend_overview:
+    # 大屏子项目(11337):独立 Next.js 应用,不是主前端的一部分。
+    #
+    # 2026-12-28 纳入编排 —— 之前只能手工 `npm run dev` 起,上线时
+    # 极易漏掉(上线前测试报告 §6 唯一完全没验的模块就是它)。
+    #
+    # 与 frontend(dev,11334)/ frontend_prod(prod,11336)的分工:
+    #   - 11334 主前端 dev     :平台管理界面(侧边栏 57 页)
+    #   - 11336 主前端 prod    :同上,生产构建
+    #   - 11337 大屏(本服务)   :运营大屏,独立项目(frontend-overview/),
+    #                            独立登录 + 独立 /screen/* 数据面板
+    #
+    # API_PROXY_TARGET 让 next.config.js rewrites() 走 docker 网络里的
+    # backend 服务(容器内 127.0.0.1 不是 host 上的 backend)。
+    #
+    # ⚠️ 这里用 `backend:11335` 而不是 `host.docker.internal:11335`:
+    # 后者是「容器 → host 网关 → docker-proxy → backend 容器」的**回流**
+    # 路径,实测大屏页面并发发 5 个 /screen/* 请求时有 3 个被 Next dev
+    # 代理判成 ETIMEDOUT(代理侧 500),而同一时刻直连后端只要 15~25ms。
+    # 走 compose 内部服务名是容器到容器的直连,没有回流,稳。
+    # host 上直接 `npm run dev` 时不设该 env,默认仍是 127.0.0.1:11335。
+    build:
+      context: ../frontend-overview
+      dockerfile: Dockerfile.dev
+    container_name: lumen-platform-frontend-overview
+    ports:
+      - "11337:11337"
+    environment:
+      - API_PROXY_TARGET=http://backend:11335
+    volumes:
+      - ${PROJECT_ROOT:-..}/frontend-overview:/app
+      # node_modules 是依赖缓存(非业务数据),Windows bind mount 下数千小文件
+      # 性能极差,故保留 named volume(与 frontend 同理)。
+      - frontend_overview_node_modules:/app/node_modules
+    depends_on:
+      - backend
+    restart: unless-stopped
+
   prometheus:
     # Phase 1 Group B 2.4.5 (2026-09-04):Prometheus server 拉 uvicorn /metrics。
     # 端口 19090 避开 default 9090(同机可能冲突);config 走 monitoring/prometheus.yml,
@@ -499,3 +537,5 @@ volumes:
   # 2026-09-29 前后端 docker 化:前端容器内 node_modules 用 named volume 保留,
   # 防止 bind mount host frontend/ 时把容器内 npm install 的 node_modules 清掉
   frontend_node_modules:
+  # 2026-12-28:大屏子项目(frontend-overview)的依赖缓存,理由同上。
+  frontend_overview_node_modules:
