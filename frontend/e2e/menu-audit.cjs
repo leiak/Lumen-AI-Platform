@@ -78,21 +78,31 @@ const MENU = [
   { group: '系统设置', name: '系统设置', path: '/dashboard/system/settings' },
   { group: '系统设置', name: '外部应用授权', path: '/dashboard/external-apps' },
   { group: '一级', name: '日志审计', path: '/dashboard/logs' },
+  // ↓↓↓ 2026-12-28 补:这 10 个页面上一轮补侧边栏入口时(b8fed76)已经
+  // 进 layout.tsx 了,当时只把审计脚本的清单也加了一份 —— 但加进了
+  // ORPHAN_PAGES(「没有侧边栏入口」)而不是 MENU,导致交叉核对一直报
+  // 「侧边栏有但清单没有」。现在归位到 MENU,交叉核对才有意义。
+  { group: '多代理团队', name: '运行记录', path: '/dashboard/agent/team/runs' },
+  { group: '内容资产', name: '文档生成', path: '/dashboard/document' },
+  { group: '模型训练', name: 'NLP 训练中心', path: '/dashboard/training/nlp' },
+  { group: '模型训练', name: '标注', path: '/dashboard/training/nlp/annotation' },
+  { group: '模型训练', name: '文本分类', path: '/dashboard/training/nlp/classification' },
+  { group: '模型训练', name: '问答对', path: '/dashboard/training/nlp/qa' },
+  { group: '模型训练', name: '视觉分类', path: '/dashboard/training/vision/classification' },
+  { group: '模型训练', name: '图像训练', path: '/dashboard/training/vision/image' },
+  { group: '系统设置', name: '技能管理', path: '/dashboard/system/skills' },
+  { group: '系统设置', name: '风格模板', path: '/dashboard/system/playbooks' },
 ];
 
 // 有 page.tsx 但**侧边栏没有入口**的页面 —— 用户点不到 = 功能不可达
+//
+// ⚠️ 这份清单必须与 layout.tsx 的 menuItems 保持一致:凡是已经有侧边栏
+// 入口的页面都要挪到 MENU 去,否则交叉核对会一直喊「侧边栏有但清单
+// 没有」,真出事的时候这条告警就没人看了。
 const ORPHAN_PAGES = [
+  // 旧版技能页,已被 /dashboard/skills/installed 与 /market 取代,
+  // page.tsx 还在但侧边栏没入口(有意保留,方便老链接直达)。
   { name: '技能(旧)', path: '/dashboard/skills' },
-  { name: '系统技能', path: '/dashboard/system/skills' },
-  { name: '风格 playbook', path: '/dashboard/system/playbooks' },
-  { name: '文档处理', path: '/dashboard/document' },
-  { name: '团队运行记录', path: '/dashboard/agent/team/runs' },
-  { name: 'NLP 训练', path: '/dashboard/training/nlp' },
-  { name: 'NLP 标注', path: '/dashboard/training/nlp/annotation' },
-  { name: 'NLP 分类', path: '/dashboard/training/nlp/classification' },
-  { name: 'NLP 问答', path: '/dashboard/training/nlp/qa' },
-  { name: '视觉分类', path: '/dashboard/training/vision/classification' },
-  { name: '视觉图像', path: '/dashboard/training/vision/image' },
 ];
 
 // 折叠组 parent path(点父标题只展开不跳转,但直接敲 URL 应该也能到)
@@ -348,8 +358,13 @@ async function main() {
           )
             .map((el) => {
               const id = el.getAttribute('data-menu-id') || '';
-              const i = id.lastIndexOf('-');
-              const p = i >= 0 ? id.slice(i + 1) : '';
+              // ⚠️ 不能用 `lastIndexOf('-')` 剥前缀(`rc-menu-uuid-XXXX-<path>`):
+              // path 自身带连字符时会被截断 —— `/dashboard/wx-publisher/drafts`
+              // 会变成 `publisher/drafts`、`/dashboard/image-generation` 变成
+              // `generation`,于是交叉核对误报「清单有但侧边栏没有」。
+              // 直接从 `/dashboard` 开始切,跟 path 有没有连字符无关。
+              const i = id.indexOf('/dashboard');
+              const p = i >= 0 ? id.slice(i) : '';
               return p.startsWith('/dashboard') ? p : null;
             })
             .filter(Boolean)
