@@ -58,6 +58,20 @@ from lumen_services.text2sql.schema_inspector import SchemaInspector
 from lumen_services.text2sql.sql_executor import SQLExecutionResult, execute
 from lumen_services.text2sql.sql_guard import GuardResult, SQLGuard
 
+# Text2Sql 固定使用的小模型。
+#
+# 之所以定义成常量而不是散落两处:``_write_log`` 之前是**猜**模型名
+# —— 查 ``model_configs`` 里 ``model_type == 'chat'`` 的第一行,
+# 而这张表压根没有 model_type='chat' 的行(实际值只有
+# openai/minimax/ollama/edge/piper/lumen_subtitle)→ cfg 恒为 None
+# → llm_call_logs.model_name 恒为 'unknown'。
+# 结果就是大屏「按模型拆分」里 text2sql 调用全部堆在 unknown,
+# 无法区分是哪个模型跑的(2026-12-28 大屏验收时发现)。
+#
+# 现在直接把**实际调用的模型**传给日志,而不是从配置表反推。
+TEXT2SQL_MODEL_TYPE = "ollama"
+TEXT2SQL_MODEL_NAME = "qwen2.5:0.5b"
+
 
 logger = logging.getLogger(__name__)
 
@@ -409,8 +423,8 @@ class Text2SqlEngine:
         # flow and 7B isn't required for the structured SELECT-output
         # task.
         chat_model = create_chat_model(
-            model_type="ollama",
-            model_name="qwen2.5:0.5b",
+            model_type=TEXT2SQL_MODEL_TYPE,
+            model_name=TEXT2SQL_MODEL_NAME,
             temperature=0.0,
         )
         call_id = str(uuid.uuid4())
@@ -454,6 +468,8 @@ class Text2SqlEngine:
                 status="failed",
                 error_type="llm_error",
                 error_message=str(exc),
+                model_type=TEXT2SQL_MODEL_TYPE,
+                model_name=TEXT2SQL_MODEL_NAME,
             )
             return "", call_id
         finally:
@@ -470,6 +486,8 @@ class Text2SqlEngine:
             status="success",
             error_type=None,
             error_message=None,
+            model_type=TEXT2SQL_MODEL_TYPE,
+            model_name=TEXT2SQL_MODEL_NAME,
         )
         return raw, call_id
 
@@ -485,24 +503,17 @@ class Text2SqlEngine:
         status: str,
         error_type: Optional[str],
         error_message: Optional[str],
+        model_type: str,
+        model_name: str,
     ) -> None:
-        """Best-effort LLMCallLog write — failure is non-fatal."""
+        """Best-effort LLMCallLog write — failure is non-fatal.
+
+        ``model_type`` / ``model_name`` 由调用方传入**实际调用的模型**
+        (见 ``TEXT2SQL_MODEL_TYPE`` / ``TEXT2SQL_MODEL_NAME``)——
+        之前这里是去 ``model_configs`` 里反查 ``model_type == 'chat'``
+        的行,而那张表没有这种行,导致 model_name 恒为 'unknown'。
+        """
         try:
-            from lumen_models.model_config import ModelConfig
-            model_name = "unknown"
-            model_type = "unknown"
-            # Best-effort: read the default chat model name. We
-            # don't fail if ModelConfig isn't seeded.
-            try:
-                cfg = self.db.query(ModelConfig).filter(
-                    ModelConfig.model_type == "chat",
-                    ModelConfig.is_active == 1,
-                ).first()
-                if cfg is not None:
-                    model_name = cfg.name  # type: ignore[assignment]
-                    model_type = cfg.model_type  # type: ignore[assignment]
-            except Exception:
-                pass
             now = datetime.utcnow()
             get_llm_call_logging_service().log_call(
                 self.db,
